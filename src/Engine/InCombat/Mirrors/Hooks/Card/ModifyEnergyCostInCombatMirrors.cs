@@ -63,9 +63,9 @@ internal static class ModifyEnergyCostInCombatMirrors
     {
         var registry = new Registry(ModifyEnergyCostInCombatLate);
 
+        registry.Register<EnsemblePower>((power, c) => c.Card.Preview.Owner.Creature != power.Owner &&
+            IsInPlayablePile(c) && c.StateStore.GetPowerAmount(power).IsActive ? 0 : c.Cost);
         registry.Register<FreeAttackPower>(HandleFreeAttackPower);
-        registry.Register<FreeCardPower>((power, c) => c.Card.Preview.Owner.Creature == power.Owner
-            && IsInPlayablePile(c) && c.StateStore.GetPowerAmount(power).IsActive ? 0 : c.Cost);
         registry.Register<FreePowerPower>(HandleFreePowerPower);
         registry.Register<FreeSkillPower>(HandleFreeSkillPower);
         registry.Register<VeilpiercerPower>(HandleVeilpiercerPower);

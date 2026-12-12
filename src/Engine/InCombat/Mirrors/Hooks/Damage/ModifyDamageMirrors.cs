@@ -99,6 +99,9 @@ internal static class ModifyDamageMirrors
         registry.Register<WahHammer>((card, c) => c.CardSource?.References(card) == true && c.Target is not null
             && ((SimulatedCombatState)c.CombatState).EffectivePowers().OfType<ImpaledPower>()
                 .Any(power => power.Amount > 0 && power.Owner == c.Target) ? 2m : 1m);
+        registry.Register<CoveredPower>((power, c) => c.Target == power.Owner && c.Props.IsPoweredAttack() ? 0m : 1m);
+        registry.Register<InterceptPower>((power, c) => c.Target == power.Owner && c.Props.IsPoweredAttack()
+            ? 1m + Combat(c).CoveredBy(power.Owner).Length : 1m);
         registry.Register<SerratedArrowsPower>((power, c) =>
         {
             if (!c.Props.IsPoweredAttack() || c.Dealer != power.Owner && c.Dealer?.PetOwner != power.Owner.Player
@@ -110,11 +113,17 @@ internal static class ModifyDamageMirrors
         registry.Register<FlutterPower>(HandleFlutterPower);
         registry.Register<GigantificationPower>(GigantificationPowerMirrors.ModifyDamageMultiplicative);
         registry.Register<ColossusPower>(HandleColossusPower);
+        registry.Register<KnockdownPower>((power, c) =>
+            c.Target == power.Owner && c.Props.IsPoweredAttack() && c.Dealer != power.Applier ? power.Amount : 1m);
         registry.Register<LethalityPower>(HandleLethalityPower);
         registry.Register<SlowPower>(HandleSlowPower);
         registry.Register<SurroundedPower>(HandleSurroundedPower);
         registry.Register<TrackingPower>(HandleTrackingPower);
         registry.Register<VulnerablePower>(HandleVulnerablePower);
+        registry.Register<TankPower>((power, context) => context.Target == power.Owner && context.Props.IsPoweredAttack()
+            ? power.DynamicVars["DamageIncrease"].BaseValue : 1m);
+        registry.Register<GuardedPower>((power, context) => context.Target == power.Owner && context.Props.IsPoweredAttack()
+            ? power.DynamicVars["DamageDecrease"].BaseValue : 1m);
         registry.Register<WeakPower>(HandleWeakPower);
 
         registry.Register<PenNib>(HandlePenNib);

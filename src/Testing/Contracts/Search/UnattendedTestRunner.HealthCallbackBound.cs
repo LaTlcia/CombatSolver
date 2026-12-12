@@ -79,6 +79,10 @@ internal sealed partial class UnattendedTestRunner
         player.Creature.MaxHpChanged += UnknownHealth;
         try { RequireRefusal("health-callback:MaxHpChanged:"); }
         finally { player.Creature.MaxHpChanged -= UnknownHealth; }
+        void UnknownRevival(Creature _) { unknownCalls++; }
+        player.Creature.Revived += UnknownRevival;
+        try { RequireRefusal("health-callback:Revived:"); }
+        finally { player.Creature.Revived -= UnknownRevival; }
         Creature enemy = live.Enemies.First();
         enemy.CurrentHpChanged += UnknownHealth;
         try { RequireRefusal("health-callback:CurrentHpChanged:"); }
@@ -171,6 +175,7 @@ internal sealed partial class UnattendedTestRunner
                 foreach (MethodInfo method in new[] { AccessTools.PropertySetter(typeof(Creature), "CurrentHp"),
                     AccessTools.Method(typeof(CombatStateTracker), "NotifyCombatStateChanged", [typeof(string)]),
                     AccessTools.Method(typeof(PlayerCombatState), "RecalculateCardValues"),
+                    AccessTools.Method(panelType, "QueueRefresh", [typeof(bool)]),
                     AccessTools.Method(panelType, "RefreshCurrentState"), AccessTools.Method(detailType, "RefreshState") })
                 {
                     try

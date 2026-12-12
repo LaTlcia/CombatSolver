@@ -6,6 +6,8 @@ using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.GameActions;
+using MegaCrit.Sts2.Core.GameActions.Multiplayer;
+using MegaCrit.Sts2.Core.Hooks;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Afflictions;
 using MegaCrit.Sts2.Core.Models.Cards;
@@ -77,11 +79,24 @@ internal sealed partial class UnattendedTestRunner
         await TriggerActualSideTurnEndAsync(live, CombatSide.Enemy, live.Enemies);
         AssertSnapshotEqual(CaptureSimulated(prediction, combat, player, live.Enemies.Single()),
             CaptureActual(live, player, live.Enemies.Single()), "RemainingHealing", "TaintedEnemyTurnEnd");
+        if (combat.GetAmount<TaintedPower>(player.Creature) <= 0)
+            throw new InvalidOperationException("Tainted expired before the owner participated.");
+        using (SimulationNotificationIsolation.Enter())
+        {
+            var idle = prediction.Fork();
+            if (!HookMirrors.BeforeSideTurnStart(idle, CombatSide.Player, [])
+                || ((SimulatedCombatState)idle.State.CombatState).GetAmount<TaintedPower>(player.Creature) <= 0
+                || !HookMirrors.BeforeSideTurnStart(prediction, CombatSide.Player, [player.Creature]))
+                throw new InvalidOperationException("Tainted ignored the participant list.");
+        }
+        await Hook.BeforeSideTurnStart(live, CombatSide.Player, [player.Creature]);
+        AssertSnapshotEqual(CaptureSimulated(prediction, combat, player, live.Enemies.Single()),
+            CaptureActual(live, player, live.Enemies.Single()), "RemainingHealing", "TaintedOwnerTurnStart");
         if (combat.GetAmount<TaintedPower>(player.Creature) != 0
             || StrategicHpRecoveryBound.RemainingHealingUpperBound(prediction, player, 0) != 0
             || DescribeContinuationContractState(parent, root, player) != parentBefore)
             throw new InvalidOperationException("Tainted expiry lost its certificate or mutated the parent.");
-        _completedChecks.Add("RemainingHealing:Tainted:VitalSpark:NativeSkillPlay:FullNativeState:Fork:UnknownAffliction:UnknownPower:NativeEnemyTurnExpiry:ParentIsolation");
+        _completedChecks.Add("RemainingHealing:Tainted:VitalSpark:NativeSkillPlay:FullNativeState:Fork:UnknownAffliction:UnknownPower:EnemyEndRetained:IdleOwnerRetained:NativeOwnerStartExpiry:ParentIsolation");
         await AssertRemainingHealingCoordinatorAsync(live, player);
     }
 
@@ -96,7 +111,7 @@ internal sealed partial class UnattendedTestRunner
         CombatRootSnapshot root = CombatRootSnapshot.Capture(live);
         string before = ContinuationStamp.CaptureLive(live).StateText;
         var damage = BattleDamageTracker.Observe(live);
-        var policy = SolverController.CaptureSearchPolicy(SolverSettings.Capture(), live, false, null) with
+        var policy = CaptureIncumbentTestPolicy(live) with
         {
             FixedBudget = true, VerifyIncrementalSearch = true, MaxDegreeOfParallelism = 2,
             DetailedDiagnostics = false, MeasurePhasePerformance = false,
@@ -168,6 +183,18 @@ internal sealed partial class UnattendedTestRunner
         if (ContinuationStamp.CaptureLive(live).StateText != expected)
             throw new InvalidOperationException("Silent self-return native play disagrees with full predicted state.");
         _completedChecks.Add("RemainingHealing:Silent:NonHealingPotions:ScheduledSelfReturn:Fork:FullNativeState:ParentIsolation");
+    }
+
+    private async Task AssertOfflineRemainingHealingAsync(CombatState live, Player player)
+    {
+        await ClearPlayerPilesAsync(player);
+        await InjectCardAsync(live, player, new() { CardId = "BUNDLE_OF_JOY", Pile = "Hand" });
+        await InjectCardAsync(live, player, new() { CardId = "DEFEND_REGENT", Pile = "Hand" });
+        await CreatureCmd.SetCurrentHp(player.Creature, 35);
+        await PowerCmd.Apply<RegenPower>(new ThrowingPlayerChoiceContext(),
+            player.Creature, 2, player.Creature, null);
+        InjectPotionForTest(player, "REGEN_POTION");
+        await AssertRemainingHealingBoundAsync(live, player);
     }
 
     private async Task AssertRemainingHealingBoundAsync(CombatState live, Player player)

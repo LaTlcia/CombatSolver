@@ -34,7 +34,7 @@ internal sealed partial class CombatPredictionSimulator
         if (State.GetCreature(target).IsDead) return false;
         ArrowSlot? arrow = ShootArrow(player, source);
         if (HasPendingChoice || arrow is null) return false;
-        if (State.GetCreature(target).IsDead) return true;
+        if (RetrieveArrowIfTargetDead(target, arrow)) return true;
         attack.Simulate(this);
         if (HasPendingChoice) return false;
         ImpaleArrow(target, arrow, source, hookSource: null);
@@ -64,34 +64,31 @@ internal sealed partial class CombatPredictionSimulator
         ArrowMirrors.AfterImpaled(new() { Simulator = this, Player = arrow.owner, Arrow = arrow,
             Impaled = power, Source = hookSource });
         if (HasPendingChoice) return;
-        if (arrow.DestroyAfterImpaled)
-        {
-            if (arrow.Status != ArrowStatus.Destroyed && State.GetCreature(target).IsAlive)
-            {
-                power.GetInternalData<ImpaledPower.Data>().arrowSources.Remove(arrow);
-                RemoveEmptyImpaled(power);
-            }
-            arrow.Status = ArrowStatus.Destroyed;
-        }
-        else if (State.GetCreature(target).IsDead && power.Arrows.Contains(arrow))
+        if (State.GetCreature(target).IsDead && power.Arrows.Contains(arrow))
             DislodgeArrow(power, source);
     }
 
     public void DislodgeArrow(ImpaledPower power, PredictedCard? source)
     {
         ArrowSlot arrow = power.RemoveFirstArrow();
-        if (arrow.DestroyAfterImpaled)
-        {
-            arrow.Status = ArrowStatus.Destroyed;
-            return;
-        }
         ArrowMirrors.AfterDislodged(new() { Simulator = this, Player = arrow.owner, Arrow = arrow,
             Impaled = power, Source = source });
         if (HasPendingChoice) return;
-        if (arrow.Status is ArrowStatus.Retrieved or ArrowStatus.Destroyed)
+        RetrieveArrow(arrow);
+    }
+
+    public bool RetrieveArrowIfTargetDead(Creature target, ArrowSlot arrow)
+    {
+        if (State.GetCreature(target).IsAlive) return false;
+        RetrieveArrow(arrow);
+        return true;
+    }
+
+    private static void RetrieveArrow(ArrowSlot arrow)
+    {
+        if (arrow.Status == ArrowStatus.Retrieved)
             throw new InvalidOperationException($"Cannot retrieve an arrow in state {arrow.Status}.");
         arrow.Status = ArrowStatus.Retrieved;
-        arrow.DestroyAfterImpaled = false;
     }
 
     public void DislodgeArrow(Creature target, Player player, PredictedCard? source)

@@ -7,7 +7,7 @@ namespace CombatSolver.Engine.InCombat.Simulation;
 
 /// <summary>
 /// A branch owns each materialized RNG. Fork shares only immutable captured values;
-/// fingerprint and continuation readers do not materialize the nine native streams.
+/// fingerprint and continuation readers materialize neither the nine run streams nor player streams.
 /// </summary>
 internal sealed class CombatPredictionRngSet
 {
@@ -36,17 +36,26 @@ internal sealed class CombatPredictionRngSet
         public static Stream Capture(PredictionRngState state) => new(new FrozenStream(state));
     }
 
-    private readonly Dictionary<Player, Stream> _nonCombatGeneration;
+    // Player identities and their order are frozen once at capture. Only the stream
+    // slots belong to each branch. The first seat requires no array allocation on Fork.
+    private readonly Player[] _players;
+    private Stream _firstGeneration;
+    private readonly Stream[] _otherGenerations;
 
-    public Rng NonCombatGeneration(Player player)
+    private ref Stream GenerationAt(int slot)
+        => ref (slot == 0 ? ref _firstGeneration : ref _otherGenerations[slot - 1]);
+
+    private ref Stream GenerationFor(Player player)
     {
-        Stream stream = _nonCombatGeneration[player];
-        Rng rng = stream.Mutable;
-        _nonCombatGeneration[player] = stream;
-        return rng;
+        ArgumentNullException.ThrowIfNull(player);
+        for (int slot = 0; slot < _players.Length; slot++)
+            if (ReferenceEquals(_players[slot], player))
+                return ref GenerationAt(slot);
+        throw new KeyNotFoundException("Player was not captured in the prediction RNG set.");
     }
 
-    public PredictionRngState NonCombatGenerationState(Player player) => _nonCombatGeneration[player].State;
+    public Rng NonCombatGeneration(Player player) => GenerationFor(player).Mutable;
+    public PredictionRngState NonCombatGenerationState(Player player) => GenerationFor(player).State;
 
     private Stream _shuffle;
     public Rng Shuffle => _shuffle.Mutable;
@@ -84,9 +93,22 @@ internal sealed class CombatPredictionRngSet
     public Rng Niche => _niche.Mutable;
     public PredictionRngState NicheState => _niche.State;
 
-    private CombatPredictionRngSet(RunRngSet rng, IReadOnlyDictionary<Player, PredictionRngState> playerRngs)
+    private CombatPredictionRngSet(Player[] players)
     {
-        _nonCombatGeneration = playerRngs.ToDictionary(pair => pair.Key, pair => Stream.Capture(pair.Value));
+        _players = players;
+        _otherGenerations = players.Length > 1 ? new Stream[players.Length - 1] : [];
+    }
+
+    private CombatPredictionRngSet(RunRngSet rng, IReadOnlyDictionary<Player, PredictionRngState> playerRngs)
+        : this(new Player[playerRngs.Count])
+    {
+        int slot = 0;
+        foreach ((Player player, PredictionRngState state) in playerRngs)
+        {
+            _players[slot] = player;
+            GenerationAt(slot) = Stream.Capture(state);
+            slot++;
+        }
         _shuffle = Stream.Capture(rng.Shuffle);
         _combatCardGeneration = Stream.Capture(rng.CombatCardGeneration);
         _combatPotionGeneration = Stream.Capture(rng.CombatPotionGeneration);
@@ -98,9 +120,10 @@ internal sealed class CombatPredictionRngSet
         _niche = Stream.Capture(rng.Niche);
     }
 
-    private CombatPredictionRngSet(CombatPredictionRngSet source)
+    private CombatPredictionRngSet(CombatPredictionRngSet source) : this(source._players)
     {
-        _nonCombatGeneration = source._nonCombatGeneration.ToDictionary(pair => pair.Key, pair => pair.Value.Fork());
+        for (int slot = 0; slot < _players.Length; slot++)
+            GenerationAt(slot) = source.GenerationAt(slot).Fork();
         _shuffle = source._shuffle.Fork();
         _combatCardGeneration = source._combatCardGeneration.Fork();
         _combatPotionGeneration = source._combatPotionGeneration.Fork();

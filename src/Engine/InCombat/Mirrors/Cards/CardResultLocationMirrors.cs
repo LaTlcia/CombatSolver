@@ -47,13 +47,6 @@ internal static class CardResultLocationMirrors
             if (result.pileType == PileType.Discard) result.pileType = PileType.Hand;
             return result;
         });
-        registry.Register<TrickShot>((card, context) =>
-        {
-            var result = context.BaseResult;
-            if (result.pileType == PileType.Discard && context.Simulator.AvailableArrows(card.Owner) > 0)
-                result.pileType = PileType.Hand;
-            return result;
-        });
         registry.Register<ShiningStrike>(HandleShiningStrike);
         registry.Register<TheBall>(HandleTheBall);
 

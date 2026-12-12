@@ -105,7 +105,12 @@ internal sealed partial class CombatBeamSolver
                 owner.SearchCancellationToken.ThrowIfCancellationRequested();
                 owner._run.ExecutionChoiceReuses++;
                 if (_rootSetup) owner._run.ReplayCount++;
-                else { owner._run.ForkCount++; owner._run.TransitionCount++; }
+                else
+                {
+                    owner._run.ForkCount++;
+                    owner._run.TransitionCount++;
+                    owner._simulatedActionWork?.RecordResumption();
+                }
                 using var measure = owner._run.Performance.Measure(SearchMetricPhase.Fork);
                 using PredictionForkContext context = new();
                 var child = (_simulator ?? throw new ObjectDisposedException(nameof(ExecutionChoiceReplayCheckpoint)))

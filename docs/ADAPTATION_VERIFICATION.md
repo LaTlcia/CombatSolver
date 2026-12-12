@@ -1,12 +1,26 @@
 # CombatSolver 适配验证入口
 
-可重跑 fixture 和结构化证据由 `coverage/` 维护。本文保留官方名称查询方法；历史闭环数字使用归档时的统计口径。
+## v0.115.0 适配范围
 
-历史记录见 [归档索引](archive/adaptation/README.md)。
+[模组清单](../CombatSolver.json)要求游戏 v0.115.0 和 RitsuLib 0.6.19 起。安装版本决定能否加载，具体战斗还要检查程序集身份、补丁和监听器。
 
-本文手工维护名称查询方法。当前登记与生成状态见 [覆盖材料](../coverage/README.md) 和 [覆盖报告](COMBAT_HOOK_COVERAGE.md)，实际验证范围见 [测试入口](TEST_MATRIX.md)；早期适配版本、限制和闭环数字保存在归档中。
+| 要核对的行为 | 源码与检查方法 |
+| --- | --- |
+| 伤害、替伤与死亡 | [伤害结算](../src/Engine/InCombat/Simulation/CombatPredictionSimulator.Damage.cs)先处理伤前回调，再按更新后的分支生命结算。对照[扣血修正的四个时点](../src/Engine/InCombat/Mirrors/Hooks/Damage/ModifyHpLostMirrors.cs)，核对 `DamagePreviewTiming`、格挡前的 Wuppy 转移和格挡后的奥斯蒂替伤。 |
+| 复活和直接致死 | 用[首领与逐席账本用例](testing/combat-verdict.md#多人首领与直接致死)检查实验体复活、瀑布巨兽后续行动、幻象复活与无厌沙虫吞杀。逐席比较普通掉血、直接致死和治疗。 |
+| 有限回血与精确残局 | RitsuLib 0.6.19 的 Runtime、Shared 必须配对。[通用治疗剪枝](../src/Prediction/PredictionRitsuCapabilityAudit.cs)和[精确残局](../src/Prediction/ExactEndgameHost.cs)分别检查准入条件。无法限定未来治疗量时，搜索保留回血余量。 |
+| 读档与原生回放 | 在 v0.115.0 下，RitsuLib 0.6.21 仅有已审核的[关键词查询范围补丁](../src/Engine/Common/MirroredHookListenerFilter.cs)可单独免写回放指纹。附加补丁仍参与核对。这项审核不授予治疗剪枝或残局证明资格。见[读档实例与徽章判定](testing/combat-verdict.md#胜负徽章与读档)。 |
 
-本文登记经过本项目逐项核对并完成独立闭环的确定性战斗语义，包括内置引擎 Mirror 与求解器补偿。原生启动前状态、纯表现和范围外条目见 `COMBAT_HOOK_COVERAGE.md`。
+## 如何读取覆盖报告
+
+[钩子覆盖报告](COMBAT_HOOK_COVERAGE.md)和[逐项目录](../coverage/catalog/generated/combat-hooks.json)记录的是 **CombatSolver 0.51.10、游戏 v0.114.0** 的历史快照。查 v0.115.0 的测试结果时，按[测试矩阵](TEST_MATRIX.md)中的游戏版本和场景逐项对照。
+
+用 v0.115.0 程序集重新生成目录时，`CoverageCatalog` 在写入前发现[分类表](../coverage/catalog/classifications.json)中有 8 个旧键无法匹配，因而保留上次生成的报告。
+
+- 4 个扣血修正键涉及 `HardToKillPower`、`IntangiblePower`、`TheBoot` 和 `TungstenRod`。旧签名缺少 `DamagePreviewTiming` 参数。
+- 4 个 `AfterSideTurnEnd` 键涉及 `DislikeYouPower`、`KiVersePower`、`ShowOffPower` 和 `TaintedPower`。迁移时需逐个核对触发阶段与参与者。前三项见[回合结束处理](../src/Prediction/EndTurnPowerSupport.cs)，`TaintedPower` 在[持有者参与回合开始](../src/Prediction/TurnStartPowerSupport.cs)时清除。
+
+分类、可重跑输入和运行证据的对应关系见[覆盖材料说明](../coverage/README.md)。旧版本验证记录见[归档索引](archive/adaptation/README.md)。
 
 ## 官方简中名称读取方法
 
@@ -40,5 +54,3 @@ Windows 脚本和命令使用 PowerShell 7（`pwsh`），禁止调用 Windows Po
 - 返回 `Text = null` 表示游戏没有该精确键。此时检查是否为共用回调/重复行动：只有反编译源码确认两个行动共用同一语义和标题时才写“共用词条”；否则在文档中写“游戏无独立简中词条（内部 ID）”，禁止自行翻译。
 - 本地化结果由开发者逐项写入对应专题文档；不得增加自动生成本文档的逻辑。
 - 新验证记录写入当前测试入口或对应专题证据，完成批次后归档。
-
-当前覆盖状态见 [覆盖目录](COMBAT_HOOK_COVERAGE.md)；先检查其生成版本和实际工具结果，再使用统计。

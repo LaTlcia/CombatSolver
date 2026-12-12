@@ -42,6 +42,7 @@ internal sealed partial class SimulatedCombatState
     internal CombatRulesSnapshot Rules { get; }
     private readonly IReadOnlyList<Creature> _playerCreatures;
     private readonly IReadOnlyList<Player> _players;
+    private readonly IReadOnlyDictionary<Player, Creature?> _rootOsties;
     private readonly IReadOnlyList<ModifierModel> _modifiers;
     private readonly IReadOnlyList<RunModel> _runModels;
     private readonly EncounterModel? _encounter;
@@ -50,6 +51,8 @@ internal sealed partial class SimulatedCombatState
     private readonly IReadOnlySet<Creature> _rootCreatures;
     private readonly AbstractModel[] _rootHookListeners;
     private readonly AbstractModel[] _rootRunHookListeners;
+    private AbstractModel[] _activeDeckHookListeners;
+    private bool _hasInactivePlayerHooks;
     private readonly GoldRunHookSnapshot _goldRunHookSnapshot;
     private readonly IReadOnlyDictionary<Player, RelicModel[]> _rootRelics;
     private IReadOnlyDictionary<RelicModel, RelicModel>? _rootRelicSources;
@@ -59,6 +62,8 @@ internal sealed partial class SimulatedCombatState
     private readonly IReadOnlyDictionary<Player, int> _rootMaxEnergies;
     private readonly IReadOnlyDictionary<(Creature Owner, Type Type), int> _rootPowerAmounts;
     private readonly IReadOnlySet<PowerModel> _rootMultiInstancePowers;
+    private readonly IReadOnlyList<PowerModel> _rootDormantPlayerPowers;
+    private readonly IReadOnlyList<Creature> _rootDownedPlayers;
     private readonly IReadOnlyDictionary<Player, string> _playerNames;
     private readonly IReadOnlySet<CardModel> _rootFloatingCards;
     private readonly IReadOnlySet<Creature> _rootDeadCreatures;
@@ -199,11 +204,10 @@ internal sealed partial class SimulatedCombatState
     }
 
     private Dictionary<(Creature Owner, Type Type), PowerModel>? _powers;
-    private List<PowerModel>? _powerListenerOrder;
     private ForkableSet<(Creature Owner, Type Type)>? _retiredRootPowerSlots;
     private Dictionary<PowerModel, PowerModel>? _rootMultiInstancePowerClones;
     private List<PredictedCard>? _generatedCombatCards;
-    private List<PredictedCard>? _registeredCombatCards;
+    private CombatCardRegistration? _registeredCombatCards;
     private IReadOnlyList<AbstractModel>? _baseHookListeners;
     private IReadOnlyList<AbstractModel>? _baseHookListenerPrefix;
     private IReadOnlyList<AbstractModel>? _effectiveHookListenerPrefix;
@@ -230,9 +234,10 @@ internal sealed partial class SimulatedCombatState
     private ForkableDictionary<Creature, int>? _cardsExhaustedThisTurn;
     private ForkableSet<Creature>? _doomAppliersThisTurn;
     private ForkableSet<Creature>? _unblockedDamageThisTurn;
+    private ForkableDictionary<Creature, int>? _incomingAttack;
     private ForkableDictionary<Creature, int>? _cumulativeHpLost;
+    private ForkableDictionary<Creature, int>? _directKillHpLost;
     private ForkableDictionary<Creature, int>? _recoveredHp;
-    private ForkableDictionary<(Creature Dealer, Creature Receiver), int>? _poweredAttackHitsThisTurn;
     private ForkableDictionary<Creature, int>? _cardsDiscardedThisTurn;
     private ForkableDictionary<Creature, int>? _creatureAttacksThisTurn;
     private ForkableDictionary<Player, int>? _energySpentThisTurn;
@@ -265,7 +270,9 @@ internal sealed partial class SimulatedCombatState
             throw new InvalidOperationException("Live combat state can only be captured on the main thread.");
         PredictionRitsuCapabilityAudit.Validate();
         PredictionRitsuHealingAudit.ValidateGlobalListeners();
+        _scalarProjection = NativeModelCloneConcurrency.CanProjectScalarPowers();
         _runState = inner.RunState;
+        CaptureHopper(inner);
         Rules = CombatRulesSnapshot.Capture(inner);
         _runRngSnapshot = inner.RunState.Rng.ToSerializable();
         _playerNonCombatRngSnapshots = inner.Players.ToDictionary(player => player,
@@ -287,12 +294,15 @@ internal sealed partial class SimulatedCombatState
         _cardMultiplayerConstraint = inner.RunState.CardMultiplayerConstraint;
         _playerCreatures = inner.PlayerCreatures.ToArray();
         _players = inner.Players.ToArray();
+        _rootOsties = _players.ToDictionary(player => player, player => player.Osty);
         // 实机卡牌集合在根捕获窗口内必须保持不动：#182/T021 的裸 Collection was modified
         // 来自写者在枚举 _allCards 期间改写该列表，导致搜索初始化无法归因地失败。
         List<CardModel> liveCombatCards = (List<CardModel>)AllCombatCardsField.GetValue(inner)!;
         LiveCollectionGuard.Window rootLiveCollectionWindow = LiveCollectionGuard.BeginWindow(
             ("CombatState._allCards", liveCombatCards));
-        _madScienceUpgradeCapacity = MadScienceGrowth.CaptureRemainingCapacity(inner);
+        _madScienceCapacityByPlayer = inner.Players.Count > 1
+            ? inner.Players.ToDictionary(player => player.NetId, MadScienceGrowth.CaptureRemainingCapacity) : null;
+        _madScienceUpgradeCapacity = _madScienceCapacityByPlayer?.Values.Sum() ?? MadScienceGrowth.CaptureRemainingCapacity(inner);
         _rootCardGenerationPools = RootCombatCardGenerationPoolSnapshot.Capture(
             _players,
             _cardMultiplayerConstraint, Rules);
@@ -305,7 +315,7 @@ internal sealed partial class SimulatedCombatState
         CaptureMelodies(inner);
         _brightestFlameMaxHpSpent = CaptureBrightestFlameMaxHpSpent(_rootHistory.CardPlaysStarted);
         _rootCreatures = inner.Creatures
-            .Concat(inner.Players.Select(player => player.Osty).OfType<Creature>())
+            .Concat(_rootOsties.Values.OfType<Creature>())
             .ToHashSet();
         _rootDeadCreatures = _rootCreatures.Where(creature => creature.CurrentHp <= 0).ToHashSet();
         Dictionary<AbstractModel, AbstractModel> rootModelClones = [];
@@ -369,7 +379,7 @@ internal sealed partial class SimulatedCombatState
                 group => (int)Math.Clamp(group.Sum(power => (long)power.Amount), int.MinValue, int.MaxValue));
         _rootMultiInstancePowers = rootPowers
             .GroupBy(power => (power.Owner, power.GetType()))
-            .Where(group => group.Skip(1).Any())
+            .Where(group => group.First().InstanceType != PowerInstanceType.None || group.Skip(1).Any())
             .SelectMany(group => group)
             .ToHashSet<PowerModel>(ReferenceEqualityComparer.Instance);
         _playerNames = inner.Players.ToDictionary(
@@ -429,6 +439,18 @@ internal sealed partial class SimulatedCombatState
                 and not EnchantmentModel
                 and not OrbModel)
             .ToArray();
+        _rootDownedPlayers = inner.Players.Count > 1
+            ? inner.Players.Where(p => p.Creature.IsDead).Select(p => p.Creature).ToArray() : [];
+        _rootDormantPlayerPowers = _rootDownedPlayers.SelectMany(c => c.Powers)
+            .Where(power => !liveCombatHookListeners.Contains(power)).Select(power =>
+            {
+                var copy = PredictionUtils.CloneModelForSimulation(power);
+                copy._owner = power.Owner;
+                copy._applier = power.Applier;
+                copy._target = power.Target;
+                copy._amount = power.Amount;
+                return copy;
+            }).ToArray();
         List<AbstractModel> rootRunHookListeners = [];
         foreach (Player player in concreteRunState.Players.Where(player => player.IsActiveForHooks))
         {
@@ -456,6 +478,8 @@ internal sealed partial class SimulatedCombatState
             }
         }
         _rootRunHookListeners = rootRunHookListeners.ToArray();
+        _activeDeckHookListeners = _rootRunHookListeners;
+        _hasInactivePlayerHooks = inner.Players.Any(p => !p.IsActiveForHooks);
         _goldRunHookSnapshot = GoldRunHookSnapshot.Capture(
             concreteRunState, rootModelClones, _modHookSubscribers.RunSubscribers);
         _allies = new ForkableList<Creature>(inner.Allies);
@@ -485,6 +509,7 @@ internal sealed partial class SimulatedCombatState
         ForkableList<Creature> knownEnemies,
         ForkableList<Creature> escapedCreatures)
     {
+        _scalarProjection = source._scalarProjection;
         _runState = source._runState;
         Rules = source.Rules;
         _runRngSnapshot = source._runRngSnapshot;
@@ -503,7 +528,10 @@ internal sealed partial class SimulatedCombatState
         _rootTransformationPools = source._rootTransformationPools;
         _playerCreatures = source._playerCreatures;
         _players = source._players;
+        _rootOsties = source._rootOsties;
         _madScienceUpgradeCapacity = source._madScienceUpgradeCapacity;
+        _madScienceCapacityByPlayer = source._madScienceCapacityByPlayer;
+        _madScienceUsedByPlayer = source._madScienceUsedByPlayer?.Fork();
         _modifiers = source._modifiers;
         _runModels = source._runModels;
         _encounter = source._encounter;
@@ -511,7 +539,11 @@ internal sealed partial class SimulatedCombatState
         _rootHistory = source._rootHistory;
         _rootCreatures = source._rootCreatures;
         _rootHookListeners = source._rootHookListeners;
+        _rootDormantPlayerPowers = source._rootDormantPlayerPowers;
+        _rootDownedPlayers = source._rootDownedPlayers;
         _rootRunHookListeners = source._rootRunHookListeners;
+        _activeDeckHookListeners = source._activeDeckHookListeners;
+        _hasInactivePlayerHooks = source._hasInactivePlayerHooks;
         _goldRunHookSnapshot = source._goldRunHookSnapshot;
         _rootRelics = source._rootRelics;
         _rootRelicSources = source._rootRelicSources;
@@ -599,7 +631,11 @@ internal sealed partial class SimulatedCombatState
         get => _roundNumber;
         set
         {
-            if (_roundNumber != value) _unblockedDamageThisTurn = null;
+            if (_roundNumber != value)
+            {
+                _unblockedDamageThisTurn = null;
+                _melodies = null;
+            }
             _roundNumber = value;
         }
     }
@@ -608,7 +644,11 @@ internal sealed partial class SimulatedCombatState
         get => _currentSide;
         set
         {
-            if (_currentSide != value) _unblockedDamageThisTurn = null;
+            if (_currentSide != value)
+            {
+                _unblockedDamageThisTurn = null;
+                _melodies = null;
+            }
             _currentSide = value;
         }
     }
@@ -668,16 +708,45 @@ internal sealed partial class SimulatedCombatState
         (_playerTurnNumbers ??= [])[player] = nextTurn;
         // History's turn window changes before turn-start damage and draw effects run.
         _unblockedDamageThisTurn = null;
+        _melodies = null;
     }
 
     public void SnapshotPowerAmountsAtTurnStart(IEnumerable<Creature> participants)
     {
         HashSet<Creature> owners = participants.ToHashSet();
-        foreach (PowerModel power in EffectivePowers()
-                     .Where(power => owners.Contains(power.Owner))
-                     .ToArray())
+        if (_listenerPlan is { } plan)
         {
-            PowerModel mutable = GetMutablePowerInstance(power);
+            foreach (ref readonly var entry in plan.AsSpan())
+            {
+                if (entry.Slot >= 0)
+                {
+                    ref var slot = ref _compactPowers![entry.Slot];
+                    if (owners.Contains(slot.Owner)) slot.StartTurn();
+                }
+                else if (entry.Owner is { } owner && owners.Contains(owner))
+                {
+                    var model = _powers![(owner, entry.Type!)];
+                    model.AmountOnTurnStart = model.Amount;
+                }
+            }
+            return;
+        }
+        if (HasOnlyScalarPowers())
+        {
+            for (int i = 0; i < _compactPowerCount; i++)
+            {
+                ref var slot = ref _compactPowers![i];
+                if (slot.Amount != 0 && owners.Contains(slot.Owner)) slot.StartTurn();
+            }
+            return;
+        }
+        // EffectivePowers is itself a stable snapshot, even if binding a summon
+        // invalidates the next projection.
+        var powers = EffectivePowers();
+        for (int i = 0; i < powers.Count; i++)
+        {
+            if (!owners.Contains(powers[i].Owner)) continue;
+            var mutable = GetMutablePowerInstance(powers[i]);
             mutable.AmountOnTurnStart = mutable.Amount;
         }
     }
@@ -685,20 +754,42 @@ internal sealed partial class SimulatedCombatState
     public void Apply<T>(Creature target, int amount, Creature? applier = null) where T : PowerModel
         => ApplyWithBeforeApplied<T>(target, amount, applier, null);
 
+    public void ApplyImitationLearning(Player owner, Player target, int amount)
+    {
+        ImitationLearningPower? existing = EffectivePowers().OfType<ImitationLearningPower>()
+            .FirstOrDefault(power => power.Amount > 0
+                && ReferenceEquals(power.Owner, owner.Creature)
+                && ReferenceEquals(power._playerTarget, target));
+        if (existing != null)
+        {
+            SetPowerAmount(existing, existing.Amount + amount);
+            RecordPowerAmountChange(existing, amount, owner.Creature);
+            return;
+        }
+        Apply<ImitationLearningPower>(owner.Creature, amount, owner.Creature);
+        ImitationLearningPower applied = EffectivePowers().OfType<ImitationLearningPower>()
+            .Last(power => power.Amount > 0
+                && ReferenceEquals(power.Owner, owner.Creature)
+                && power._playerTarget == null);
+        ((ImitationLearningPower)GetMutablePowerInstance(applied)).PlayerTarget = target;
+    }
+
     private int ApplyWithBeforeApplied<T>(Creature target, int amount, Creature? applier, Action<int>? beforeApplied,
         Action<int, PowerModel>? afterAmountChanged = null, T? prototype = null)
         where T : PowerModel
     {
         if (amount == 0 || !CanReceivePredictedPowers(target))
             return 0;
-        T incoming = CreatePowerForApplication<T>(target, prototype?.Target, applier, prototype);
+        bool scalar = prototype == null && beforeApplied == null && afterAmountChanged == null
+            && IsScalarPower(typeof(T));
+        T incoming = scalar ? CanonicalModels.Power<T>() : CreatePowerForApplication<T>(target, prototype?.Target, applier, prototype);
         amount = ModifyPowerAmountForRelics(incoming, target, amount, applier);
         if (incoming.GetTypeForAmount(amount) == MegaCrit.Sts2.Core.Entities.Powers.PowerType.Debuff
             && ConsumeArtifact(target))
         {
             return 0;
         }
-        bool instanced = incoming.InstanceType == MegaCrit.Sts2.Core.Entities.Powers.PowerInstanceType.Instanced;
+        T? sameApplier = ExistingApplierInstance(incoming, target, applier);
         if (incoming is TemporaryThornsPower)
         {
             beforeApplied += value => Apply<ThornsPower>(target, value, applier);
@@ -707,32 +798,32 @@ internal sealed partial class SimulatedCombatState
                 if (offset != power.Amount) Apply<ThornsPower>(target, offset, applier);
             };
         }
-        if (instanced || GetAmount<T>(target) == 0)
+        bool scale = Players.Count > 1 && (target.IsPrimaryEnemy || target.IsSecondaryEnemy) && incoming.ShouldScaleInMultiplayer;
+        if ((beforeApplied != null || scale) && (incoming.InstanceType == PowerInstanceType.None ? GetAmount<T>(target) == 0 : sameApplier == null))
+        {
+            if (scale) amount = (int)incoming.GetScaledAmountForMultiplayer(this, applier, amount, target, null);
             beforeApplied?.Invoke(amount);
-        PowerModel simulated;
-        if (instanced)
-        {
-            simulated = incoming;
-            (_addedPowerInstances ??= []).Add(simulated);
-            InvalidateHookListeners();
         }
-        else
-        {
-            simulated = GetOrCreatePower(target, incoming, applier);
-        }
+        if (scalar)
+            return ApplyScalar(incoming, target, applier, amount);
+        PowerModel simulated = PowerForApplication(incoming, target, applier, sameApplier);
         int previousAmount = simulated._amount;
         simulated._amount = Math.Clamp(simulated._amount + amount, -999_999_999, 999_999_999);
         // A newly applied player duration skips its first tick; stacking never renews it.
         if (previousAmount == 0 && simulated._amount != 0 && target.Side == CombatSide.Player && CurrentSide == CombatSide.Enemy
-            && PowerLifecycleSupport.UsesNativeDurationSkip(typeof(T)))
+            && simulated.Type == MegaCrit.Sts2.Core.Entities.Powers.PowerType.Debuff)
             simulated.SkipNextDurationTick = true;
         UpdatePowerListenerOrder(simulated, previousAmount, simulated._amount);
         InvalidateHookListenersForAmountTransition(previousAmount, simulated._amount);
         int applied = simulated._amount - previousAmount;
         RecordPowerAmountChange(simulated, applied, applier);
-        RecordPossessedStatChange(simulated, applied, applier);
-        if (simulated is LullabyPower lullaby && previousAmount <= 0)
-            lullaby._proccdThisTurn = MelodyCount(target.Player!) == 3;
+        RecordPossessedStatChange(simulated, simulated.Owner, applied, applier);
+        if (simulated is LullabyPower lullaby && previousAmount <= 0 && simulated._amount > 0)
+        {
+            var paid = lullaby.GetInternalData<LullabyPower.Data>().paidCompletions;
+            paid.Clear();
+            if (AllMelodiesCompletion(target.Player!) is int completion) paid.Add(completion);
+        }
         if (simulated is EncorePower encore && previousAmount <= 0)
             encore.DynamicVars["PlaysRemaining"].BaseValue = encore.Amount;
         if (simulated is InsatiableDominionPower && previousAmount <= 0)
@@ -746,6 +837,8 @@ internal sealed partial class SimulatedCombatState
         {
             ritual._wasJustAppliedByEnemy = true;
         }
+        if (simulated is CoveredPower covered && previousAmount <= 0 && applied > 0 && applier?.Player != null)
+            ApplyCovered(covered, applier);
         if (simulated is KnockdownPower knockdown && applier != null)
         {
             Player? applyingPlayer = applier.Player
@@ -754,6 +847,12 @@ internal sealed partial class SimulatedCombatState
                 throw new InvalidOperationException("击倒 Power 的施加者不是战斗中的玩家。");
             ((StringVar)knockdown.DynamicVars["Applier"]).StringValue = _playerNames[applyingPlayer];
         }
+        if (simulated is GuardedPower guarded && applier?.Player is { } caster)
+            ((StringVar)guarded.DynamicVars["Applier"]).StringValue = _playerNames[caster];
+        if (simulated is TankPower && previousAmount == 0 && simulated.Amount > 0)
+            foreach (var member in Players)
+                if (member.Creature != target && (_predictionState?.GetCreature(member.Creature).IsAlive ?? member.Creature.IsAlive))
+                    Apply<GuardedPower>(member.Creature, simulated.Amount, target);
         afterAmountChanged?.Invoke(amount, simulated);
         return applied;
     }
@@ -784,6 +883,20 @@ internal sealed partial class SimulatedCombatState
         int amount,
         Creature? applier = null)
     {
+        if (IsScalarPower(powerType) && _rootCreatures.Contains(target))
+        {
+            int index = CompactIndex(target, powerType);
+            bool hadPower = index >= 0 && _compactPowers![index].Amount > 0;
+            ApplyPower(powerType, target, amount, applier);
+            if (hadPower || amount <= 0) return;
+            index = CompactIndex(target, powerType);
+            if (index < 0 || _compactPowers![index].Amount <= 0) return;
+            if (PowerLifecycleSupport.UsesNativeDurationSkip(powerType))
+                _compactPowers[index].Skip = true;
+            else
+                (_skipNextDurationTick ??= []).Add((target, powerType));
+            return;
+        }
         bool alreadyPresent = EffectivePowers().Any(power =>
             power.GetType() == powerType && ReferenceEquals(power.Owner, target) && power.Amount > 0);
         ApplyPower(powerType, target, amount, applier);
@@ -832,8 +945,10 @@ internal sealed partial class SimulatedCombatState
 
     public int GetAmount<T>(Creature target) where T : PowerModel
     {
-        if (CanonicalModels.Power<T>().InstanceType == MegaCrit.Sts2.Core.Entities.Powers.PowerInstanceType.Instanced)
+        if (CanonicalModels.Power<T>().InstanceType != PowerInstanceType.None)
             return GetPower<T>(target)?.Amount ?? 0;
+        int index = CompactIndex(target, typeof(T));
+        if (index >= 0) return _compactPowers![index].Amount;
         if (_powers != null && _powers.TryGetValue((target, typeof(T)), out PowerModel? power))
             return power.Amount;
         if (_rootCreatures.Contains(target))
@@ -843,8 +958,16 @@ internal sealed partial class SimulatedCombatState
 
     public T? GetPower<T>(Creature target) where T : PowerModel
     {
-        if (CanonicalModels.Power<T>().InstanceType == MegaCrit.Sts2.Core.Entities.Powers.PowerInstanceType.Instanced)
-            return EffectivePowers().OfType<T>().FirstOrDefault(power => ReferenceEquals(power.Owner, target));
+        if (CanonicalModels.Power<T>().InstanceType != PowerInstanceType.None)
+        {
+            var powers = EffectivePowers();
+            for (int i = 0; i < powers.Count; i++)
+                if (powers[i] is T instance && ReferenceEquals(instance.Owner, target))
+                    return instance;
+            return null;
+        }
+        int index = CompactIndex(target, typeof(T));
+        if (index >= 0) return (T)_compactPowers![index].Materialize();
         if (_powers != null && _powers.TryGetValue((target, typeof(T)), out PowerModel? power))
             return (T)power;
         if (_rootCreatures.Contains(target))
@@ -868,8 +991,15 @@ internal sealed partial class SimulatedCombatState
 
     public void TickDuration<T>(Creature target) where T : PowerModel
     {
-        if (_skipNextDurationTick?.Remove((target, typeof(T))) == true)
+        bool skip = _skipNextDurationTick?.Remove((target, typeof(T))) == true;
+        int index = CompactIndex(target, typeof(T));
+        if (index >= 0)
+        {
+            ref var slot = ref _compactPowers![index];
+            if (slot.Skip) slot.Skip = false;
+            else if (!skip && slot.Amount > 0) SetScalarAmount(index, slot.Amount - 1);
             return;
+        }
         T? power = GetPower<T>(target);
         if (power?.SkipNextDurationTick == true)
         {
@@ -877,6 +1007,7 @@ internal sealed partial class SimulatedCombatState
             mutable.SkipNextDurationTick = false;
             return;
         }
+        if (skip) return;
         int amount = GetAmount<T>(target);
         if (amount > 0)
             SetAmount<T>(target, amount - 1);
@@ -888,7 +1019,12 @@ internal sealed partial class SimulatedCombatState
         if (current == amount)
             return;
         T canonical = CanonicalModels.Power<T>();
-        PowerModel simulated = canonical.InstanceType == MegaCrit.Sts2.Core.Entities.Powers.PowerInstanceType.Instanced
+        if (IsScalarPower(typeof(T)))
+        {
+            SetScalarAmount(AcquireScalar(target, canonical, null), amount);
+            return;
+        }
+        PowerModel simulated = canonical.InstanceType != PowerInstanceType.None
             && GetPower<T>(target) is { } instance
                 ? GetMutablePowerInstance(instance)
                 : GetOrCreatePower(target, canonical, null);
@@ -906,6 +1042,17 @@ internal sealed partial class SimulatedCombatState
         if (mutable is ShowOffPower showOff && mutable._amount == 0) _showOffSources?.Remove(showOff);
         UpdatePowerListenerOrder(mutable, previousAmount, mutable._amount);
         InvalidateHookListenersForAmountTransition(previousAmount, mutable._amount);
+        if (previousAmount > 0 && mutable.Amount == 0)
+        {
+            if (mutable is CoveredPower { Applier: { } protector })
+                RefreshIntercept(protector);
+            else if (mutable is InterceptPower)
+            {
+                foreach (var cover in EffectivePowers().OfType<CoveredPower>()
+                    .Where(c => c.Amount > 0 && c.Applier == mutable.Owner).ToArray())
+                    SetPowerAmount(cover, 0);
+            }
+        }
     }
 
     public void SetPowerDynamicVar(
@@ -941,6 +1088,12 @@ internal sealed partial class SimulatedCombatState
             return rootClone;
         }
 
+        if (IsScalarPower(power.GetType()))
+        {
+            int index = CompactIndex(power.Owner, power.GetType());
+            if (index < 0) index = CaptureScalar(power);
+            return _compactPowers![index].Materialize();
+        }
         (Creature, Type) key = (power.Owner, power.GetType());
         if (_powers != null && _powers.TryGetValue(key, out PowerModel? simulated))
             return simulated;
@@ -967,17 +1120,7 @@ internal sealed partial class SimulatedCombatState
         {
             return;
         }
-        PowerModel simulated;
-        if (incoming.InstanceType == MegaCrit.Sts2.Core.Entities.Powers.PowerInstanceType.Instanced)
-        {
-            simulated = incoming;
-            (_addedPowerInstances ??= []).Add(simulated);
-            InvalidateHookListeners();
-        }
-        else
-        {
-            simulated = GetOrCreatePower(owner, incoming, applier);
-        }
+        PowerModel simulated = PowerForApplication(incoming, owner, applier, ExistingApplierInstance(incoming, owner, applier));
         int previousAmount = simulated._amount;
         simulated._target = target;
         simulated._amount = Math.Clamp(simulated._amount + amount, -999_999_999, 999_999_999);
@@ -987,18 +1130,18 @@ internal sealed partial class SimulatedCombatState
 
     public void RecordThievery(CombatPredictionSimulator simulator, Creature owner)
     {
-        ThieveryPower? source = GetPower<ThieveryPower>(owner);
-        if (source?.Target?.Player is not { } target
-            || simulator.State.GetCreature(source.Target).IsDead)
-            return;
-        int stolen = Math.Min(source.Amount, GetPlayerGold(target));
-        if (stolen <= 0)
-            return;
-        RecordStolenGold(simulator, stolen);
-        ThieveryPower simulated = (ThieveryPower)GetMutablePowerInstance(source);
-        simulated._target = source.Target;
-        simulated.DynamicVars.Gold.BaseValue += stolen;
-        LosePlayerGold(target, stolen);
+        foreach (ThieveryPower source in EffectivePowers().OfType<ThieveryPower>()
+                     .Where(p => ReferenceEquals(p.Owner, owner) && p.Amount > 0).ToArray())
+        {
+            if (source.Target?.Player is not { } target || simulator.State.GetCreature(source.Target).IsDead) continue;
+            int stolen = Math.Min(source.Amount, GetPlayerGold(target));
+            if (stolen <= 0) continue;
+            RecordStolenGold(simulator, stolen);
+            var simulated = (ThieveryPower)GetMutablePowerInstance(source);
+            simulated._target = source.Target;
+            simulated.DynamicVars.Gold.BaseValue += stolen;
+            LosePlayerGold(target, stolen);
+        }
     }
 
     public bool GetNemesisShouldApplyIntangible(Creature owner)
@@ -1041,9 +1184,28 @@ internal sealed partial class SimulatedCombatState
         return incoming;
     }
 
+    private T? ExistingApplierInstance<T>(T incoming, Creature target, Creature? applier) where T : PowerModel
+        => incoming.InstanceType == PowerInstanceType.InstancedPerApplier
+            ? EffectivePowers().OfType<T>().FirstOrDefault(p => p.Owner == target && p.Applier == applier)
+            : null;
+
+    private PowerModel PowerForApplication<T>(T incoming, Creature owner, Creature? applier, T? sameApplier) where T : PowerModel
+    {
+        if (incoming.InstanceType == PowerInstanceType.None) return GetOrCreatePower(owner, incoming, applier);
+        if (sameApplier != null) return GetMutablePowerInstance(sameApplier);
+        (_addedPowerInstances ??= []).Add(incoming);
+        InvalidateHookListeners();
+        return incoming;
+    }
+
     private PowerModel GetOrCreatePower<T>(Creature target, T prototype, Creature? applier)
         where T : PowerModel
     {
+        if (IsScalarPower(typeof(T)))
+        {
+            int index = AcquireScalar(target, prototype, applier);
+            return _compactPowers![index].Materialize();
+        }
         (Creature, Type) key = (target, typeof(T));
         bool captured = _powers != null && _powers.TryGetValue(key, out _);
         if (captured && _powers![key].Amount != 0)
@@ -1071,16 +1233,30 @@ internal sealed partial class SimulatedCombatState
         int previousAmount,
         int currentAmount)
     {
+        if ((previousAmount == 0) == (currentAmount == 0)) return;
+        int index = CompactIndex(power.Owner, power.GetType());
+        if (index >= 0 && ReferenceEquals(_compactPowers![index].Model, power))
+        {
+            UpdateScalarListenerOrder(index, previousAmount, currentAmount);
+            return;
+        }
+        var entry = _powers?.GetValueOrDefault((power.Owner, power.GetType())) == power
+            ? new ListenerBinding(null, power.Owner, power.GetType(), -1)
+            : new ListenerBinding(power, null, null, -1);
         if (previousAmount == 0 && currentAmount != 0)
         {
             _powerListenerOrder ??= [];
-            if (!_powerListenerOrder.Contains(power))
-                _powerListenerOrder.Add(power);
+            if (!_powerListenerOrder.Contains(entry))
+                _powerListenerOrder.Add(entry);
             return;
         }
         if (previousAmount != 0 && currentAmount == 0)
         {
-            _powerListenerOrder?.Remove(power);
+            _powerListenerOrder?.Remove(entry);
+            if (power is TankPower)
+                foreach (var protection in EffectivePowers().OfType<GuardedPower>()
+                    .Where(p => p.Amount > 0 && p.Applier == power.Owner).ToArray())
+                    SetPowerAmount(protection, 0);
             var key = (power.Owner, power.GetType());
             if (_powers?.GetValueOrDefault(key) == power && _rootPowerAmounts.ContainsKey(key))
                 (_retiredRootPowerSlots ??= []).Add(key);
@@ -1153,16 +1329,6 @@ internal sealed partial class SimulatedCombatState
             value => Apply<TStat>(creature, sign * value, applier));
         if (alreadyApplied && applied != 0)
             Apply<TStat>(creature, sign * applied, applier);
-    }
-
-    public void ApplyAnticipate(Creature creature, int amount, Creature? applier)
-    {
-        int before = GetAmount<AnticipatePower>(creature);
-        Apply<AnticipatePower>(creature, amount, applier);
-        int applied = GetAmount<AnticipatePower>(creature) - before;
-        if (applied <= 0)
-            return;
-        Apply<DexterityPower>(creature, applied, applier);
     }
 
     /// <summary>
@@ -1338,8 +1504,8 @@ internal sealed partial class SimulatedCombatState
             ResetTurnCounter(ref _starsGainedThisTurn, ownerPlayer);
             ResetTurnCounter(ref _nonHandDrawsThisTurn, ownerPlayer);
             ResetTurnCounter(ref _statusCardsDrawnThisTurn, ownerPlayer);
-            // Osty is never a turn-start participant but acts during the player turn; reset its counters here.
-            if (ownerPlayer.Osty is { } osty)
+            // Extra turns omit pets from the side roster. Osty can still act with its owner.
+            if (GetOsty(ownerPlayer) is { } osty)
             {
                 ResetTurnCounter(ref _creatureAttacksThisTurn, osty);
                 RemovePoweredAttackHitsDealtBy(osty);
@@ -1387,24 +1553,16 @@ internal sealed partial class SimulatedCombatState
 
     }
 
-    private void RemovePoweredAttackHitsDealtBy(Creature dealer)
-    {
-        if (_poweredAttackHitsThisTurn is not { Count: > 0 })
-            return;
-        List<(Creature Dealer, Creature Receiver)>? stale = null;
-        foreach ((Creature Dealer, Creature Receiver) key in _poweredAttackHitsThisTurn.Keys)
-        {
-            if (key.Dealer == dealer)
-                (stale ??= []).Add(key);
-        }
-        if (stale is null)
-            return;
-        foreach ((Creature Dealer, Creature Receiver) key in stale)
-            _poweredAttackHitsThisTurn.Remove(key);
-    }
-
     public bool ConsumeRitualApplicationDelay(Creature owner)
     {
+        int index = CompactIndex(owner, typeof(RitualPower));
+        if (index >= 0)
+        {
+            ref var slot = ref _compactPowers![index];
+            if (slot.Amount <= 0 || !slot.RitualDelay) return false;
+            slot.RitualDelay = false;
+            return true;
+        }
         RitualPower? ritual = GetPower<RitualPower>(owner);
         if (ritual is not { Amount: > 0 })
             return false;
@@ -1442,6 +1600,7 @@ internal sealed partial class SimulatedCombatState
     {
         (_steamEruptionDamage ??= [])[owner] = Math.Max(0, GetAmount<SteamEruptionPower>(owner));
         SetAmount<SteamEruptionPower>(owner, 0);
+        (_steamEruptionPhases ??= [])[owner] = SteamEruptionPhase.Explode;
     }
 
     public bool TryTriggerSteamEruptionDeath(CombatPredictionSimulator simulator, Creature owner)
@@ -1463,51 +1622,23 @@ internal sealed partial class SimulatedCombatState
         return true;
     }
 
-    public bool TryConsumeForcedMonsterMove(Creature owner, out string moveId, out int damage)
+    public void FinishSteamEruption(Creature owner)
     {
-        moveId = string.Empty;
-        damage = 0;
-        if (_steamEruptionPhases == null
-            || !_steamEruptionPhases.TryGetValue(owner, out SteamEruptionPhase phase))
-        {
-            return false;
-        }
-
-        if (phase == SteamEruptionPhase.AboutToBlow)
-        {
-            PrepareSteamEruption(owner);
-            _steamEruptionPhases[owner] = SteamEruptionPhase.Explode;
-            moveId = "ABOUT_TO_BLOW_MOVE";
-            return true;
-        }
-
-        damage = _steamEruptionDamage?.GetValueOrDefault(owner) ?? 0;
-        _steamEruptionPhases.Remove(owner);
-        moveId = "EXPLODE_MOVE";
-        return true;
+        _steamEruptionPhases?.Remove(owner);
+        _steamEruptionDamage?.Remove(owner);
     }
 
-    public bool TryGetForcedMoveId(Creature owner, out string moveId)
+    private static SteamEruptionPhase? LiveSteamPhase(WaterfallGiant giant)
     {
-        moveId = string.Empty;
-        if (_steamEruptionPhases == null
-            || !_steamEruptionPhases.TryGetValue(owner, out SteamEruptionPhase phase))
+        if (!giant._isAboutToBlow || giant.Creature.IsDead)
+            return null;
+        var move = giant.NextMove;
+        return (move.Id == "STUNNED" ? move.FollowUpStateId : move.Id) switch
         {
-            return false;
-        }
-        moveId = phase == SteamEruptionPhase.AboutToBlow
-            ? "ABOUT_TO_BLOW_MOVE"
-            : "EXPLODE_MOVE";
-        return true;
-    }
-
-    public bool TryGetForcedAttackDamage(Creature owner, out int damage)
-    {
-        damage = 0;
-        if (_steamEruptionPhases?.GetValueOrDefault(owner) != SteamEruptionPhase.Explode)
-            return false;
-        damage = _steamEruptionDamage?.GetValueOrDefault(owner) ?? 0;
-        return true;
+            "ABOUT_TO_BLOW_MOVE" => SteamEruptionPhase.AboutToBlow,
+            "EXPLODE_MOVE" => SteamEruptionPhase.Explode,
+            var id => throw new InvalidOperationException($"Unknown steam eruption move {id}."),
+        };
     }
 
     public int EffectiveEnemyHp(Creature enemy, SimCreatureState state)
@@ -1600,7 +1731,8 @@ internal sealed partial class SimulatedCombatState
     public void RemoveHexPower(CombatPredictionSimulator simulator, Creature owner)
     {
         SetAmount<HexPower>(owner, 0);
-        NormalizeCardAfflictions(simulator);
+        foreach (var card in simulator.State.GetPlayerCombatState(owner.Player!).AllCards)
+            if (card.Preview.Affliction is Hexed) card.ClearAffliction();
     }
 
     public bool CanPlayCard(CombatPredictionSimulator simulator, PredictedCard card)
@@ -1620,6 +1752,19 @@ internal sealed partial class SimulatedCombatState
             return false;
         return card.Preview.Affliction is not Smog;
     }
+
+    // The native listener set excludes downed players. Physical powers still occupy their
+    // original creature's slots in a save/checksum, without receiving active gameplay hooks.
+    internal IEnumerable<PowerModel> PowersForContinuation()
+    {
+        var active = EffectivePowers();
+        if (_rootDormantPlayerPowers.Count == 0) return active;
+        var byOwner = active.Concat(_rootDormantPlayerPowers).ToLookup(p => p.Owner);
+        return Creatures.SelectMany(c => byOwner[c]);
+    }
+
+    internal bool HasRevivedRootPlayer(CombatPredictionSimulator simulator)
+        => _rootDownedPlayers.Any(c => simulator.State.GetCreature(c).IsAlive);
 
     public IReadOnlyList<PowerModel> EffectivePowers()
     {
@@ -1757,7 +1902,9 @@ internal sealed partial class SimulatedCombatState
         IReadOnlyList<Player> players = Players;
         for (int playerIndex = 0; playerIndex < players.Count; playerIndex++)
         {
-            foreach (OrbModel orb in predictionState.GetPlayerCombatState(players[playerIndex]).OrbQueue.Orbs)
+            var pcs = predictionState.GetPlayerCombatState(players[playerIndex]);
+            if (!pcs.HooksActive) continue;
+            foreach (OrbModel orb in pcs.OrbQueue.Orbs)
             {
                 if (filter.HasMirroredCallbacks(orb))
                     suffix.Add(orb);
@@ -1766,6 +1913,7 @@ internal sealed partial class SimulatedCombatState
         for (int playerIndex = 0; playerIndex < players.Count; playerIndex++)
         {
             SimPlayerCombatState playerState = predictionState.GetPlayerCombatState(players[playerIndex]);
+            if (!playerState.HooksActive) continue;
             for (int pileIndex = 0; pileIndex < 5; pileIndex++)
             {
                 // Preserve AllCards' lazy pile order. Unchanged piles can reuse pure
@@ -1788,7 +1936,7 @@ internal sealed partial class SimulatedCombatState
         IReadOnlyList<AbstractModel>? effectivePrefix = _effectiveHookListenerPrefix;
         if (effectivePrefix is null)
         {
-            effectivePrefix = _powers is null && _addedPowerInstances is null
+            effectivePrefix = _compactPowerCount == 0 && _powers is null && _addedPowerInstances is null
                 ? basePrefix
                 : BuildEffectiveHookListeners(basePrefix, requirePrefixAnchor: true);
             if (effectivePrefix is null)
@@ -1797,8 +1945,8 @@ internal sealed partial class SimulatedCombatState
         }
         _activeHookListenerPrefix ??= BuildActiveHookListenerPrefix(effectivePrefix);
         IReadOnlyList<AbstractModel> listeners = new ConcatenatedListenerView(_activeHookListenerPrefix, suffix);
-        return run && _rootRunHookListeners.Length != 0
-            ? new ConcatenatedListenerView(_rootRunHookListeners, listeners)
+        return run && _activeDeckHookListeners.Length != 0
+            ? new ConcatenatedListenerView(_activeDeckHookListeners, listeners)
             : listeners;
 
         void Append(PredictedCard card)
@@ -1820,7 +1968,7 @@ internal sealed partial class SimulatedCombatState
         if (CanReuseHookListenerCache && _effectiveRunHookListeners != null)
             return _effectiveRunHookListeners;
         IReadOnlyList<AbstractModel> combatListeners = GetActiveHookListeners();
-        if (_rootRunHookListeners.Length == 0)
+        if (_activeDeckHookListeners.Length == 0)
         {
             _effectiveRunHookListeners = combatListeners;
             return _effectiveRunHookListeners;
@@ -1830,7 +1978,7 @@ internal sealed partial class SimulatedCombatState
         // 同一序列，把整表拷贝降成一个两字段对象。消费方（HookListenerEnumerable、无人测试
         // 的下标断言）全部按 Count/索引访问，看到的元素与顺序完全一致。
         _effectiveRunHookListeners = new ConcatenatedListenerView(
-            _rootRunHookListeners,
+            _activeDeckHookListeners,
             combatListeners);
         return _effectiveRunHookListeners;
     }
@@ -1859,13 +2007,36 @@ internal sealed partial class SimulatedCombatState
         return _activeHookListeners;
     }
 
+    // CreatureCmd deactivates these receivers after its death hooks finish. Keep the
+    // captured inventory and persistent powers for snapshots; only dispatch changes.
+    internal void OnPlayerHooksDeactivated(Player player)
+    {
+        _hasInactivePlayerHooks = true;
+        _activeDeckHookListeners = _activeDeckHookListeners.Where(listener => PlayerHookOwner(listener) != player).ToArray();
+        InvalidateBaseHookListeners();
+    }
+
+    private static Player? PlayerHookOwner(AbstractModel listener) => listener switch
+    {
+        PowerModel power => power.Owner.Player,
+        RelicModel relic => relic.Owner,
+        PotionModel potion => potion.Owner,
+        OrbModel orb => orb.Owner,
+        CardModel card => card.Owner,
+        EnchantmentModel enchantment when enchantment.HasCard => enchantment.Card.Owner,
+        AfflictionModel affliction when affliction.HasCard => affliction.Card.Owner,
+        _ => null,
+    };
+
     private IReadOnlyList<AbstractModel> BuildActiveHookListenerPrefix(IReadOnlyList<AbstractModel> listeners)
     {
         List<AbstractModel>? active = null;
         for (int index = 0; index < listeners.Count; index++)
         {
             AbstractModel listener = listeners[index];
-            if (listener is PowerModel power && !ContainsCreature(power.Owner))
+            if (listener is PowerModel power && !ContainsCreature(power.Owner) ||
+                _hasInactivePlayerHooks && PlayerHookOwner(listener) is { } owner &&
+                !_predictionState!.GetPlayerCombatState(owner).HooksActive)
             {
                 // Death compensation still needs the removed owner's powers; native hooks do not.
                 if (active == null)
@@ -1889,7 +2060,7 @@ internal sealed partial class SimulatedCombatState
             return _effectiveHookListeners;
 
         IReadOnlyList<AbstractModel> baseListeners = GetBaseHookListeners();
-        if (_powers is null && _addedPowerInstances is null)
+        if (_compactPowerCount == 0 && _powers is null && _addedPowerInstances is null)
         {
             _effectiveHookListenerPrefix = (baseListeners as ConcatenatedListenerView)?.Prefix;
             _effectiveHookListeners = baseListeners;
@@ -1917,11 +2088,14 @@ internal sealed partial class SimulatedCombatState
         return _effectiveHookListeners;
     }
 
-    private List<AbstractModel>? BuildEffectiveHookListeners(
+    private IReadOnlyList<AbstractModel>? BuildEffectiveHookListeners(
         IReadOnlyList<AbstractModel> baseListeners, bool requirePrefixAnchor)
     {
+        if (requirePrefixAnchor && _listenerPlan is { } plan)
+            return BindPowerPrefix(plan);
+
         List<AbstractModel> listeners = new(baseListeners.Count
-            + (_powers?.Count ?? 0)
+            + _compactPowerCount + (_powers?.Count ?? 0)
             + (_addedPowerInstances?.Count ?? 0));
         foreach (AbstractModel listener in baseListeners)
         {
@@ -1936,16 +2110,18 @@ internal sealed partial class SimulatedCombatState
                 && !_rootMultiInstancePowers.Contains(power))
                 continue;
 
-            PowerModel effective = _rootMultiInstancePowerClones?.GetValueOrDefault(power)
-                ?? _powers?.GetValueOrDefault((power.Owner, power.GetType()))
-                ?? power;
+            PowerModel? multiple = _rootMultiInstancePowerClones?.GetValueOrDefault(power);
+            int index = multiple == null ? CompactIndex(power.Owner, power.GetType()) : -1;
+            PowerModel effective = index >= 0 ? _compactPowers![index].Materialize()
+                : multiple ?? _powers?.GetValueOrDefault((power.Owner, power.GetType())) ?? power;
             if (effective.Amount != 0)
                 listeners.Add(effective);
         }
         if (_powerListenerOrder != null)
         {
-            foreach (PowerModel power in _powerListenerOrder)
+            foreach (var entry in _powerListenerOrder)
             {
+                PowerModel power = (PowerModel)BindListener(entry);
                 if (power.Amount != 0
                     && !ContainsPowerReference(listeners, power))
                 {
@@ -1958,6 +2134,8 @@ internal sealed partial class SimulatedCombatState
                 }
             }
         }
+        if (requirePrefixAnchor && _compactPowerCount > 0 && _addedPowerInstances == null)
+            _listenerPlan = CapturePowerPrefix(listeners);
         return listeners;
     }
 
@@ -2041,6 +2219,7 @@ internal sealed partial class SimulatedCombatState
         _mirroredRunHookListeners = null;
         _effectiveHookListeners = null;
         _effectiveHookListenerPrefix = null;
+        _listenerPlan = null;
         _activeHookListeners = null;
         _activeHookListenerPrefix = null;
         _effectiveRunHookListeners = null;
@@ -2087,7 +2266,10 @@ internal sealed partial class SimulatedCombatState
         if (!CanReuseHookListenerCache)
             listeners.AddRange(prefix);
         for (int playerIndex = 0; playerIndex < players.Count; playerIndex++)
-            listeners.AddRange(predictionState.GetPlayerCombatState(players[playerIndex]).OrbQueue.Orbs);
+        {
+            var pcs = predictionState.GetPlayerCombatState(players[playerIndex]);
+            if (pcs.HooksActive) listeners.AddRange(pcs.OrbQueue.Orbs);
+        }
         if (_registeredCombatCards != null)
         {
             List<CardModel>? cardAttachedListenerOwners =
@@ -2096,17 +2278,21 @@ internal sealed partial class SimulatedCombatState
             // Native card listeners follow Hand, Draw, Discard, Exhaust and Play pile order.
             // Registration order identifies combat cards; moves change listener order.
             for (int playerIndex = 0; playerIndex < players.Count; playerIndex++)
-            foreach (PredictedCard card in predictionState.GetPlayerCombatState(players[playerIndex]).AllCards)
             {
-                if (card.Preview.HasBeenRemovedFromState)
-                    continue;
-                CardModel preview = card.Preview;
-                listeners.Add(preview);
-                if (preview.Affliction != null)
-                    listeners.Add(preview.Affliction);
-                if (preview.Enchantment != null)
-                    listeners.Add(preview.Enchantment);
-                cardAttachedListenerOwners?.Add(preview);
+                var pcs = predictionState.GetPlayerCombatState(players[playerIndex]);
+                if (!pcs.HooksActive) continue;
+                foreach (PredictedCard card in pcs.AllCards)
+                {
+                    if (card.Preview.HasBeenRemovedFromState)
+                        continue;
+                    CardModel preview = card.Preview;
+                    listeners.Add(preview);
+                    if (preview.Affliction != null)
+                        listeners.Add(preview.Affliction);
+                    if (preview.Enchantment != null)
+                        listeners.Add(preview.Enchantment);
+                    cardAttachedListenerOwners?.Add(preview);
+                }
             }
             if (cardAttachedListenerOwners != null)
                 _modHookSubscribers.AppendCardAttachedListeners(cardAttachedListenerOwners, listeners);
@@ -2234,20 +2420,16 @@ internal sealed partial class SimulatedCombatState
         if (!NGame.IsMainThread())
             throw new InvalidOperationException("Combat prediction root can only be materialized on the main thread.");
         simulator.State.MaterializeRoot();
-        _registeredCombatCards = simulator.State.Players
-            .SelectMany(player => simulator.State.GetPlayerCombatState(player).AllCards)
-            .ToList();
-        CaptureReturningCardEligibility(simulator);
-        CapturePowerAfflictionRootCards(simulator);
-        foreach (PredictedCard card in _registeredCombatCards)
-        {
-            if (_modHookSubscribers.HasBaseLibCardModifiers)
-                card.EnableAttachedModelForkIsolation();
-            ObserveCardMutations(card);
-        }
+        CaptureRegisteredCombatCards(simulator);
         _ = GetBaseHookListeners();
         foreach (PowerModel power in _rootHookListeners.OfType<PowerModel>())
         {
+            if (IsScalarPower(power.GetType()) && !_rootMultiInstancePowers.Contains(power)
+                && !PowerHiddenStateMirrors.HasAnyRootCapture && CompactIndex(power.Owner, power.GetType()) < 0)
+            {
+                CaptureScalar(power);
+                continue;
+            }
             PowerModel mutable = GetMutablePowerInstance(power);
             PowerPredictionStateSupport.CaptureRootState(simulator, mutable, power);
             if (power is ShowOffPower showOff && showOff.ShowOffInstance is { } showOffCard)
@@ -2264,8 +2446,9 @@ internal sealed partial class SimulatedCombatState
                 foreach (CardModel playing in encore.GetInternalData<EncorePower.Data>().cardsBeingPlayed)
                     data.cardsBeingPlayed.Add(simulator.State.FindCard(playing)!.MutablePreview);
             }
-            if (power is YahPower yah)
-                ((YahPower)mutable).GetInternalData<YahPower.Data>().triggeredThisTurn = yah.GetInternalData<YahPower.Data>().triggeredThisTurn;
+            if (power is LullabyPower lullaby)
+                mutable.GetInternalData<LullabyPower.Data>().paidCompletions.UnionWith(
+                    lullaby.GetInternalData<LullabyPower.Data>().paidCompletions);
             if (power is ImpaledPower impaled)
             {
                 var copy = (ImpaledPower)mutable;
@@ -2312,13 +2495,14 @@ internal sealed partial class SimulatedCombatState
                     (_aeonglassWitherUpgradeCount ??= [])[enemy] =
                         MonsterValueReader.ReadInt(enemy.Monster, "WitherUpgradeCount");
                 }
-                if (enemy.Monster is TestSubject)
+                if (enemy.Monster is WaterfallGiant giant && LiveSteamPhase(giant) is { } phase)
                 {
-                    _ = GetMonsterInt(enemy, "SecondFormHp");
-                    _ = GetMonsterInt(enemy, "ThirdFormHp");
+                    (_steamEruptionPhases ??= [])[enemy] = phase;
+                    if (phase == SteamEruptionPhase.Explode)
+                        (_steamEruptionDamage ??= [])[enemy] = giant._steamEruptionDamage;
                 }
+                CaptureMonsterCounters(enemy);
             }
-            _ = DescribePredictedMonsterState(enemy);
         }
         foreach (Creature creature in Creatures)
         {
@@ -2346,6 +2530,7 @@ internal sealed partial class SimulatedCombatState
             _ = GetStarsGainedThisTurn(player);
             _ = GetNonHandDrawsThisTurn(player);
             _ = GetStatusCardsDrawnThisTurn(player);
+            CaptureHistoryCourseAttack(simulator, player);
             _ = GetPreviousTurnAttack(simulator, player);
         }
         _ = GetFetchCardsPlayedThisTurn();
@@ -2398,37 +2583,10 @@ internal sealed partial class SimulatedCombatState
             ? relics
             : throw new InvalidOperationException($"Player {player.NetId} is outside the captured relic inventory.");
 
-    private int PotionSlotCount(Player player)
+    internal int PotionSlotCount(Player player)
         => _rootPotionSlotCounts.TryGetValue(player, out int count)
             ? count
             : throw new InvalidOperationException($"Player {player.NetId} is outside the captured potion inventory.");
-
-    public void RegisterGeneratedCombatCard(PredictedCard card)
-    {
-        if (_registeredCombatCards?.Contains(card) != true)
-            (_registeredCombatCards ??= []).Add(card);
-        if (_modHookSubscribers.HasBaseLibCardModifiers)
-            card.EnableAttachedModelForkIsolation();
-        ObserveCardMutations(card);
-        if (_rootHookListeners.Any(card.References)
-            || _generatedCombatCards?.Contains(card) == true)
-        {
-            return;
-        }
-        (_generatedCombatCards ??= []).Add(card);
-        ObserveCardMutations(card);
-        InvalidateCardAndOrbHookListeners();
-    }
-
-    public void UnregisterGeneratedCombatCard(PredictedCard card)
-    {
-        _registeredCombatCards?.Remove(card);
-        _returnToHandNextTurn?.Remove(card);
-        card.SetMutationObserver(null);
-        if (_generatedCombatCards?.Remove(card) != true)
-            return;
-        InvalidateCardAndOrbHookListeners();
-    }
 
     private void InvalidateBaseHookListeners()
     {
@@ -2444,8 +2602,10 @@ internal sealed partial class SimulatedCombatState
         IReadOnlyList<AbstractModel>? effectivePrefix = _effectiveHookListenerPrefix;
         IReadOnlyList<AbstractModel>? activePrefix = _activeHookListenerPrefix;
         IReadOnlyList<PowerModel>? powers = effectivePrefix is not null ? _effectivePowers : null;
+        var plan = _listenerPlan;
         _baseHookListeners = null;
         InvalidateHookListeners();
+        _listenerPlan = plan;
         _effectiveHookListenerPrefix = effectivePrefix;
         _activeHookListenerPrefix = effectivePrefix is not null ? activePrefix : null;
         _effectivePowers = powers;
@@ -2460,13 +2620,6 @@ internal sealed partial class SimulatedCombatState
     // vanilla roots retain the optimized identity-based cache.
     private bool CanReuseHookListenerCache
         => !_modHookSubscribers.HasBaseLibCardModifiers;
-
-    private void ObserveCardMutations(PredictedCard card)
-    {
-        card.SetMutationObserver(
-            InvalidateCardAndOrbHookListenersObserver,
-            observeEveryPreviewMutation: _modHookSubscribers.HasBaseLibCardModifiers);
-    }
 
     public void AppendFingerprint(
         ref StateFingerprintBuilder fingerprint,
@@ -2581,8 +2734,9 @@ internal sealed partial class SimulatedCombatState
         item.Add(power.Target?.CombatId ?? uint.MaxValue);
         item.Add(power.Id.Entry);
         item.Add(power.Amount);
-        item.Add(PowerLifecycleSupport.SemanticallyRelevantAmountOnTurnStart(power));
-        if (PowerLifecycleSupport.SemanticallyRelevantSkipNextDurationTick(power)) item.Add('d');
+        item.Add(power.AmountOnTurnStart);
+        if (power.SkipNextDurationTick) item.Add('d');
+        if (power is IllusionPower illusion) item.Add(illusion.FollowUpStateId ?? "");
         if (power is RitualPower ritual)
             item.Add(ritual._wasJustAppliedByEnemy);
         if (power is SurroundedPower surrounded)
@@ -3070,6 +3224,8 @@ internal sealed partial class SimulatedCombatState
         {
             SetPowerAmount(power, 0);
         }
+        if (HopperForecast != null && creature.Monster is MegaCrit.Sts2.Core.Models.Monsters.ThievingHopper)
+            HopperForecast = HopperForecast.Resolve(creature, TheftStage.EscapedWithCard);
         _escapedCreatures.Add(creature);
         _knownEnemies.Remove(creature);
         RemoveCreature(creature);
@@ -3090,6 +3246,9 @@ internal sealed partial class SimulatedCombatState
     {
         if (creature.Side != CombatSide.Enemy)
             return false;
+        // None of the audited scalar types overrides OwnerIsSecondaryEnemy.
+        if (_listenerPlan != null && _powers == null && _addedPowerInstances == null)
+            return true;
         IReadOnlyList<PowerModel> powers = EffectivePowers();
         for (int index = 0; index < powers.Count; index++)
         {
@@ -3107,8 +3266,10 @@ internal sealed partial class SimulatedCombatState
             return false;
         }
 
-        foreach (AbstractModel listener in GetEffectiveHookListeners())
+        var listeners = GetEffectiveHookListeners();
+        for (int i = 0; i < listeners.Count; i++)
         {
+            var listener = listeners[i];
             if (listener is WuppysLoyaltyPower)
             {
                 if (_predictionState!.GetCreature(creature).IsDead) return false;
@@ -3135,12 +3296,12 @@ internal sealed partial class SimulatedCombatState
         IReadOnlyList<Creature> known = _knownEnemies;
         if (known.Count == 0)
             return false;
-        IReadOnlyList<PowerModel> powers = EffectivePowers();
         for (int index = 0; index < known.Count; index++)
         {
             Creature enemy = known[index];
             if (ContainsCreature(enemy) || HasCompletedDeathEffects(enemy))
                 continue;
+            IReadOnlyList<PowerModel> powers = EffectivePowers();
             for (int powerIndex = 0; powerIndex < powers.Count; powerIndex++)
             {
                 PowerModel power = powers[powerIndex];
@@ -3154,8 +3315,13 @@ internal sealed partial class SimulatedCombatState
     {
         if (combatId == null)
             return null;
-        return Creatures.FirstOrDefault(creature => creature.CombatId == combatId)
-            ?? _knownEnemies.FirstOrDefault(creature => creature.CombatId == combatId);
+        for (int i = 0; i < _allies.Count; i++)
+            if (_allies[i].CombatId == combatId) return _allies[i];
+        for (int i = 0; i < _enemies.Count; i++)
+            if (_enemies[i].CombatId == combatId) return _enemies[i];
+        for (int i = 0; i < _knownEnemies.Count; i++)
+            if (_knownEnemies[i].CombatId == combatId) return _knownEnemies[i];
+        return null;
     }
     public Task<Creature?> GetCreatureAsync(uint? combatId, double timeoutSec)
         => Task.FromResult(GetCreature(combatId));
@@ -3199,7 +3365,10 @@ internal sealed partial class SimulatedCombatState
             throw new InvalidOperationException("生物已经存在于当前模拟战斗中。");
         (creature.Side == CombatSide.Player ? _allies : _enemies).Add(creature);
         if (creature.Side == CombatSide.Enemy && !_knownEnemies.Contains(creature))
+        {
             _knownEnemies.Add(creature);
+            CaptureMonsterCounters(creature);
+        }
         _creatures = null;
         InvalidateBaseHookListeners();
     }

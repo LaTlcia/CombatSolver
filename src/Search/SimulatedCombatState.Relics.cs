@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Text;
 using System.Reflection;
 using MegaCrit.Sts2.Core.Combat;
@@ -27,7 +28,7 @@ internal sealed partial class SimulatedCombatState
         typeof(BeltBuckle).GetField("_dexterityApplied", BindingFlags.Instance | BindingFlags.NonPublic)
         ?? throw new MissingFieldException(typeof(BeltBuckle).FullName, "_dexterityApplied");
 
-    private readonly record struct StatefulRelicState(int Current, int Previous);
+    private readonly record struct StatefulRelicState(int Current, int Previous, ImmutableSortedSet<int>? Completions = null);
 
     private ForkableDictionary<RelicModel, StatefulRelicState>? _statefulRelicStates;
 
@@ -265,6 +266,8 @@ internal sealed partial class SimulatedCombatState
             text.Append(relic.Id.Entry)
                 .Append('/').Append(state.Current)
                 .Append('/').Append(state.Previous);
+            if (relic is ConductorsBaton)
+                text.Append('/').AppendJoin('.', state.Completions ?? ImmutableSortedSet<int>.Empty);
         }
     }
 
@@ -284,6 +287,12 @@ internal sealed partial class SimulatedCombatState
                 fingerprint.Add(relic.Id.Entry);
                 fingerprint.Add(state.Current);
                 fingerprint.Add(state.Previous);
+                if (relic is ConductorsBaton)
+                {
+                    var completions = state.Completions ?? ImmutableSortedSet<int>.Empty;
+                    fingerprint.Add(completions.Count);
+                    foreach (int completion in completions) fingerprint.Add(completion);
+                }
             }
             foreach (RelicModel relic in RelicsOf(player))
             {
@@ -337,10 +346,13 @@ internal sealed partial class SimulatedCombatState
         if (state.Current < 6) SetStatefulRelicState(relic, state with { Current = state.Current + 1 });
     }
 
-    internal bool TryTriggerConductorsBaton(ConductorsBaton relic)
+    internal bool TryTriggerConductorsBaton(ConductorsBaton relic, CardPlay play)
     {
-        if (GetStatefulRelicState(relic).Current != 0 || MelodyCount(relic.Owner) < 3) return false;
-        SetStatefulRelicState(relic, new StatefulRelicState(1, 0));
+        if (AllMelodiesCompletion(play) is not int completion) return false;
+        var state = GetStatefulRelicState(relic);
+        var paid = state.Completions ?? ImmutableSortedSet<int>.Empty;
+        if (paid.Contains(completion)) return false;
+        SetStatefulRelicState(relic, state with { Completions = paid.Add(completion) });
         return true;
     }
 
@@ -356,7 +368,7 @@ internal sealed partial class SimulatedCombatState
     private static StatefulRelicState CaptureLiveState(RelicModel relic)
         => relic switch
         {
-            ConductorsBaton baton => new StatefulRelicState(baton._triggeredThisTurn ? 1 : 0, 0),
+            ConductorsBaton baton => new StatefulRelicState(0, 0, baton._triggeredCompletions.ToImmutableSortedSet()),
             MegaCrit.Sts2.Core.Models.Relics.Wuppy wuppy => new StatefulRelicState(wuppy.CurrentHp, wuppy.MaxHp),
             Byrdpip byrd => new StatefulRelicState(byrd.SwoopsPlayed, 0),
             ArtOfWar art => new StatefulRelicState(
@@ -367,9 +379,9 @@ internal sealed partial class SimulatedCombatState
                 0),
             BoneTea tea => new StatefulRelicState(tea.CombatsLeft, 0),
             EmotionChip chip => CaptureEmotionChipState(chip),
-            FakeHappyFlower flower => new StatefulRelicState(flower.TurnsSeen, 0),
+            FakeHappyFlower flower => new StatefulRelicState(flower.TurnsSeen, flower.GrantEnergyThisTurn ? 1 : 0),
             FakeVenerableTeaSet tea => new StatefulRelicState(tea.GainEnergyInNextCombat ? 1 : 0, 0),
-            HappyFlower flower => new StatefulRelicState(flower.TurnsSeen, 0),
+            HappyFlower flower => new StatefulRelicState(flower.TurnsSeen, flower.GrantEnergyThisTurn ? 1 : 0),
             MiniRegent regent => new StatefulRelicState(regent._usedThisTurn ? 1 : 0, 0),
             GalacticDust dust => new StatefulRelicState(dust.StarsSpent, 0),
             PaelsEye eye => new StatefulRelicState(eye._usedThisCombat ? 1 : 0, eye._wasOwnerPartOfLastPlayerTurn ? 1 : 0),

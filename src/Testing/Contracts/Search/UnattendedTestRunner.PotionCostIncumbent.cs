@@ -31,7 +31,7 @@ internal sealed partial class UnattendedTestRunner
             throw new InvalidOperationException("Potion-cost fixture requires a certified healing root: " + root.ComponentHealingRejection);
         SolverDisplayNames names = SolverDisplayNames.Capture(live);
         BattleDamageSnapshot damage = BattleDamageTracker.Observe(live);
-        SearchPolicySnapshot policy = SolverController.CaptureSearchPolicy(SolverSettings.Capture(), live, false, null) with
+        SearchPolicySnapshot policy = CaptureIncumbentTestPolicy(live) with
         {
             FixedBudget = true, VerifyIncrementalSearch = true, MaxDegreeOfParallelism = 2,
             DetailedDiagnostics = false, MeasurePhasePerformance = false, BudgetOverrideMilliseconds = null,

@@ -11,6 +11,18 @@ namespace CombatSolver;
 
 internal sealed partial class UnattendedTestRunner
 {
+    // Member handoff is owned by the Beam portfolio. The shipped ILS entry point
+    // has neither Beam members nor a shared member table.
+    private static SearchPolicySnapshot CaptureIncumbentTestPolicy(CombatState live)
+    {
+        var policy = SolverController.CaptureSearchPolicy(SolverSettings.Capture(), live, false, null);
+#if OFFLINE_SEARCH_EXPERIMENTS
+        return policy with { Ils = null };
+#else
+        return policy;
+#endif
+    }
+
     private async Task AssertPrimaryIncumbentReuseAsync(CombatState live, Player player)
     {
         await ClearPlayerPilesAsync(player);
@@ -24,7 +36,7 @@ internal sealed partial class UnattendedTestRunner
         SolverDisplayNames names = SolverDisplayNames.Capture(live);
         BattleDamageSnapshot damage = BattleDamageTracker.Observe(live);
         string before = ContinuationStamp.CaptureLive(live).StateText;
-        var policy = SolverController.CaptureSearchPolicy(SolverSettings.Capture(), live, false, null) with
+        var policy = CaptureIncumbentTestPolicy(live) with
         {
             FixedBudget = true, VerifyIncrementalSearch = true, MaxDegreeOfParallelism = 1,
             BudgetOverrideMilliseconds = null, StopAtAcceptableBattleHpLoss = false,
@@ -86,7 +98,7 @@ internal sealed partial class UnattendedTestRunner
         SolverDisplayNames displayNames = SolverDisplayNames.Capture(live);
         string before = ContinuationStamp.CaptureLive(live).StateText;
         var damage = BattleDamageTracker.Observe(live);
-        var policy = SolverController.CaptureSearchPolicy(SolverSettings.Capture(), live, false, null) with
+        var policy = CaptureIncumbentTestPolicy(live) with
         {
             FixedBudget = true, VerifyIncrementalSearch = true, MaxDegreeOfParallelism = 2,
             DetailedDiagnostics = false, MeasurePhasePerformance = false,
@@ -178,9 +190,12 @@ internal sealed partial class UnattendedTestRunner
                 + $"loss={counterCandidate.ProjectedBattleHpLost}:pruned={counterCandidate.PrimaryIncumbentBranchesPruned}");
         }
 
-        await InjectCardAsync(live, player, new() { CardId = "STRIKE_IRONCLAD", Pile = "Exhaust" });
+        // StrikeIronclad is in the audited component set. NotYet remains a
+        // known recovery source even in Exhaust and must keep the full reserve.
+        await InjectCardAsync(live, player, new() { CardId = "NOT_YET", Pile = "Exhaust" });
         CombatRootSnapshot unknown = CombatRootSnapshot.Capture(live);
         if (unknown.CanCertifyRemainingHealing || !unknown.UsesKnownNativeHealingPolicy
+            || StrategicHpRecoveryBound.KnownNativeHealingPotential(unknown.ForkSimulator(), player, 0) != int.MaxValue
             || CombatSearchCoordinator.BuildRefinementPrimarySearchIncumbent(unknown, policy, null, control) == null)
             throw new InvalidOperationException("Known native cards outside the closed set must inherit the policy bound.");
         _completedChecks.Add("RefinementIncumbent:NativeRoot:Dop2:StrictIncremental:ControlQuality:Inherited:GrowthGuard:KnownExhaustCard:LiveIsolation");
@@ -203,12 +218,16 @@ internal sealed partial class UnattendedTestRunner
         bool knownSourcePolicy = _request.ScenarioId == "KNOWN-HEALING-OPENING";
         if (knownSourcePolicy)
             await InjectCardAsync(live, player, new() { CardId = "ALCHEMIZE", Pile = "Exhaust" });
+        else
+            // The Prism retains Strength from the member test. Give Adrenaline a
+            // draw so the committed Speedster line can win before the third turn.
+            await InjectCardAsync(live, player, new() { CardId = "STRIKE_SILENT", Pile = "Draw", UpgradeLevels = 1 });
         SetEnergy(player, 3);
         CombatRootSnapshot root = CombatRootSnapshot.Capture(live);
         SolverDisplayNames displayNames = SolverDisplayNames.Capture(live);
         string before = ContinuationStamp.CaptureLive(live).StateText;
         var damage = BattleDamageTracker.Observe(live);
-        var policy = SolverController.CaptureSearchPolicy(SolverSettings.Capture(), live, false, null) with
+        var policy = CaptureIncumbentTestPolicy(live) with
         {
             FixedBudget = true, VerifyIncrementalSearch = true, MaxDegreeOfParallelism = 2,
             DetailedDiagnostics = false, MeasurePhasePerformance = false,
@@ -239,11 +258,11 @@ internal sealed partial class UnattendedTestRunner
             message.Contains("EARLY_OPENING_PLAN_INCUMBENT start", StringComparison.Ordinal));
         int planSearchRuns = messages.Count(message =>
             message.Contains("PLAN_SEARCH result ", StringComparison.Ordinal));
+        bool seededFirst = messages.Any(message => message.Contains(
+            "BEAM_REFINEMENT_INCUMBENT member=0 ", StringComparison.Ordinal));
         bool openingScheduleValid = knownSourcePolicy
             ? earlyOpeningRuns == 0 && planSearchRuns <= 1
-            : earlyOpeningRuns == 1 && planSearchRuns == 1
-                && messages.Any(message => message.Contains(
-                    "BEAM_REFINEMENT_INCUMBENT member=0 ", StringComparison.Ordinal));
+            : earlyOpeningRuns == 1 && planSearchRuns == 1 && seededFirst;
         if (!(root.CanCertifyRemainingHealing || root.UsesKnownNativeHealingPolicy)
             || knownSourcePolicy && root.CanCertifyRemainingHealing
             || !control.Snapshot.AllEnemiesDead
@@ -255,7 +274,11 @@ internal sealed partial class UnattendedTestRunner
             || ContinuationStamp.CaptureLive(live).StateText != before)
             throw new InvalidOperationException($"Early opening plans lost native control quality, isolation, or single execution: "
                 + $"control={control.ProjectedBattleHpLost}/{control.BoundaryReason}/{control.Snapshot.AllEnemiesDead} "
-                + $"candidate={candidate.ProjectedBattleHpLost}/{candidate.BoundaryReason}/{candidate.Snapshot.AllEnemiesDead}.");
+                + $"candidate={candidate.ProjectedBattleHpLost}/{candidate.BoundaryReason}/{candidate.Snapshot.AllEnemiesDead} "
+                + $"early={earlyOpeningRuns} plans={planSearchRuns} seeded={seededFirst} "
+                + $"certified={root.CanCertifyRemainingHealing} reason={root.ComponentHealingRejection} "
+                + $"liveChanged={ContinuationStamp.CaptureLive(live).StateText != before} "
+                + string.Join(" | ", messages.Where(m => m.Contains("PLAN_SEARCH", StringComparison.Ordinal))));
         _completedChecks.Add(knownSourcePolicy
             ? $"KnownOpeningPlans:NativeRoot:Dop2:StrictIncremental:Deferred:ControlQuality:"
                 + $"loss={control.ProjectedBattleHpLost}/{candidate.ProjectedBattleHpLost}:"

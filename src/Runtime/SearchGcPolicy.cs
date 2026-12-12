@@ -2703,7 +2703,7 @@ internal static partial class SearchGcPolicy
     {
         public SearchMemoryPressureSignal MemoryPressureSignal { get; } = memoryPressureSignal;
 
-        public override void Dispose() => ExitDefaultGcSearch(this);
+        protected override void Exit() => ExitDefaultGcSearch(this);
     }
 
     private sealed class ExclusiveGcSearchScope(
@@ -2712,7 +2712,7 @@ internal static partial class SearchGcPolicy
         SearchGcLifecycleSnapshot lifecycleAtEntry)
         : SearchGcScope(lifecycleAtEntry, SearchGcLifecycleAttribution.ExclusiveSearchScope)
     {
-        public override void Dispose()
+        protected override void Exit()
             => ExitLowLatencySearch(allocatedBytesAtEntry, memoryPressureSignal, this);
     }
 }

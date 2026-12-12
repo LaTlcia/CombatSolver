@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "combatSolverVersion": "0.51.4",
-  "gameVersion": "0.113.0",
+  "combatSolverVersion": "0.51.10",
+  "gameVersion": "0.114.0",
   "unverifiedCount": 0,
   "snapshotOnlyWithoutRuntimeEvidenceCount": 26,
   "staticConfigurationWithoutRuntimeEvidenceCount": 116,
@@ -411,7 +411,7 @@
       "requiresRuntimeEvidence": true,
       "runtimeVerified": true,
       "writes": [
-        "call:MegaCrit.Sts2.Core.Commands.CardPileCmd.Add"
+        "call:MegaCrit.Sts2.Core.Commands.PowerCmd.Apply"
       ]
     },
     {
@@ -3323,13 +3323,12 @@
       "hook": "OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
       "phase": "FutureLifecycle",
       "effectiveStatus": "Exact",
-      "capability": "EngineMirror",
+      "capability": "SolverCompensation",
       "requiresRuntimeEvidence": true,
       "runtimeVerified": true,
       "writes": [
-        "call:MegaCrit.Sts2.Core.Commands.CardCmd.Exhaust",
-        "call:MegaCrit.Sts2.Core.Commands.CardCmd.Upgrade",
-        "call:MegaCrit.Sts2.Core.Commands.CardPileCmd.AddGeneratedCardToCombat"
+        "call:MegaCrit.Sts2.Core.Commands.CardCmd.Transform",
+        "call:MegaCrit.Sts2.Core.Commands.CardCmd.Upgrade"
       ]
     },
     {
@@ -3747,12 +3746,12 @@
       "hook": "OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
       "phase": "FutureLifecycle",
       "effectiveStatus": "Exact",
-      "capability": "SolverCompensation",
+      "capability": "EngineMirror",
       "requiresRuntimeEvidence": true,
       "runtimeVerified": true,
       "writes": [
-        "call:MegaCrit.Sts2.Core.Commands.CardCmd.Exhaust",
-        "call:MegaCrit.Sts2.Core.Commands.PowerCmd.Apply"
+        "call:MegaCrit.Sts2.Core.Commands.CardCmd.Transform",
+        "call:MegaCrit.Sts2.Core.Commands.CreatureCmd.GainBlock"
       ]
     },
     {
@@ -4831,19 +4830,6 @@
       ]
     },
     {
-      "key": "Card|MegaCrit.Sts2.Core.Models.Cards.Lullaby|MegaCrit.Sts2.Core.Models.CardModel.OnUpgrade()",
-      "entityType": "MegaCrit.Sts2.Core.Models.Cards.Lullaby",
-      "hook": "OnUpgrade()",
-      "phase": "ModelTransformation",
-      "effectiveStatus": "Exact",
-      "capability": "NativeSnapshot",
-      "requiresRuntimeEvidence": true,
-      "runtimeVerified": true,
-      "writes": [
-        "call:MegaCrit.Sts2.Core.Models.CardModel.AddKeyword"
-      ]
-    },
-    {
       "key": "Card|MegaCrit.Sts2.Core.Models.Cards.Luminesce|MegaCrit.Sts2.Core.Models.CardModel.OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
       "entityType": "MegaCrit.Sts2.Core.Models.Cards.Luminesce",
       "hook": "OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
@@ -5090,19 +5076,6 @@
       "runtimeVerified": true,
       "writes": [
         "call:MegaCrit.Sts2.Core.Commands.CreatureCmd.GainBlock"
-      ]
-    },
-    {
-      "key": "Card|MegaCrit.Sts2.Core.Models.Cards.MelodicShot|MegaCrit.Sts2.Core.Models.CardModel.OnUpgrade()",
-      "entityType": "MegaCrit.Sts2.Core.Models.Cards.MelodicShot",
-      "hook": "OnUpgrade()",
-      "phase": "ModelTransformation",
-      "effectiveStatus": "Exact",
-      "capability": "NativeSnapshot",
-      "requiresRuntimeEvidence": true,
-      "runtimeVerified": true,
-      "writes": [
-        "call:MegaCrit.Sts2.Core.Entities.Cards.CardEnergyCost.UpgradeBy"
       ]
     },
     {
@@ -5460,6 +5433,19 @@
       ]
     },
     {
+      "key": "Card|MegaCrit.Sts2.Core.Models.Cards.MythicForm|MegaCrit.Sts2.Core.Models.CardModel.OnUpgrade()",
+      "entityType": "MegaCrit.Sts2.Core.Models.Cards.MythicForm",
+      "hook": "OnUpgrade()",
+      "phase": "ModelTransformation",
+      "effectiveStatus": "Exact",
+      "capability": "NativeSnapshot",
+      "requiresRuntimeEvidence": true,
+      "runtimeVerified": true,
+      "writes": [
+        "call:MegaCrit.Sts2.Core.Models.CardModel.RemoveKeyword"
+      ]
+    },
+    {
       "key": "Card|MegaCrit.Sts2.Core.Models.Cards.Nail|MegaCrit.Sts2.Core.Models.CardModel.OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
       "entityType": "MegaCrit.Sts2.Core.Models.Cards.Nail",
       "hook": "OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
@@ -5746,6 +5732,33 @@
       "runtimeVerified": true,
       "writes": [
         "call:MegaCrit.Sts2.Core.Commands.PowerCmd.Apply"
+      ]
+    },
+    {
+      "key": "Card|MegaCrit.Sts2.Core.Models.Cards.Optimism|MegaCrit.Sts2.Core.Models.CardModel.OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
+      "entityType": "MegaCrit.Sts2.Core.Models.Cards.Optimism",
+      "hook": "OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
+      "phase": "FutureLifecycle",
+      "effectiveStatus": "Exact",
+      "capability": "EngineMirror",
+      "requiresRuntimeEvidence": true,
+      "runtimeVerified": true,
+      "writes": [
+        "call:MegaCrit.Sts2.Core.Commands.CardCmd.Exhaust",
+        "call:MegaCrit.Sts2.Core.Commands.CardPileCmd.Draw"
+      ]
+    },
+    {
+      "key": "Card|MegaCrit.Sts2.Core.Models.Cards.Optimism|MegaCrit.Sts2.Core.Models.CardModel.OnUpgrade()",
+      "entityType": "MegaCrit.Sts2.Core.Models.Cards.Optimism",
+      "hook": "OnUpgrade()",
+      "phase": "ModelTransformation",
+      "effectiveStatus": "Exact",
+      "capability": "NativeSnapshot",
+      "requiresRuntimeEvidence": true,
+      "runtimeVerified": true,
+      "writes": [
+        "call:MegaCrit.Sts2.Core.Models.CardModel.RemoveKeyword"
       ]
     },
     {
@@ -6357,6 +6370,19 @@
       ]
     },
     {
+      "key": "Card|MegaCrit.Sts2.Core.Models.Cards.Quiver|MegaCrit.Sts2.Core.Models.CardModel.OnUpgrade()",
+      "entityType": "MegaCrit.Sts2.Core.Models.Cards.Quiver",
+      "hook": "OnUpgrade()",
+      "phase": "ModelTransformation",
+      "effectiveStatus": "Exact",
+      "capability": "NativeSnapshot",
+      "requiresRuntimeEvidence": true,
+      "runtimeVerified": true,
+      "writes": [
+        "call:MegaCrit.Sts2.Core.Models.CardModel.AddKeyword"
+      ]
+    },
+    {
       "key": "Card|MegaCrit.Sts2.Core.Models.Cards.Rage|MegaCrit.Sts2.Core.Models.CardModel.OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
       "entityType": "MegaCrit.Sts2.Core.Models.Cards.Rage",
       "hook": "OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
@@ -6529,19 +6555,6 @@
       ]
     },
     {
-      "key": "Card|MegaCrit.Sts2.Core.Models.Cards.Recall|MegaCrit.Sts2.Core.Models.CardModel.OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
-      "entityType": "MegaCrit.Sts2.Core.Models.Cards.Recall",
-      "hook": "OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
-      "phase": "FutureLifecycle",
-      "effectiveStatus": "Exact",
-      "capability": "EngineMirror",
-      "requiresRuntimeEvidence": true,
-      "runtimeVerified": true,
-      "writes": [
-        "call:MegaCrit.Sts2.Core.Commands.CardPileCmd.Add"
-      ]
-    },
-    {
       "key": "Card|MegaCrit.Sts2.Core.Models.Cards.Recall|MegaCrit.Sts2.Core.Models.CardModel.OnUpgrade()",
       "entityType": "MegaCrit.Sts2.Core.Models.Cards.Recall",
       "hook": "OnUpgrade()",
@@ -6551,7 +6564,7 @@
       "requiresRuntimeEvidence": true,
       "runtimeVerified": true,
       "writes": [
-        "call:MegaCrit.Sts2.Core.Entities.Cards.CardEnergyCost.UpgradeBy"
+        "call:MegaCrit.Sts2.Core.Models.CardModel.RemoveKeyword"
       ]
     },
     {
@@ -7429,19 +7442,6 @@
       "writes": [
         "call:MegaCrit.Sts2.Core.Commands.CreatureCmd.TriggerAnim",
         "call:MegaCrit.Sts2.Core.Commands.PowerCmd.Apply"
-      ]
-    },
-    {
-      "key": "Card|MegaCrit.Sts2.Core.Models.Cards.Simpleton|MegaCrit.Sts2.Core.Models.CardModel.OnUpgrade()",
-      "entityType": "MegaCrit.Sts2.Core.Models.Cards.Simpleton",
-      "hook": "OnUpgrade()",
-      "phase": "ModelTransformation",
-      "effectiveStatus": "Exact",
-      "capability": "NativeSnapshot",
-      "requiresRuntimeEvidence": true,
-      "runtimeVerified": true,
-      "writes": [
-        "call:MegaCrit.Sts2.Core.Entities.Cards.CardEnergyCost.UpgradeBy"
       ]
     },
     {
@@ -8347,8 +8347,7 @@
       "requiresRuntimeEvidence": true,
       "runtimeVerified": true,
       "writes": [
-        "call:MegaCrit.Sts2.Core.Commands.CardPileCmd.AddGeneratedCardToCombat",
-        "call:MegaCrit.Sts2.Core.Entities.Cards.CardEnergyCost.AddThisTurnOrUntilPlayed"
+        "call:MegaCrit.Sts2.Core.Commands.CardPileCmd.AddGeneratedCardsToCombat"
       ]
     },
     {
@@ -8632,6 +8631,20 @@
       ]
     },
     {
+      "key": "Card|MegaCrit.Sts2.Core.Models.Cards.Timber|MegaCrit.Sts2.Core.Models.CardModel.OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
+      "entityType": "MegaCrit.Sts2.Core.Models.Cards.Timber",
+      "hook": "OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
+      "phase": "FutureLifecycle",
+      "effectiveStatus": "Exact",
+      "capability": "EngineMirror",
+      "requiresRuntimeEvidence": true,
+      "runtimeVerified": true,
+      "writes": [
+        "call:MegaCrit.Sts2.Core.Commands.CreatureCmd.Damage",
+        "call:MegaCrit.Sts2.Core.Commands.CreatureCmd.TriggerAnim"
+      ]
+    },
+    {
       "key": "Card|MegaCrit.Sts2.Core.Models.Cards.TimesUp|MegaCrit.Sts2.Core.Models.CardModel.OnUpgrade()",
       "entityType": "MegaCrit.Sts2.Core.Models.Cards.TimesUp",
       "hook": "OnUpgrade()",
@@ -8796,16 +8809,16 @@
       ]
     },
     {
-      "key": "Card|MegaCrit.Sts2.Core.Models.Cards.TrickShot|MegaCrit.Sts2.Core.Models.CardModel.GetResultLocationForCardPlay()",
+      "key": "Card|MegaCrit.Sts2.Core.Models.Cards.TrickShot|MegaCrit.Sts2.Core.Models.CardModel.OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
       "entityType": "MegaCrit.Sts2.Core.Models.Cards.TrickShot",
-      "hook": "GetResultLocationForCardPlay()",
+      "hook": "OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
       "phase": "FutureLifecycle",
       "effectiveStatus": "Exact",
       "capability": "EngineMirror",
       "requiresRuntimeEvidence": true,
       "runtimeVerified": true,
       "writes": [
-        "field:MegaCrit.Sts2.Core.Entities.Cards.CardLocation.pileType"
+        "call:MegaCrit.Sts2.Core.Commands.CardPileCmd.Draw"
       ]
     },
     {
@@ -8835,19 +8848,6 @@
       "writes": [
         "call:MegaCrit.Sts2.Core.Commands.CreatureCmd.TriggerAnim",
         "call:MegaCrit.Sts2.Core.Commands.PowerCmd.Apply"
-      ]
-    },
-    {
-      "key": "Card|MegaCrit.Sts2.Core.Models.Cards.Tune|MegaCrit.Sts2.Core.Models.CardModel.OnUpgrade()",
-      "entityType": "MegaCrit.Sts2.Core.Models.Cards.Tune",
-      "hook": "OnUpgrade()",
-      "phase": "ModelTransformation",
-      "effectiveStatus": "Exact",
-      "capability": "NativeSnapshot",
-      "requiresRuntimeEvidence": true,
-      "runtimeVerified": true,
-      "writes": [
-        "call:MegaCrit.Sts2.Core.Entities.Cards.CardEnergyCost.UpgradeBy"
       ]
     },
     {
@@ -9093,7 +9093,7 @@
       "requiresRuntimeEvidence": true,
       "runtimeVerified": true,
       "writes": [
-        "call:MegaCrit.Sts2.Core.Commands.CardPileCmd.AddGeneratedCardToCombat",
+        "call:MegaCrit.Sts2.Core.Commands.CardPileCmd.AddGeneratedCardsToCombat",
         "call:MegaCrit.Sts2.Core.Commands.CreatureCmd.TriggerAnim",
         "call:MegaCrit.Sts2.Core.Commands.PowerCmd.Apply"
       ]
@@ -9203,7 +9203,7 @@
       "requiresRuntimeEvidence": true,
       "runtimeVerified": true,
       "writes": [
-        "call:MegaCrit.Sts2.Core.Commands.PowerCmd.Apply"
+        "call:MegaCrit.Sts2.Core.Commands.CardPileCmd.Add"
       ]
     },
     {
@@ -13339,6 +13339,19 @@
       ]
     },
     {
+      "key": "Power|MegaCrit.Sts2.Core.Models.Powers.CoveredPower|MegaCrit.Sts2.Core.Models.AbstractModel.AfterDeath(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Creatures.Creature,MegaCrit.Sts2.Core.Models.CardModel,System.Boolean,System.Single)",
+      "entityType": "MegaCrit.Sts2.Core.Models.Powers.CoveredPower",
+      "hook": "AfterDeath(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Creatures.Creature,MegaCrit.Sts2.Core.Models.CardModel,System.Boolean,System.Single)",
+      "phase": "FutureLifecycle",
+      "effectiveStatus": "Exact",
+      "capability": "EngineMirror",
+      "requiresRuntimeEvidence": true,
+      "runtimeVerified": true,
+      "writes": [
+        "call:MegaCrit.Sts2.Core.Commands.PowerCmd.Remove"
+      ]
+    },
+    {
       "key": "Power|MegaCrit.Sts2.Core.Models.Powers.CrabRagePower|MegaCrit.Sts2.Core.Models.AbstractModel.AfterDeath(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Creatures.Creature,MegaCrit.Sts2.Core.Models.CardModel,System.Boolean,System.Single)",
       "entityType": "MegaCrit.Sts2.Core.Models.Powers.CrabRagePower",
       "hook": "AfterDeath(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Creatures.Creature,MegaCrit.Sts2.Core.Models.CardModel,System.Boolean,System.Single)",
@@ -13433,7 +13446,7 @@
       "requiresRuntimeEvidence": true,
       "runtimeVerified": true,
       "writes": [
-        "call:MegaCrit.Sts2.Core.Commands.CardCmd.Downgrade"
+        "call:MegaCrit.Sts2.Core.Commands.CardCmd.RemoveAllUpgrades"
       ]
     },
     {
@@ -13976,19 +13989,6 @@
     {
       "key": "Power|MegaCrit.Sts2.Core.Models.Powers.FreeAttackPower|MegaCrit.Sts2.Core.Models.AbstractModel.BeforeCardPlayed(MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
       "entityType": "MegaCrit.Sts2.Core.Models.Powers.FreeAttackPower",
-      "hook": "BeforeCardPlayed(MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
-      "phase": "FutureLifecycle",
-      "effectiveStatus": "Exact",
-      "capability": "EngineMirror",
-      "requiresRuntimeEvidence": true,
-      "runtimeVerified": true,
-      "writes": [
-        "call:MegaCrit.Sts2.Core.Commands.PowerCmd.Decrement"
-      ]
-    },
-    {
-      "key": "Power|MegaCrit.Sts2.Core.Models.Powers.FreeCardPower|MegaCrit.Sts2.Core.Models.AbstractModel.BeforeCardPlayed(MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
-      "entityType": "MegaCrit.Sts2.Core.Models.Powers.FreeCardPower",
       "hook": "BeforeCardPlayed(MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
       "phase": "FutureLifecycle",
       "effectiveStatus": "Exact",
@@ -14853,7 +14853,6 @@
       "requiresRuntimeEvidence": true,
       "runtimeVerified": true,
       "writes": [
-        "call:MegaCrit.Sts2.Core.Commands.CardCmd.Upgrade",
         "call:MegaCrit.Sts2.Core.Commands.CardPileCmd.AddGeneratedCardToCombat",
         "call:MegaCrit.Sts2.Core.Random.Rng.NextItem"
       ]
@@ -15301,19 +15300,6 @@
       "runtimeVerified": true,
       "writes": [
         "call:MegaCrit.Sts2.Core.Commands.PowerCmd.Apply"
-      ]
-    },
-    {
-      "key": "Power|MegaCrit.Sts2.Core.Models.Powers.QuietusPower|MegaCrit.Sts2.Core.Models.AbstractModel.AfterArrowShot(MegaCrit.Sts2.Core.Entities.Players.Player,MegaCrit.Sts2.Core.Entities.FoolArrows.ArrowSlot,MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Models.CardModel)",
-      "entityType": "MegaCrit.Sts2.Core.Models.Powers.QuietusPower",
-      "hook": "AfterArrowShot(MegaCrit.Sts2.Core.Entities.Players.Player,MegaCrit.Sts2.Core.Entities.FoolArrows.ArrowSlot,MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Models.CardModel)",
-      "phase": "FutureLifecycle",
-      "effectiveStatus": "Exact",
-      "capability": "EngineMirror",
-      "requiresRuntimeEvidence": true,
-      "runtimeVerified": true,
-      "writes": [
-        "call:MegaCrit.Sts2.Core.Entities.FoolArrows.ArrowSlot.set_DestroyAfterImpaled"
       ]
     },
     {
@@ -16298,6 +16284,7 @@
       "requiresRuntimeEvidence": true,
       "runtimeVerified": true,
       "writes": [
+        "call:MegaCrit.Sts2.Core.Models.Powers.StretchPower.GainsBlock",
         "field:MegaCrit.Sts2.Core.Models.Powers.StretchPower\u002BData.amountWhenCardStarted",
         "field:MegaCrit.Sts2.Core.Models.Powers.StretchPower\u002BData.cardPlay"
       ]
@@ -16312,6 +16299,7 @@
       "requiresRuntimeEvidence": true,
       "runtimeVerified": true,
       "writes": [
+        "call:MegaCrit.Sts2.Core.Models.Powers.StretchPower.GainsBlock",
         "field:MegaCrit.Sts2.Core.Models.Powers.StretchPower\u002BData.gaveBonusBlock"
       ]
     },
@@ -16668,16 +16656,16 @@
       ]
     },
     {
-      "key": "Power|MegaCrit.Sts2.Core.Models.Powers.TunePower|MegaCrit.Sts2.Core.Models.AbstractModel.AfterSideTurnEnd(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Combat.CombatSide,System.Collections.Generic.IEnumerable\u003CMegaCrit.Sts2.Core.Entities.Creatures.Creature\u003E)",
+      "key": "Power|MegaCrit.Sts2.Core.Models.Powers.TunePower|MegaCrit.Sts2.Core.Models.AbstractModel.AfterCardPlayed(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
       "entityType": "MegaCrit.Sts2.Core.Models.Powers.TunePower",
-      "hook": "AfterSideTurnEnd(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Combat.CombatSide,System.Collections.Generic.IEnumerable\u003CMegaCrit.Sts2.Core.Entities.Creatures.Creature\u003E)",
+      "hook": "AfterCardPlayed(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
       "phase": "FutureLifecycle",
       "effectiveStatus": "Exact",
-      "capability": "SolverCompensation",
+      "capability": "EngineMirror",
       "requiresRuntimeEvidence": true,
       "runtimeVerified": true,
       "writes": [
-        "call:MegaCrit.Sts2.Core.Commands.PowerCmd.Apply"
+        "call:MegaCrit.Sts2.Core.Commands.CardCmd.Upgrade"
       ]
     },
     {
@@ -17823,20 +17811,36 @@
       ]
     },
     {
-      "key": "Relic|MegaCrit.Sts2.Core.Models.Relics.FakeHappyFlower|MegaCrit.Sts2.Core.Models.AbstractModel.AfterSideTurnStart(MegaCrit.Sts2.Core.Combat.CombatSide,System.Collections.Generic.IReadOnlyList\u003CMegaCrit.Sts2.Core.Entities.Creatures.Creature\u003E,MegaCrit.Sts2.Core.Combat.ICombatState)",
+      "key": "Relic|MegaCrit.Sts2.Core.Models.Relics.FakeHappyFlower|MegaCrit.Sts2.Core.Models.AbstractModel.AfterPlayerTurnStartEarly(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Players.Player)",
       "entityType": "MegaCrit.Sts2.Core.Models.Relics.FakeHappyFlower",
-      "hook": "AfterSideTurnStart(MegaCrit.Sts2.Core.Combat.CombatSide,System.Collections.Generic.IReadOnlyList\u003CMegaCrit.Sts2.Core.Entities.Creatures.Creature\u003E,MegaCrit.Sts2.Core.Combat.ICombatState)",
+      "hook": "AfterPlayerTurnStartEarly(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Players.Player)",
       "phase": "FutureLifecycle",
       "effectiveStatus": "Exact",
-      "capability": "SolverCompensation",
+      "capability": "EngineMirror",
       "requiresRuntimeEvidence": true,
       "runtimeVerified": true,
       "writes": [
         "call:MegaCrit.Sts2.Core.Commands.PlayerCmd.GainEnergy",
-        "call:MegaCrit.Sts2.Core.Models.RelicModel.set_Status",
+        "call:MegaCrit.Sts2.Core.Models.Relics.FakeHappyFlower.set_GrantEnergyThisTurn",
         "call:MegaCrit.Sts2.Core.Models.Relics.FakeHappyFlower.set_IsActivating",
+        "field:MegaCrit.Sts2.Core.Models.Relics.FakeHappyFlower._grantEnergyThisTurn",
+        "field:MegaCrit.Sts2.Core.Models.Relics.FakeHappyFlower._isActivating"
+      ]
+    },
+    {
+      "key": "Relic|MegaCrit.Sts2.Core.Models.Relics.FakeHappyFlower|MegaCrit.Sts2.Core.Models.AbstractModel.BeforeSideTurnStart(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Combat.CombatSide,System.Collections.Generic.IReadOnlyList\u003CMegaCrit.Sts2.Core.Entities.Creatures.Creature\u003E,MegaCrit.Sts2.Core.Combat.ICombatState)",
+      "entityType": "MegaCrit.Sts2.Core.Models.Relics.FakeHappyFlower",
+      "hook": "BeforeSideTurnStart(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Combat.CombatSide,System.Collections.Generic.IReadOnlyList\u003CMegaCrit.Sts2.Core.Entities.Creatures.Creature\u003E,MegaCrit.Sts2.Core.Combat.ICombatState)",
+      "phase": "FutureLifecycle",
+      "effectiveStatus": "Exact",
+      "capability": "EngineMirror",
+      "requiresRuntimeEvidence": true,
+      "runtimeVerified": true,
+      "writes": [
+        "call:MegaCrit.Sts2.Core.Models.RelicModel.set_Status",
+        "call:MegaCrit.Sts2.Core.Models.Relics.FakeHappyFlower.set_GrantEnergyThisTurn",
         "call:MegaCrit.Sts2.Core.Models.Relics.FakeHappyFlower.set_TurnsSeen",
-        "field:MegaCrit.Sts2.Core.Models.Relics.FakeHappyFlower._isActivating",
+        "field:MegaCrit.Sts2.Core.Models.Relics.FakeHappyFlower._grantEnergyThisTurn",
         "field:MegaCrit.Sts2.Core.Models.Relics.FakeHappyFlower._turnsSeen"
       ]
     },
@@ -18071,20 +18075,36 @@
       ]
     },
     {
-      "key": "Relic|MegaCrit.Sts2.Core.Models.Relics.HappyFlower|MegaCrit.Sts2.Core.Models.AbstractModel.AfterSideTurnStart(MegaCrit.Sts2.Core.Combat.CombatSide,System.Collections.Generic.IReadOnlyList\u003CMegaCrit.Sts2.Core.Entities.Creatures.Creature\u003E,MegaCrit.Sts2.Core.Combat.ICombatState)",
+      "key": "Relic|MegaCrit.Sts2.Core.Models.Relics.HappyFlower|MegaCrit.Sts2.Core.Models.AbstractModel.AfterPlayerTurnStartEarly(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Players.Player)",
       "entityType": "MegaCrit.Sts2.Core.Models.Relics.HappyFlower",
-      "hook": "AfterSideTurnStart(MegaCrit.Sts2.Core.Combat.CombatSide,System.Collections.Generic.IReadOnlyList\u003CMegaCrit.Sts2.Core.Entities.Creatures.Creature\u003E,MegaCrit.Sts2.Core.Combat.ICombatState)",
+      "hook": "AfterPlayerTurnStartEarly(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Players.Player)",
       "phase": "FutureLifecycle",
       "effectiveStatus": "Exact",
-      "capability": "SolverCompensation",
+      "capability": "EngineMirror",
       "requiresRuntimeEvidence": true,
       "runtimeVerified": true,
       "writes": [
         "call:MegaCrit.Sts2.Core.Commands.PlayerCmd.GainEnergy",
-        "call:MegaCrit.Sts2.Core.Models.RelicModel.set_Status",
+        "call:MegaCrit.Sts2.Core.Models.Relics.HappyFlower.set_GrantEnergyThisTurn",
         "call:MegaCrit.Sts2.Core.Models.Relics.HappyFlower.set_IsActivating",
+        "field:MegaCrit.Sts2.Core.Models.Relics.HappyFlower._grantEnergyThisTurn",
+        "field:MegaCrit.Sts2.Core.Models.Relics.HappyFlower._isActivating"
+      ]
+    },
+    {
+      "key": "Relic|MegaCrit.Sts2.Core.Models.Relics.HappyFlower|MegaCrit.Sts2.Core.Models.AbstractModel.BeforeSideTurnStart(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Combat.CombatSide,System.Collections.Generic.IReadOnlyList\u003CMegaCrit.Sts2.Core.Entities.Creatures.Creature\u003E,MegaCrit.Sts2.Core.Combat.ICombatState)",
+      "entityType": "MegaCrit.Sts2.Core.Models.Relics.HappyFlower",
+      "hook": "BeforeSideTurnStart(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Combat.CombatSide,System.Collections.Generic.IReadOnlyList\u003CMegaCrit.Sts2.Core.Entities.Creatures.Creature\u003E,MegaCrit.Sts2.Core.Combat.ICombatState)",
+      "phase": "FutureLifecycle",
+      "effectiveStatus": "Exact",
+      "capability": "EngineMirror",
+      "requiresRuntimeEvidence": true,
+      "runtimeVerified": true,
+      "writes": [
+        "call:MegaCrit.Sts2.Core.Models.RelicModel.set_Status",
+        "call:MegaCrit.Sts2.Core.Models.Relics.HappyFlower.set_GrantEnergyThisTurn",
         "call:MegaCrit.Sts2.Core.Models.Relics.HappyFlower.set_TurnsSeen",
-        "field:MegaCrit.Sts2.Core.Models.Relics.HappyFlower._isActivating",
+        "field:MegaCrit.Sts2.Core.Models.Relics.HappyFlower._grantEnergyThisTurn",
         "field:MegaCrit.Sts2.Core.Models.Relics.HappyFlower._turnsSeen"
       ]
     },
@@ -19826,10 +19846,10 @@
       "requiresRuntimeEvidence": false,
       "runtimeVerified": false,
       "writes": [
-        "call:MegaCrit.Sts2.Core.Commands.CreatureCmd.SetCurrentHp",
-        "call:MegaCrit.Sts2.Core.Commands.CreatureCmd.SetMaxHp",
         "call:MegaCrit.Sts2.Core.Commands.PlayerCmd.AddPet",
         "call:MegaCrit.Sts2.Core.Commands.PowerCmd.Apply",
+        "call:MegaCrit.Sts2.Core.Entities.Creatures.Creature.SetCurrentHpInternal",
+        "call:MegaCrit.Sts2.Core.Entities.Creatures.Creature.SetMaxHpInternal",
         "call:MegaCrit.Sts2.Core.Models.Relics.Wuppy.SummonPet",
         "call:MegaCrit.Sts2.Core.Models.Relics.Wuppy.set_CombatWuppy",
         "field:MegaCrit.Sts2.Core.Models.Relics.Wuppy._combatWuppy"

@@ -26,8 +26,7 @@ internal sealed class SimPlayerCombatState
 
     private static ArrowSlot CloneArrow(ArrowSlot source) => new(source.owner)
     {
-        Status = source.Status,
-        DestroyAfterImpaled = source.DestroyAfterImpaled
+        Status = source.Status
     };
 
     public SimOrbQueue OrbQueue => _orbQueue ??= new SimOrbQueue(_liveState.OrbQueue);

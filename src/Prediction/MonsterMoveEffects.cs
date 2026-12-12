@@ -71,7 +71,7 @@ internal static partial class MonsterMoveEffects
             ("TheLost", "DEBILITATING_SMOG") or
             ("CalcifiedCultist", "INCANTATION_MOVE") or
             ("CeremonialBeast", "PLOW_MOVE" or "CRUSH_MOVE") or
-            ("EyeWithTeeth", "DISTRACT_MOVE") or
+            ("EyeWithTeeth", "DISTRACT_MOVE" or "REVIVE_MOVE") or
             ("Ovicopter", "TENDERIZER_MOVE" or "NUTRITIONAL_PASTE_MOVE") or
             ("SpinyToad", "PROTRUDING_SPIKES_MOVE" or "SPIKE_EXPLOSION_MOVE") or
             ("Stabbot", "STAB_MOVE") or
@@ -183,21 +183,11 @@ internal static partial class MonsterMoveEffects
         }
 
         if (move.Owner.Monster?.GetType().Name != "ThievingHopper"
-            || move.Move.Id != "THIEVERY_MOVE"
-            || player.Player is not { } targetPlayer)
+            || move.Move.Id != "THIEVERY_MOVE")
         {
             return;
         }
 
-        SimPlayerCombatState state = simulator.State.GetPlayerCombatState(targetPlayer);
-        List<PredictedCard> cards = state.DrawPile.Cards
-            .Concat(state.DiscardPile.Cards)
-            .Where(card => card.Preview.DeckVersion != null && card.Preview.Rarity != CardRarity.Quest)
-            .ToList();
-        if (cards.Count == 0)
-            return;
-
-        IEnumerable<PredictedCard> candidates = cards;
         Func<PredictedCard, bool>[] priorities =
         [
             card => card.Preview.Enchantment is not Imbued && card.Preview.Rarity == CardRarity.Uncommon,
@@ -207,22 +197,44 @@ internal static partial class MonsterMoveEffects
                 && card.Preview.Rarity is CardRarity.Basic or CardRarity.Quest,
             card => card.Preview.Rarity == CardRarity.Ancient || card.Preview.Enchantment is Imbued,
         ];
-        foreach (Func<PredictedCard, bool> priority in priorities)
+        List<(Creature Target, PredictedCard Card)> stolenCards = [];
+        foreach (var member in combat.Players)
         {
-            PredictedCard[] preferred = cards.Where(priority).ToArray();
-            if (preferred.Length == 0)
+            if (!simulator.State.GetCreature(member.Creature).IsAlive)
                 continue;
-            candidates = preferred;
-            break;
+            SimPlayerCombatState state = simulator.State.GetPlayerCombatState(member);
+            List<PredictedCard> cards = state.DrawPile.Cards
+                .Concat(state.DiscardPile.Cards)
+                .Where(card => card.Preview.DeckVersion != null && card.Preview.Rarity != CardRarity.Quest)
+                .ToList();
+            if (cards.Count == 0)
+                continue;
+
+            IEnumerable<PredictedCard> candidates = cards;
+            foreach (Func<PredictedCard, bool> priority in priorities)
+            {
+                PredictedCard[] preferred = cards.Where(priority).ToArray();
+                if (preferred.Length == 0)
+                    continue;
+                candidates = preferred;
+                break;
+            }
+
+            PredictedCard stolen = simulator.Rng.CombatCardSelection.NextItem(candidates)
+                ?? throw new InvalidOperationException("飞贼的偷牌候选非空但没有选中牌。");
+            simulator.RemoveFromCombat(stolen);
+            stolenCards.Add((member.Creature, stolen));
         }
 
-        PredictedCard stolen = simulator.Rng.CombatCardSelection.NextItem(candidates)
-            ?? throw new InvalidOperationException("飞贼的偷牌候选非空但没有选中牌。");
-        simulator.RemoveFromCombat(stolen);
-        combat.RecordStolenCard(simulator);
-        SwipePower swipe = combat.AddPowerInstance<SwipePower>(move.Owner, 1, move.Owner);
-        swipe._target = player;
-        swipe.StolenCard = stolen.Preview;
+        combat.FinishHopperTheft();
+        foreach ((Creature target, PredictedCard stolen) in stolenCards)
+        {
+            combat.RecordStolenCard(simulator);
+            combat.RecordHopperCard(move.Owner, stolen.Preview);
+            SwipePower swipe = combat.AddPowerInstance<SwipePower>(move.Owner, 1, move.Owner);
+            swipe._target = target;
+            swipe.StolenCard = stolen.Preview;
+        }
     }
 
     public static bool Apply(
@@ -231,12 +243,31 @@ internal static partial class MonsterMoveEffects
         ForecastMove move,
         Creature player,
         out bool killedOwner,
-        IReadOnlyList<PlanCardChoice>? plannedChoices = null)
+        IReadOnlyList<PlanCardChoice>? plannedChoices = null,
+        IReadOnlyList<Creature>? teamTargets = null)
     {
         killedOwner = false;
         MonsterModel monster = move.Owner.Monster!;
         string type = monster.GetType().Name;
         string id = move.Move.Id;
+
+        IEnumerable<Creature> Targets() => teamTargets == null ? [player]
+            : teamTargets.Where(target => simulator.State.GetCreature(target).IsAlive);
+        void ApplyDebuff<T>(int amount) where T : PowerModel
+        {
+            if (teamTargets == null) combat.ApplyFromMonster<T>(player, amount, move.Owner);
+            else foreach (var target in Targets()) combat.ApplyFromMonster<T>(target, amount, move.Owner);
+        }
+        void ApplyPower<T>(int amount) where T : PowerModel
+        {
+            if (teamTargets == null) combat.Apply<T>(player, amount, move.Owner);
+            else foreach (var target in Targets()) combat.Apply<T>(target, amount, move.Owner);
+        }
+        void AddStatus<T>(PileType pile, int count, CardPilePosition position = CardPilePosition.Bottom) where T : CardModel
+        {
+            if (teamTargets == null) simulator.AddToCombat<T>(player, pile, count, null, position);
+            else foreach (var target in Targets()) simulator.AddToCombat<T>(target, pile, count, null, position);
+        }
 
         combat.ResolveReviveMove(simulator, move.Owner, id);
         if (id == "STUNNED")
@@ -335,9 +366,14 @@ internal static partial class MonsterMoveEffects
                 combat.CreatureEscaped(move.Owner);
                 return true;
             case ("MagiKnight", "DAMPEN_MOVE"):
-                combat.ApplyDampen(simulator, player, move.Owner);
+                foreach (var target in Targets()) combat.ApplyDampen(simulator, target, move.Owner);
                 return true;
             case ("KnowledgeDemon", "CURSE_OF_KNOWLEDGE_MOVE"):
+                if (teamTargets != null)
+                {
+                    KnowledgeDemonChoiceSupport.ResolveTeam(simulator, combat, move.Owner, teamTargets);
+                    return true;
+                }
                 KnowledgeDemonChoiceSupport.Resolve(
                     combat,
                     move.Owner,
@@ -347,7 +383,7 @@ internal static partial class MonsterMoveEffects
             case ("TestSubject", "RESPAWN_MOVE"):
                 return true;
             case ("TestSubject", "SKULL_BASH_MOVE"):
-                Debuff<VulnerablePower>(combat, player, 1, move.Owner);
+                ApplyDebuff<VulnerablePower>(1);
                 return true;
             case ("TestSubject", "MULTI_CLAW_MOVE"):
                 combat.SetMonsterInt(
@@ -359,33 +395,29 @@ internal static partial class MonsterMoveEffects
             case ("TestSubject", "BIG_POUNCE"):
                 return true;
             case ("TestSubject", "BURNING_GROWL_MOVE"):
-                simulator.AddToCombat<Burn>(
-                    player,
-                    PileType.Discard,
-                    combat.GetMonsterStaticInt(move.Owner, "BurningGrowlBurnCount"),
-                    null);
+                AddStatus<Burn>(PileType.Discard, combat.GetMonsterStaticInt(move.Owner, "BurningGrowlBurnCount"));
                 combat.Apply<StrengthPower>(
                     move.Owner,
                     combat.GetMonsterStaticInt(move.Owner, "BurningGrowlStrengthGain"),
                     move.Owner);
                 return true;
             case ("SludgeSpinner", "OIL_SPRAY_MOVE"):
-                Debuff<WeakPower>(combat, player, 1, move.Owner);
+                ApplyDebuff<WeakPower>(1);
                 return true;
             case ("SludgeSpinner", "RAGE_MOVE"):
                 combat.Apply<StrengthPower>(move.Owner, 3, move.Owner);
                 return true;
             case ("Flyconid", "VULNERABLE_SPORES_MOVE"):
-                Debuff<VulnerablePower>(combat, player, 2, move.Owner);
+                ApplyDebuff<VulnerablePower>(2);
                 return true;
             case ("Flyconid", "FRAIL_SPORES_MOVE"):
-                Debuff<FrailPower>(combat, player, 2, move.Owner);
+                ApplyDebuff<FrailPower>(2);
                 return true;
             case ("FrogKnight", "FOR_THE_QUEEN"):
                 combat.Apply<StrengthPower>(move.Owner, 5, move.Owner);
                 return true;
             case ("FrogKnight", "TONGUE_LASH"):
-                Debuff<FrailPower>(combat, player, 2, move.Owner);
+                ApplyDebuff<FrailPower>(2);
                 return true;
             case ("GasBomb", "EXPLODE_MOVE"):
                 if (simulator.State.GetCreature(move.Owner).IsDead) return true;
@@ -399,23 +431,23 @@ internal static partial class MonsterMoveEffects
                 killedOwner = true;
                 return true;
             case ("GlobeHead", "SHOCKING_SLAP"):
-                Debuff<FrailPower>(combat, player, 2, move.Owner);
+                ApplyDebuff<FrailPower>(2);
                 return true;
             case ("GlobeHead", "GALVANIC_BURST"):
                 combat.Apply<StrengthPower>(move.Owner, 2, move.Owner);
                 return true;
             case ("BowlbugSilk", "TOXIC_SPIT_MOVE"):
-                Debuff<WeakPower>(combat, player, 1, move.Owner);
+                ApplyDebuff<WeakPower>(1);
                 return true;
             case ("BowlbugEgg", "BITE_MOVE"):
                 GainBlock(simulator, move.Owner, combat.GetMonsterStaticInt(move.Owner, "ProtectBlock"));
                 return true;
             case ("HauntedShip", "HAUNT_MOVE"):
-                Debuff<WeakPower>(combat, player, 3, move.Owner);
-                simulator.AddToCombat<Dazed>(player, PileType.Discard, 5, null);
+                ApplyDebuff<WeakPower>(3);
+                AddStatus<Dazed>(PileType.Discard, 5);
                 return true;
             case ("HunterKiller", "TENDERIZING_GOOP_MOVE"):
-                Debuff<TenderPower>(combat, player, 1, move.Owner);
+                ApplyDebuff<TenderPower>(1);
                 return true;
             case ("Guardbot", "GUARD_MOVE"):
                 foreach (Creature enemy in combat.Enemies)
@@ -425,7 +457,7 @@ internal static partial class MonsterMoveEffects
                 }
                 return true;
             case ("InfestedPrism", "PULSATE_MOVE"):
-                Debuff<VulnerablePower>(combat, player, 1, move.Owner);
+                ApplyDebuff<VulnerablePower>(1);
                 combat.Apply<VitalSparkPower>(
                     move.Owner,
                     combat.GetMonsterStaticInt(move.Owner, "VitalSparkAmount"),
@@ -438,10 +470,10 @@ internal static partial class MonsterMoveEffects
                     move.Owner);
                 return true;
             case ("KinPriest", "ORB_OF_FRAILTY_MOVE"):
-                Debuff<FrailPower>(combat, player, 1, move.Owner);
+                ApplyDebuff<FrailPower>(1);
                 return true;
             case ("KinPriest", "ORB_OF_WEAKNESS_MOVE"):
-                Debuff<WeakPower>(combat, player, 1, move.Owner);
+                ApplyDebuff<WeakPower>(1);
                 return true;
             case ("KinPriest", "RITUAL_MOVE"):
                 combat.Apply<StrengthPower>(
@@ -461,24 +493,24 @@ internal static partial class MonsterMoveEffects
                 return true;
             case ("LagavulinMatriarch", "SOUL_SIPHON_MOVE"):
                 int siphonAmount = combat.GetMonsterStaticInt(move.Owner, "DebuffAmount");
-                combat.Apply<StrengthPower>(player, siphonAmount, move.Owner);
-                combat.Apply<DexterityPower>(player, siphonAmount, move.Owner);
+                ApplyPower<StrengthPower>(siphonAmount);
+                ApplyPower<DexterityPower>(siphonAmount);
                 combat.Apply<StrengthPower>(move.Owner, 2, move.Owner);
                 return true;
             case ("LeafSlimeM", "STICKY_SHOT"):
-                simulator.AddToCombat<Slimed>(player, PileType.Discard, 2, null);
+                AddStatus<Slimed>(PileType.Discard, 2);
                 return true;
             case ("LeafSlimeS", "GOOP_MOVE"):
-                simulator.AddToCombat<Slimed>(player, PileType.Discard, 1, null);
+                AddStatus<Slimed>(PileType.Discard, 1);
                 return true;
             case ("LivingShield", "SMASH_MOVE"):
                 combat.Apply<StrengthPower>(move.Owner, 3, move.Owner);
                 return true;
             case ("Mawler", "ROAR_MOVE"):
-                Debuff<VulnerablePower>(combat, player, 3, move.Owner);
+                ApplyDebuff<VulnerablePower>(3);
                 return true;
             case ("Myte", "TOXIC_MOVE"):
-                simulator.AddToCombat<Toxic>(player, PileType.Hand, 2, null);
+                AddStatus<Toxic>(PileType.Hand, 2);
                 return true;
             case ("Myte", "SUCK_MOVE"):
                 combat.Apply<StrengthPower>(
@@ -490,14 +522,14 @@ internal static partial class MonsterMoveEffects
                 GainBlock(simulator, move.Owner, combat.GetMonsterStaticInt(move.Owner, "SliceBlock"));
                 return true;
             case ("Chomper", "SCREECH_MOVE"):
-                simulator.AddToCombat<Dazed>(player, PileType.Discard, 3, null);
+                AddStatus<Dazed>(PileType.Discard, 3);
                 return true;
             case ("MagiKnight", "POWER_SHIELD_MOVE"):
             case ("MagiKnight", "PREP_MOVE"):
                 GainBlock(simulator, move.Owner, combat.GetMonsterStaticInt(move.Owner, "PowerShieldBlock"));
                 return true;
             case ("MechaKnight", "FLAMETHROWER_MOVE"):
-                simulator.AddToCombat<Burn>(player, PileType.Hand, 4, null);
+                AddStatus<Burn>(PileType.Hand, 4);
                 return true;
             case ("MechaKnight", "WINDUP_MOVE"):
                 GainBlock(simulator, move.Owner, 15);
@@ -507,7 +539,7 @@ internal static partial class MonsterMoveEffects
                 GainBlock(simulator, move.Owner, 10);
                 return true;
             case ("PunchConstruct", "FAST_PUNCH_MOVE"):
-                Debuff<FrailPower>(combat, player, 1, move.Owner);
+                ApplyDebuff<FrailPower>(1);
                 return true;
             case ("Seapunk", "BUBBLE_BURP_MOVE"):
                 GainBlock(simulator, move.Owner, combat.GetMonsterStaticInt(move.Owner, "BubbleBlock"));
@@ -520,7 +552,7 @@ internal static partial class MonsterMoveEffects
                 combat.Apply<StrengthPower>(move.Owner, 4, move.Owner);
                 return true;
             case ("Wriggler", "WRIGGLE_MOVE"):
-                simulator.AddToCombat<Infection>(player, PileType.Discard, 1, null);
+                AddStatus<Infection>(PileType.Discard, 1);
                 combat.Apply<StrengthPower>(move.Owner, 2, move.Owner);
                 return true;
             case ("FlailKnight", "WAR_CHANT"):
@@ -536,14 +568,14 @@ internal static partial class MonsterMoveEffects
                 combat.Apply<StrengthPower>(move.Owner, combat.GetMonsterStaticInt(move.Owner, "HissStrengthGain"), move.Owner);
                 return true;
             case ("CorpseSlug", "GOOP_MOVE"):
-                Debuff<FrailPower>(combat, player, combat.GetMonsterStaticInt(move.Owner, "GoopFrailAmt"), move.Owner);
+                ApplyDebuff<FrailPower>(combat.GetMonsterStaticInt(move.Owner, "GoopFrailAmt"));
                 return true;
             case ("SoulFysh", "SCREAM_MOVE"):
-                Debuff<VulnerablePower>(combat, player, combat.GetMonsterStaticInt(move.Owner, "ScreamMoveAmount"), move.Owner);
+                ApplyDebuff<VulnerablePower>(combat.GetMonsterStaticInt(move.Owner, "ScreamMoveAmount"));
                 return true;
             case ("TheLost", "DEBILITATING_SMOG"):
                 int strength = combat.GetMonsterStaticInt(move.Owner, "DebilitatingSmogStrengthStealAmount");
-                combat.Apply<StrengthPower>(player, -strength, move.Owner);
+                ApplyPower<StrengthPower>(-strength);
                 combat.Apply<StrengthPower>(move.Owner, strength, move.Owner);
                 return true;
             case ("CalcifiedCultist", "INCANTATION_MOVE"):
@@ -566,10 +598,10 @@ internal static partial class MonsterMoveEffects
                     move.Owner);
                 return true;
             case ("EyeWithTeeth", "DISTRACT_MOVE"):
-                simulator.AddToCombat<Dazed>(player, PileType.Discard, 3, null);
+                AddStatus<Dazed>(PileType.Discard, 3);
                 return true;
             case ("Ovicopter", "TENDERIZER_MOVE"):
-                Debuff<VulnerablePower>(combat, player, 2, move.Owner);
+                ApplyDebuff<VulnerablePower>(2);
                 return true;
             case ("Ovicopter", "NUTRITIONAL_PASTE_MOVE"):
                 combat.Apply<StrengthPower>(
@@ -584,32 +616,32 @@ internal static partial class MonsterMoveEffects
                 combat.Apply<ThornsPower>(move.Owner, -5, move.Owner);
                 return true;
             case ("Stabbot", "STAB_MOVE"):
-                Debuff<FrailPower>(combat, player, 1, move.Owner);
+                ApplyDebuff<FrailPower>(1);
                 return true;
             case ("ScrollOfBiting", "MORE_TEETH"):
                 combat.Apply<StrengthPower>(move.Owner, 2, move.Owner);
                 return true;
             case ("ShrinkerBeetle", "SHRINKER_MOVE"):
-                combat.Apply<ShrinkPower>(player, -1, move.Owner);
+                ApplyPower<ShrinkPower>(-1);
                 return true;
             case ("VineShambler", "GRASPING_VINES_MOVE"):
-                Debuff<TangledPower>(combat, player, 1, move.Owner);
+                ApplyDebuff<TangledPower>(1);
                 return true;
             case ("SlitheringStrangler", "THWACK"):
                 GainBlock(simulator, move.Owner, 5);
                 return true;
             case ("SlitheringStrangler", "CONSTRICT"):
-                combat.Apply<ConstrictPower>(player, 3, move.Owner);
+                ApplyPower<ConstrictPower>(3);
                 return true;
             case ("SpectralKnight", "HEX"):
-                combat.Apply<HexPower>(player, 2, move.Owner);
+                ApplyPower<HexPower>(2);
                 return true;
             case ("SnappingJaxfruit", "ENERGY_ORB_MOVE"):
                 combat.Apply<StrengthPower>(move.Owner, 2, move.Owner);
                 return true;
             case ("SoulNexus", "DRAIN_LIFE_MOVE"):
-                Debuff<VulnerablePower>(combat, player, 2, move.Owner);
-                Debuff<WeakPower>(combat, player, 2, move.Owner);
+                ApplyDebuff<VulnerablePower>(2);
+                ApplyDebuff<WeakPower>(2);
                 return true;
             case ("SkulkingColony", "INERTIA_MOVE"):
                 combat.Apply<StrengthPower>(
@@ -618,17 +650,17 @@ internal static partial class MonsterMoveEffects
                     move.Owner);
                 return true;
             case ("SlimedBerserker", "VOMIT_ICHOR_MOVE"):
-                simulator.AddToCombat<Slimed>(player, PileType.Discard, 10, null);
+                AddStatus<Slimed>(PileType.Discard, 10);
                 return true;
             case ("SlimedBerserker", "LEECHING_HUG_MOVE"):
-                Debuff<WeakPower>(combat, player, 3, move.Owner);
+                ApplyDebuff<WeakPower>(3);
                 combat.Apply<StrengthPower>(move.Owner, 3, move.Owner);
                 return true;
             case ("TerrorEel", "TERROR_MOVE"):
-                Debuff<VulnerablePower>(combat, player, 99, move.Owner);
+                ApplyDebuff<VulnerablePower>(99);
                 return true;
             case ("TwigSlimeM", "STICKY_SHOT_MOVE"):
-                simulator.AddToCombat<Slimed>(player, PileType.Discard, 1, null);
+                AddStatus<Slimed>(PileType.Discard, 1);
                 return true;
             case ("TurretOperator", "RELOAD_MOVE"):
                 combat.Apply<StrengthPower>(move.Owner, 1, move.Owner);
@@ -652,10 +684,10 @@ internal static partial class MonsterMoveEffects
                 combat.Apply<StrengthPower>(move.Owner, 3, move.Owner);
                 return true;
             case ("PhrogParasite", "INFECT_MOVE"):
-                simulator.AddToCombat<Infection>(player, PileType.Discard, 3, null);
+                AddStatus<Infection>(PileType.Discard, 3);
                 return true;
             case ("Vantom", "DISMEMBER_MOVE"):
-                simulator.AddToCombat<Wound>(player, PileType.Discard, 3, null);
+                AddStatus<Wound>(PileType.Discard, 3);
                 return true;
             case ("Vantom", "PREPARE_MOVE"):
                 combat.Apply<StrengthPower>(move.Owner, combat.GetMonsterStaticInt(move.Owner, "PrepareStrength"), move.Owner);
@@ -670,7 +702,7 @@ internal static partial class MonsterMoveEffects
                 GainBlock(simulator, move.Owner, combat.GetMonsterStaticInt(move.Owner, "HardeningStrikeBlock"));
                 return true;
             case ("TheForgotten", "MIASMA"):
-                combat.Apply<DexterityPower>(player, -combat.GetMonsterStaticInt(move.Owner, "DebilitatingSmogDexStealAmount"), move.Owner);
+                ApplyPower<DexterityPower>(-combat.GetMonsterStaticInt(move.Owner, "DebilitatingSmogDexStealAmount"));
                 GainBlock(simulator, move.Owner, 8);
                 combat.Apply<DexterityPower>(
                     move.Owner,
@@ -681,7 +713,7 @@ internal static partial class MonsterMoveEffects
                 combat.Apply<SoarPower>(move.Owner, 1, move.Owner);
                 return true;
             case ("OwlMagistrate", "VERDICT"):
-                Debuff<VulnerablePower>(combat, player, 4, move.Owner);
+                ApplyDebuff<VulnerablePower>(4);
                 combat.SetAmount<SoarPower>(move.Owner, 0);
                 return true;
             case ("CeremonialBeast", "STAMP_MOVE"):
@@ -691,17 +723,17 @@ internal static partial class MonsterMoveEffects
                     move.Owner);
                 return true;
             case ("CeremonialBeast", "BEAST_CRY_MOVE"):
-                Debuff<RingingPower>(combat, player, 1, move.Owner);
+                ApplyDebuff<RingingPower>(1);
                 return true;
             case ("Queen", "PUPPET_STRINGS_MOVE"):
-                Debuff<ChainsOfBindingPower>(combat, player, 3, move.Owner);
+                ApplyDebuff<ChainsOfBindingPower>(3);
                 return true;
             case ("Queen", "DREAD_INITIAL_MOVE" or "YOU_ARE_MINE_MOVE"):
                 if (move.Move.Id == "DREAD_INITIAL_MOVE")
-                    Debuff<ChainsOfBindingPower>(combat, player, 3, move.Owner);
-                Debuff<FrailPower>(combat, player, 99, move.Owner);
-                Debuff<WeakPower>(combat, player, 99, move.Owner);
-                Debuff<VulnerablePower>(combat, player, 99, move.Owner);
+                    ApplyDebuff<ChainsOfBindingPower>(3);
+                ApplyDebuff<FrailPower>(99);
+                ApplyDebuff<WeakPower>(99);
+                ApplyDebuff<VulnerablePower>(99);
                 return true;
             case ("Queen", "BURN_BRIGHT_FOR_ME_MOVE"):
                 foreach (Creature enemy in combat.Enemies)
@@ -715,7 +747,7 @@ internal static partial class MonsterMoveEffects
                 combat.Apply<StrengthPower>(move.Owner, 2, move.Owner);
                 return true;
             case ("LouseProgenitor", "WEB_CANNON_MOVE"):
-                Debuff<FrailPower>(combat, player, 2, move.Owner);
+                ApplyDebuff<FrailPower>(2);
                 return true;
             case ("LouseProgenitor", "CURL_AND_GROW_MOVE"):
                 GainBlock(simulator, move.Owner, combat.GetMonsterStaticInt(move.Owner, "CurlBlock"));
@@ -737,8 +769,8 @@ internal static partial class MonsterMoveEffects
                 combat.Apply<StrengthPower>(move.Owner, 2, move.Owner);
                 return true;
             case ("Crusher", "BUG_STING_MOVE"):
-                Debuff<WeakPower>(combat, player, 2, move.Owner);
-                Debuff<FrailPower>(combat, player, 2, move.Owner);
+                ApplyDebuff<WeakPower>(2);
+                ApplyDebuff<FrailPower>(2);
                 return true;
             case ("Crusher", "ADAPT_MOVE"):
                 combat.Apply<StrengthPower>(
@@ -756,24 +788,25 @@ internal static partial class MonsterMoveEffects
                     move.Owner);
                 return true;
             case ("TrackerRubyRaider", "TRACK_MOVE"):
-                Debuff<FrailPower>(combat, player, 2, move.Owner);
+                ApplyDebuff<FrailPower>(2);
                 return true;
             case ("Noisebot", "NOISE_MOVE"):
-                simulator.AddToCombat<Dazed>(player, PileType.Discard, 1, null);
-                simulator.AddToCombat<Dazed>(player, PileType.Draw, 1, null, CardPilePosition.Random);
+                foreach (var target in Targets())
+                {
+                    simulator.AddToCombat<Dazed>(target, PileType.Discard, 1, null);
+                    simulator.AddToCombat<Dazed>(target, PileType.Draw, 1, null, CardPilePosition.Random);
+                }
                 return true;
             case ("SoulFysh", "BECKON_MOVE"):
-                simulator.AddToCombat<Beckon>(player, PileType.Draw, 1, null, CardPilePosition.Random);
-                if (combat.Rules.IsDread)
-                    simulator.AddToCombat<Beckon>(player, PileType.Hand, 1, null);
-                simulator.AddToCombat<Beckon>(player, PileType.Discard, 1, null);
+                foreach (var target in Targets())
+                {
+                    simulator.AddToCombat<Beckon>(target, PileType.Draw, 1, null, CardPilePosition.Random);
+                    if (combat.Rules.IsDread) simulator.AddToCombat<Beckon>(target, PileType.Hand, 1, null);
+                    simulator.AddToCombat<Beckon>(target, PileType.Discard, 1, null);
+                }
                 return true;
             case ("SoulFysh", "GAZE_MOVE"):
-                simulator.AddToCombat<Beckon>(
-                    player,
-                    PileType.Discard,
-                    combat.GetMonsterStaticInt(move.Owner, "GazeMoveAmount"),
-                    null);
+                AddStatus<Beckon>(PileType.Discard, combat.GetMonsterStaticInt(move.Owner, "GazeMoveAmount"));
                 return true;
             case ("SoulFysh", "FADE_MOVE"):
                 combat.Apply<IntangiblePower>(move.Owner, 2, move.Owner);
@@ -803,26 +836,22 @@ internal static partial class MonsterMoveEffects
                     move.Owner);
                 return true;
             case ("Axebot", "HAMMER_UPPERCUT_MOVE"):
-                Debuff<WeakPower>(combat, player, 2, move.Owner);
-                Debuff<FrailPower>(combat, player, 2, move.Owner);
+                ApplyDebuff<WeakPower>(2);
+                ApplyDebuff<FrailPower>(2);
                 return true;
             case ("Aeonglass", "EBB_MOVE"):
                 GainBlock(simulator, move.Owner, combat.GetMonsterStaticInt(move.Owner, "EbbBlock"));
                 return true;
             case ("Aeonglass", "INCREASING_INTENSITY_MOVE"):
-                SimPlayerCombatState playerState = simulator.State.GetPlayerCombatState(
-                    player.Player ?? throw new InvalidOperationException("永世沙漏的目标不是玩家。"));
-                foreach (PredictedCard card in playerState.AllCards)
+                foreach (var target in Targets())
                 {
-                    if (card.Preview is Wither)
-                        ((Wither)card.MutablePreview).FakeUpgrade();
+                    var playerState = simulator.State.GetPlayerCombatState(target.Player!);
+                    foreach (PredictedCard card in playerState.AllCards)
+                        if (card.Preview is Wither) ((Wither)card.MutablePreview).FakeUpgrade();
                 }
                 combat.AdvanceAeonglassWitherUpgrade(move.Owner);
-                simulator.CreateAndAddGeneratedCardsToCombat<Wither>(
-                    player.Player,
-                    combat.Rules.IsDread ? PileType.Draw : PileType.Discard,
-                    combat.GetMonsterStaticInt(move.Owner, "WitherAmount"),
-                    null, CardPilePosition.Random);
+                AddStatus<Wither>(combat.Rules.IsDread ? PileType.Draw : PileType.Discard,
+                    combat.GetMonsterStaticInt(move.Owner, "WitherAmount"), CardPilePosition.Random);
                 combat.Apply<StrengthPower>(
                     move.Owner,
                     combat.GetMonsterStaticInt(move.Owner, "IncreasingIntensityBaseStrength")
@@ -865,20 +894,20 @@ internal static partial class MonsterMoveEffects
                 combat.Apply<StrengthPower>(move.Owner, 2, move.Owner);
                 return true;
             case ("FakeMerchantMonster", "THROW_RELIC_MOVE"):
-                Debuff<FrailPower>(combat, player, 1, move.Owner);
+                ApplyDebuff<FrailPower>(1);
                 return true;
             case ("Fogmog", "SWIPE_MOVE"):
             case ("Fogmog", "SWIPE_RANDOM_MOVE"):
                 combat.Apply<StrengthPower>(move.Owner, 1, move.Owner);
                 return true;
             case ("FossilStalker", "TACKLE_MOVE"):
-                Debuff<FrailPower>(combat, player, 1, move.Owner);
+                ApplyDebuff<FrailPower>(1);
                 return true;
             case ("WaterfallGiant", "PRESSURIZE_MOVE"):
                 combat.Apply<SteamEruptionPower>(move.Owner, combat.GetMonsterStaticInt(move.Owner, "PressurizeAmount"), move.Owner);
                 return true;
             case ("WaterfallGiant", "STOMP_MOVE"):
-                Debuff<WeakPower>(combat, player, 1, move.Owner);
+                ApplyDebuff<WeakPower>(1);
                 combat.Apply<SteamEruptionPower>(move.Owner, combat.GetMonsterStaticInt(move.Owner, "SteamBoostAmount"), move.Owner);
                 return true;
             case ("WaterfallGiant", "RAM_MOVE"):
@@ -897,14 +926,15 @@ internal static partial class MonsterMoveEffects
                 combat.PrepareSteamEruption(move.Owner);
                 return true;
             case ("WaterfallGiant", "EXPLODE_MOVE"):
+                combat.FinishSteamEruption(move.Owner);
                 using (simulator.PushDamageSource(
                     CombatDamageSource.For(CombatDamageSourceKind.MonsterMove, move.Owner.Monster?.Id.Entry)))
                 {
-                    simulator.Kill(move.Owner, force: true);
+                    simulator.Kill(move.Owner);
                 }
                 if (simulator.HasPendingChoice)
                     return true;
-                killedOwner = true;
+                killedOwner = simulator.State.GetCreature(move.Owner).IsDead;
                 return true;
             case ("DecimillipedeSegmentBack", "BULK_MOVE"):
             case ("DecimillipedeSegmentFront", "BULK_MOVE"):
@@ -914,7 +944,7 @@ internal static partial class MonsterMoveEffects
             case ("DecimillipedeSegmentBack", "CONSTRICT_MOVE"):
             case ("DecimillipedeSegmentFront", "CONSTRICT_MOVE"):
             case ("DecimillipedeSegmentMiddle", "CONSTRICT_MOVE"):
-                Debuff<WeakPower>(combat, player, 1, move.Owner);
+                ApplyDebuff<WeakPower>(1);
                 return true;
             case ("DecimillipedeSegmentBack", "DEAD_MOVE"):
             case ("DecimillipedeSegmentFront", "DEAD_MOVE"):
@@ -926,7 +956,7 @@ internal static partial class MonsterMoveEffects
                 return true;
             case ("GremlinMerc", "DOUBLE_SMASH_MOVE"):
                 if (!combat.Rules.IsBlitz) combat.RecordThievery(simulator, move.Owner);
-                Debuff<WeakPower>(combat, player, 2, move.Owner);
+                ApplyDebuff<WeakPower>(2);
                 return true;
             case ("GremlinMerc", "GIMME_MOVE"):
                 if (!combat.Rules.IsBlitz) combat.RecordThievery(simulator, move.Owner);
@@ -936,18 +966,22 @@ internal static partial class MonsterMoveEffects
                 combat.Apply<StrengthPower>(move.Owner, 2, move.Owner);
                 return true;
             case ("LivingFog", "ADVANCED_GAS_MOVE"):
-                Debuff<SmoggyPower>(combat, player, 1, move.Owner);
+                ApplyDebuff<SmoggyPower>(1);
                 return true;
             case ("TheInsatiable", "LIQUIFY_GROUND_MOVE"):
-                combat.ApplyTargeted<SandpitPower>(move.Owner, player, combat.GetMonsterStaticInt(move.Owner, "SandpitAmount"), move.Owner);
-                simulator.AddToCombat<FranticEscape>(player, PileType.Draw, 3, null, CardPilePosition.Random);
-                simulator.AddToCombat<FranticEscape>(player, PileType.Discard, 3, null, CardPilePosition.Random);
+                foreach (var target in Targets())
+                    combat.ApplyTargeted<SandpitPower>(move.Owner, target, combat.GetMonsterStaticInt(move.Owner, "SandpitAmount"), move.Owner);
+                foreach (var target in Targets())
+                {
+                    simulator.AddToCombat<FranticEscape>(target, PileType.Draw, 3, null, CardPilePosition.Random);
+                    simulator.AddToCombat<FranticEscape>(target, PileType.Discard, 3, null, CardPilePosition.Random);
+                }
                 return true;
             case ("ThievingHopper", "FLUTTER_MOVE"):
                 combat.Apply<FlutterPower>(move.Owner, 5, move.Owner);
                 return true;
             case ("TwoTailedRat", "SCREECH_MOVE"):
-                Debuff<FrailPower>(combat, player, 1, move.Owner);
+                ApplyDebuff<FrailPower>(1);
                 return true;
             default:
                 return false;
@@ -984,13 +1018,6 @@ internal static partial class MonsterMoveEffects
                 throw new InvalidOperationException($"未知的组装师召唤编号 {selected}。");
         }
     }
-
-    private static void Debuff<T>(
-        SimulatedCombatState combat,
-        Creature target,
-        int amount,
-        Creature applier) where T : PowerModel
-        => combat.ApplyFromMonster<T>(target, amount, applier);
 
     private static void GainBlock(CombatPredictionSimulator simulator, Creature target, int amount)
         => simulator.GainBlock(target, amount, ValueProp.Move);

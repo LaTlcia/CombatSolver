@@ -15,8 +15,10 @@ internal static class MonsterMoveSemantics
         ForecastMove move,
         Creature player,
         ISet<uint> processedEnemyDeaths,
-        IReadOnlyList<PlanCardChoice>? plannedChoices = null)
+        IReadOnlyList<PlanCardChoice>? plannedChoices = null,
+        IReadOnlyList<Creature>? attackTargets = null)
     {
+        using var action = simulator.BeginMonsterMove(move.Owner);
         SimCreatureState simulatedPlayer = simulator.State.GetCreature(player);
         MonsterMoveEffects.ApplyBeforeAttack(simulator, combat, move, player);
         if (simulator.HasPendingChoice)
@@ -39,12 +41,9 @@ internal static class MonsterMoveSemantics
             foreach (ForecastAttackHit hit in move.AttackHits)
             {
                 int baseDamage = combat.AdjustMonsterMoveDamage(move.Owner, move.Move.Id, hit.BaseDamage);
-                IReadOnlyList<DamageResult> results = DamagePlayer(
-                    simulator,
-                    combat,
-                    move.Owner,
-                    player,
-                    baseDamage);
+                IReadOnlyList<DamageResult> results = attackTargets == null
+                    ? DamagePlayer(simulator, combat, move.Owner, player, baseDamage)
+                    : DamageTeam(simulator, combat, move.Owner, attackTargets, baseDamage);
                 if (simulator.HasPendingChoice)
                     return simulatedPlayer.IsDead;
                 simulator.AddAttackContextHit(attackContext!, results);
@@ -60,7 +59,7 @@ internal static class MonsterMoveSemantics
                     processedEnemyDeaths);
                 if (simulator.HasPendingChoice)
                     return simulatedPlayer.IsDead;
-                if (simulatedPlayer.IsDead)
+                if (attackTargets == null ? simulatedPlayer.IsDead : attackTargets.All(c => simulator.State.GetCreature(c).IsDead))
                 {
                     playerDied = true;
                     break;
@@ -79,7 +78,8 @@ internal static class MonsterMoveSemantics
 
         if (simulator.HasPendingChoice)
             return simulatedPlayer.IsDead;
-        if (playerDied)
+        // Native eruption still kills its owner when the blast downs the last seat.
+        if (playerDied && !(move.Owner.Monster is WaterfallGiant && move.Move.Id == "EXPLODE_MOVE"))
             return true;
         if (fullyBlockedAttack && combat.GetAmount<ImbalancedPower>(move.Owner) > 0)
         {
@@ -95,7 +95,7 @@ internal static class MonsterMoveSemantics
             move,
             player,
             out bool killedOwner,
-            plannedChoices);
+            plannedChoices, attackTargets);
         if (simulator.HasPendingChoice)
             return simulatedPlayer.IsDead;
         if (killedOwner
@@ -117,6 +117,15 @@ internal static class MonsterMoveSemantics
         return simulatedPlayer.IsDead;
     }
 
+    internal static IReadOnlyList<DamageResult> DamageTeam(CombatPredictionSimulator simulator,
+        SimulatedCombatState combat, Creature attacker, IReadOnlyList<Creature> players, int damage)
+    {
+        var targets = players.Where(c => simulator.State.GetCreature(c).IsAlive).ToArray();
+        if (targets.Length == 1) return DamagePlayer(simulator, combat, attacker, targets[0], damage);
+        using var source = simulator.PushDamageSource(CombatDamageSource.For(CombatDamageSourceKind.MonsterMove, attacker.Monster?.Id.Entry));
+        return simulator.Damage(targets, damage, ValueProp.Move, attacker);
+    }
+
     public static IReadOnlyList<DamageResult> DamagePlayer(
         CombatPredictionSimulator simulator,
         SimulatedCombatState combat,
@@ -124,28 +133,7 @@ internal static class MonsterMoveSemantics
         Creature player,
         int baseDamage)
     {
-        Creature? osty = player.Player is { } owner ? simulator.State.GetOsty(owner) : null;
-        int? suppressedDieForYou = null;
-        if (osty != null
-            && simulator.State.GetCreature(osty).IsDead
-            && combat.GetAmount<DieForYouPower>(osty) is > 0 and var amount)
-        {
-            suppressedDieForYou = amount;
-            combat.SetAmount<DieForYouPower>(osty, 0);
-        }
-
-        try
-        {
-            using (simulator.PushDamageSource(
-                CombatDamageSource.For(CombatDamageSourceKind.MonsterMove, attacker.Monster?.Id.Entry)))
-            {
-                return simulator.Damage(player, baseDamage, ValueProp.Move, attacker);
-            }
-        }
-        finally
-        {
-            if (suppressedDieForYou is { } restoredAmount)
-                combat.SetAmount<DieForYouPower>(osty!, restoredAmount);
-        }
+        using var source = simulator.PushDamageSource(CombatDamageSource.For(CombatDamageSourceKind.MonsterMove, attacker.Monster?.Id.Entry));
+        return simulator.Damage(player, baseDamage, ValueProp.Move, attacker);
     }
 }

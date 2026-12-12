@@ -1,4 +1,13 @@
 {
+  "HARD-TO-KILL-114": {
+    "status": "Passed",
+    "level": "HeadlessNativeFullState",
+    "gameVersion": "0.114.0",
+    "procedure": "FIRST_ACID_GOOP against 2 Block and 2 Hard to Kill.",
+    "expected": "The attack removes 2 HP after block.",
+    "observed": "Native and predicted full states match, HP loss = 2.",
+    "evidence": "coverage/fixtures/powers/power-damage-hooks-audit-325.json; docs/TEST_MATRIX.md"
+  },
   "TURN-POWER-ORDERING": {
     "status": "Passed",
     "level": "HeadlessNativeFullStateDifferential",
@@ -369,11 +378,12 @@
   },
   "BLOCK-EVENT-HISTORY": {
     "status": "Passed",
-    "level": "HeadlessNativeDifferentialAndLifecycleContract",
-    "procedure": "用净格挡增量代替卡牌格挡事件",
-    "expected": "代码缺陷已复现修复；原包额外4格挡的来源未定位，日志关联未闭环。",
-    "observed": "baseline=cb0e848069e04c8283eabcbf29d2e4c7, passed=0f404dbcbe3b4e568e6c89579158774b",
-    "evidence": "src/Testing/Contracts/Combat/UnattendedTestRunner.BlockEventHistory.cs; src/Testing/Host/UnattendedTestRunner.Executor.cs; src/Testing/Contracts/Runtime/UnattendedTestRunner.ForkBoundaries.cs; docs/archive/issues/report-replans-20260913.md"
+    "level": "HeadlessNativeFullStateDifferential",
+    "gameVersion": "0.114.0",
+    "procedure": "BLOCK-EVENT-HISTORY: defend, then create repeated powered block entries using one CardPlay, followed by another CardPlay.",
+    "expected": "Unmovable counts distinct powered card plays. Unpowered events are excluded; repeat block from the current play does not consume another opportunity.",
+    "observed": "v01140-unmovable, 19.25s. Unmovable:UnpoweredExcluded:SamePlayExcluded:DistinctPoweredPlays:FullStateAndRng.",
+    "evidence": "src/Testing/Contracts/Combat/UnattendedTestRunner.BlockEventHistory.cs"
   },
   "ZERO-BASE-BLOCK": {
     "status": "Passed",
@@ -3204,11 +3214,11 @@
   "FOOL-BRANCH-STATE": {
     "status": "Passed",
     "level": "HeadlessNativeFullStateDifferential",
-    "gameVersion": "0.113.0",
-    "procedure": "run-unattended-test.ps1 -ScenarioId FOOL-BRANCH-STATE; character and setup from the named contract/fixture; 120 s request limit; batch instance cleanup.",
-    "expected": "Native and simulated state agree at the contract boundaries; completedChecks names the independently asserted ownership, policy or UI conditions.",
-    "observed": "3e22aa421b1f4c0b8871048dbcbb1575 Passed; assembly=E8AB055345F111DFCA0F180717160ECA4E889FD5C60CC9ECD41C6CFDD3363CD4; checks=FoolBranchState:ArrowIdentity:ImpaledReferences:LiveAdvance:ParentSibling:MultiTag:Retrieval:FullContinuation; NativeOutcome:combatEnded=False:turn=1:hp=77:maxHp=77; finished=2026-11-13T10:22:42.8261358+08:00",
-    "evidence": "src/Testing/Contracts/Combat/UnattendedTestRunner.FoolBranchState.cs; docs/TEST_MATRIX.md"
+    "gameVersion": "0.114.0",
+    "procedure": "FOOL-BRANCH-STATE: fire with Quietus, fork, advance native state and retrieve the impaled arrow.",
+    "expected": "Quietus is consumed; the arrow can be retrieved. Parent, sibling and native continuation identities match.",
+    "observed": "v01140-quietus-arrows, 23.62s. 2 comparison(s).",
+    "evidence": "src/Testing/Contracts/Combat/UnattendedTestRunner.FoolBranchState.cs"
   },
   "FOOL-TURN-LIFECYCLE": {
     "status": "Passed",
@@ -4154,5 +4164,230 @@
     "expected": "Active card remapping, all choices, full state/history/RNG, DOP2 and native completion",
     "observed": "0209ec0d87654471a4c85dc81faa7433 Passed; CardContinuationContract:AllOptions:FullStateRngHistory:Identity:SiblingMutation:Revisit:DOP2:Cancel:InvalidChoice; CardContinuationContract:NativeDaggerThrow:FullContinuation; CardContinuationContract:Encore:ActiveCardRemap:NativeCompletion; NativeOutcome:combatEnded=False:turn=1:hp=70:maxHp=70",
     "evidence": "src/Testing/Contracts/Combat/UnattendedTestRunner.CardContinuation.cs; docs/issues/reports-20261113-logic.md"
+  },
+  "TEAM-POTION-JOINT-COVER-DEATH": {
+    "status": "Passed",
+    "level": "HeadlessNativeFullStateDifferential",
+    "gameVersion": "0.113.1",
+    "procedure": "TEAM-POTION-JOINT-COVER-DEATH, Ironclad, FUZZY_WURM_CRAWLER_WEAK, COMBATSOLVER",
+    "expected": "Protector dies to redirected damage, matching cover is removed, recipient survives, and the frozen parent is unchanged.",
+    "observed": "5f052b3a98784fa99dbeedc4c6da0135 Passed: TeamCoverDeath:ProtectorDown:RecipientAlive:CoverageRemoved:ParentUnchanged",
+    "evidence": "src/Testing/Contracts/Search/UnattendedTestRunner.TeamPotionSearch.cs; docs/testing/multiplayer-rng-20261124.md"
+  },
+  "TEAM-POTION-JOINT-ROUND-CHOICES-RNGSTRATAGEM-3": {
+    "status": "Passed",
+    "level": "HeadlessNativeFullStateDifferential",
+    "gameVersion": "0.113.1",
+    "procedure": "Three players, P2 Stratagem and The Abacus, two cards in the draw pile, pending shuffle with P3 still drawing.",
+    "expected": "The other seats finish before P2 confirms. Resume the original hook and three remaining draws. Preserve ordered piles, all seat snapshots, RNG, and sibling branches.",
+    "observed": "b4505554a4bc476caff62b34b5774a85 Passed. Hands 5/2/5 at the first reply, 5/6/5 after it. Independently reproduced on three A10 Queen clients through step 273 and 248 comparable boundaries.",
+    "evidence": "src/Testing/Contracts/Search/UnattendedTestRunner.TeamOpeningDraw.cs; docs/testing/team-draw-backtracking.md"
+  },
+  "TEAM-POTION-JOINT-ROUND-CHOICES-PAELKO-3": {
+    "status": "Passed",
+    "level": "HeadlessNativeFullStateDifferential",
+    "gameVersion": "0.113.1",
+    "procedure": "Down the holder of Pael's Eye with the relic ready. Compare three seats at death and the first native enemy-to-player round boundary.",
+    "expected": "Parent can still take an extra turn. Dead owner cannot. Resolve the enemy phase with active players.",
+    "observed": "ed771228d2d94592bacf9bef8727d348 Passed. Actual and predicted next HP 76/76/0. Four-seat A10 centipede separately reproduced the decisive enemy attack in 102 matching stable boundaries including terminal.",
+    "evidence": "src/Testing/Contracts/Search/UnattendedTestRunner.TeamDownedHooks.cs; docs/testing/team-draw-backtracking.md"
+  },
+  "TEAM-POTION-JOINT-ROUND-CHOICES-PASTRYKO-3": {
+    "status": "Passed",
+    "level": "HeadlessNativeFullStateDifferential",
+    "gameVersion": "0.113.1",
+    "procedure": "Down P3 before end-of-side relic resolution. Inspect P2 and P3 Lunar Pastry on the first native enemy transition.",
+    "expected": "Only the living owner gains a star.",
+    "observed": "c57e05ce6ec542ddbda60b947d193012 reproduced predicted 0/1/1 versus native 0/1/0 stars. 00b23a1986124333b13855b975dc8055 passed with 0/1/0 in both.",
+    "evidence": "src/Testing/Contracts/Search/UnattendedTestRunner.TeamDownedHooks.cs; docs/testing/team-draw-backtracking.md"
+  },
+  "TEAM-POTION-JOINT-STRENGTH-ORDER": {
+    "status": "Passed",
+    "level": "HeadlessNativeOrderingContract",
+    "gameVersion": "0.113.1",
+    "procedure": "Compare native potion branches giving temporary or permanent strength to an empty-handed ally or an ally holding one affordable attack.",
+    "expected": "Temporary and permanent strength receive different local utility. Preserve the parent's state.",
+    "observed": "63887f8ef69b473dac4cb7a7198ed8f7 Passed on release build c8ebbe34. Temporary strength scores 0/5 and permanent strength 9.24/9.24.",
+    "evidence": "src/Testing/Contracts/Search/UnattendedTestRunner.TeamPotionSearch.cs; docs/testing/team-draw-backtracking.md"
+  },
+  "TEAM-POTION-JOINT-REFINEMENT": {
+    "status": "Passed",
+    "level": "HeadlessNativeSearchContract",
+    "gameVersion": "0.113.1",
+    "procedure": "Restore the exact two-round all-survivor route on a fresh ILS lane, then try a different actor and tight depth limits.",
+    "expected": "Publish the restored result at zero search transitions, repair from the winning path, and replay the final verified outcome.",
+    "observed": "6c1a68fe05d64cb5859526377e0280f1 Passed. Restored 4 search steps, attempted 23 loss repairs, rejected wrong seat; action/phase limits hit 29/7.",
+    "evidence": "src/Testing/Contracts/Search/UnattendedTestRunner.TeamRefinement.cs; docs/testing/team-draw-backtracking.md"
+  },
+  "TEAM-POTION-JOINT-CHOICE-CACHE": {
+    "status": "Passed",
+    "level": "HeadlessNativeSearchContract",
+    "gameVersion": "0.113.1",
+    "procedure": "Replay a wider ally potion selection with a narrow local sample. Compare cached and uncached branch enumeration and seeded sampling.",
+    "expected": "Rebuild each legal physical selection and preserve native seat states, order and search RNG. Reject malformed choices and isolate mutable search diagnostics.",
+    "observed": "0e92e5ee3afa4343bbba44f4639d30dd Passed with 1 versus 32 sampled choices. Re-entering the same parent saved 2 simulation forks.",
+    "evidence": "src/Testing/Contracts/Search/UnattendedTestRunner.TeamChoiceReplay.cs; docs/testing/team-draw-backtracking.md"
+  },
+  "UI-TEAM-SEARCH-SETTINGS": {
+    "status": "Passed",
+    "level": "HeadlessNativeUiContract",
+    "gameVersion": "0.113.1",
+    "procedure": "Edit multiplayer depth, path and choice settings in the performance panel and reload them for three languages.",
+    "expected": "Persist compatible defaults and ranges; keep team-only settings independent of solo presets; send frozen values to the search worker.",
+    "observed": "4dfd4e27f5a14e98ade50fcd831c7ad3 Passed in zhs, zht and eng. Independent localization suite checked 570 entries per language.",
+    "evidence": "src/Testing/Contracts/UI/UnattendedTestRunner.TeamSearchSettings.cs; docs/testing/team-draw-backtracking.md"
+  },
+  "TEAM-POTION-JOINT-DIRECTIVES": {
+    "status": "Passed",
+    "level": "HeadlessNativeSearchContract",
+    "gameVersion": "0.113.1",
+    "procedure": "Search with two players holding the same potion in the same slot. Swap force and protect between owners, then apply the verified turn in the native game.",
+    "expected": "Keep the protected bottle, explicitly use the forced bottle, discard an incompatible warm win and preserve all-smart search equivalence.",
+    "observed": "0a733b0e8a774920b9007544b6eb0782 Passed. Native turn-one win, 80/80 HP. Restored compatible plan in two steps. All-smart and default each used six transitions.",
+    "evidence": "src/Testing/Contracts/Search/UnattendedTestRunner.TeamPotionSearch.cs; docs/testing/team-draw-backtracking.md"
+  },
+  "TEAM-POTION-JOINT-WORKER-DIRECTIVES": {
+    "status": "Passed",
+    "level": "HeadlessNativeWorkerContract",
+    "gameVersion": "0.113.1",
+    "procedure": "Send a native-restored worker a warm all-protected win and a new policy protecting seat one and forcing seat two to use the same item and slot.",
+    "expected": "Worker rejects the obsolete warm route, explicitly uses the correct bottle and returns a victory verified on the host.",
+    "observed": "13676ce1b0824dc9b84c44e89750095c Passed. The worker consumed 4000/4000 transitions and returned the required seat-two potion win.",
+    "evidence": "src/Testing/Contracts/Search/UnattendedTestRunner.TeamPotionSearch.cs; docs/testing/team-draw-backtracking.md"
+  },
+  "TEAM-POTION-JOINT-CONTINUATION": {
+    "status": "Passed",
+    "level": "HeadlessNativeSearchContract",
+    "gameVersion": "0.113.1",
+    "procedure": "Replay two manual card orders, an energy-potion bridge, protected and spent bottles, duplicate physical cards, and a batch of settled actions across a native turn.",
+    "expected": "Recompute the outcome from the live position, bound candidate work, and expire a consumed first-phase route.",
+    "observed": "f077e1ef993f44a9bb2d0abb87f5458b Passed. Strike before Bash left the enemy with 3 more HP. Native T2 P1 80/80.",
+    "evidence": "src/Testing/Contracts/Search/UnattendedTestRunner.TeamContinuation.cs; docs/testing/team-draw-backtracking.md"
+  },
+  "TEAM-POTION-JOINT-CONTINUATION-HISTORY": {
+    "status": "Passed",
+    "level": "HeadlessNativeSearchContract",
+    "gameVersion": "0.113.1",
+    "procedure": "With History Course equipped, play an attack in the native game, capture a fresh mid-turn root and compare both seats after the turn boundary.",
+    "expected": "Native and simulated HP, ordered card piles and RNG agree.",
+    "observed": "427741ea8a5641e9b952bf36da6298b7 Passed. The previous snapshot missed 6 attack damage and one CombatTargets draw.",
+    "evidence": "src/Testing/Contracts/Search/UnattendedTestRunner.TeamContinuation.cs; docs/testing/team-draw-backtracking.md"
+  },
+  "TEAM-POTION-JOINT-AUTOMATION-INBOX": {
+    "status": "Passed",
+    "level": "HeadlessNativeSearchContract",
+    "gameVersion": "0.113.1",
+    "procedure": "Exercise state-bound offers from three senders, rejecting, adopting, reoffering, reconciling delayed results and expiring a first-phase plan.",
+    "expected": "Only an explicit selection changes the active source. Keep unrelated offers and clear all offers when leaving combat.",
+    "observed": "40bf4c4ec93245e999768539aaa3f90e Passed on game v0.113.1.",
+    "evidence": "src/Testing/Contracts/Search/UnattendedTestRunner.TeamAutomation.cs; docs/testing/team-draw-backtracking.md"
+  },
+  "FLOWER-ENERGY-PHASES": {
+    "status": "Passed",
+    "level": "HeadlessNativeFullStateDifferential",
+    "gameVersion": "0.114.0",
+    "procedure": "Run the named contract for both flower relics at their counter thresholds.",
+    "expected": "Both phase hooks match native energy and counter state, including a fork between the hooks and a single grant.",
+    "observed": "v01140-flowers, 14.91s. FlowerEnergy:BothThresholds:BeforeSideTurnStart:AfterPlayerTurnStartEarly:PendingRootFork:NoDuplicateGrant.",
+    "evidence": "coverage/fixtures/relics/flower-energy-phases-114.json; src/Testing/Contracts/Combat/UnattendedTestRunner.RelicMaxHpHealing.cs"
+  },
+  "FOOL-CARDS-114": {
+    "status": "Passed",
+    "level": "HeadlessNativeFullStateDifferential",
+    "gameVersion": "0.114.0",
+    "procedure": "FOOL versus Fuzzy Wurm. In cards/audits use zero-based cases 1:[3,5], 2:[12,13], 4:[7,12], 5:[11,12], 6:[2,5,7,8] from fool-standard-cards-N, fool-choice-effects[0], then both fool-114-effects cases.",
+    "expected": "Native and branch agree for the 15 selected actions, including Optimism and upgraded Florescence generating an upgraded The Shot.",
+    "observed": "fool-114-cards, 71.57s. 15 comparison(s).",
+    "evidence": "coverage/fixtures/cards/audits/fool-114-effects.json; src/Engine/InCombat/Mirrors/Cards/OnPlay/FoolCardMirrors.cs"
+  },
+  "FOOL-TAROT-114": {
+    "status": "Passed",
+    "level": "HeadlessNativeFullStateDifferential",
+    "gameVersion": "0.114.0",
+    "procedure": "FOOL, Fuzzy Wurm, tarot-cards-0 and tarot-cards-1, zero-based cases 0, 5 and 18 in both.",
+    "expected": "Native and simulated card outcomes match for The Fool, The Hierophant and The Sun before and after upgrading.",
+    "observed": "fool-114-cards, 33.37s. 6 comparison(s).",
+    "evidence": "src/Engine/InCombat/Mirrors/Cards/OnPlay/TarotCardMirrors.cs"
+  },
+  "FOOL-114-TUNE-MYTHIC": {
+    "status": "Passed",
+    "level": "HeadlessNativeFullStateDifferential",
+    "gameVersion": "0.114.0",
+    "procedure": "FOOL, Fuzzy Wurm. Use the Tune and Stretch cases in fool-hook-combinations and the fool-persistent-powers turn transition.",
+    "expected": "Two Ki Whips upgrade two of four eligible cards in total and leave Ki Verse active. Upgraded Mythic Form grants a base Tarot. Adroit Bounce uses the three starting Stretch for five block and leaves eight Stretch.",
+    "observed": "v01140-first-ki-upgrade, 36.67s. 3 comparison(s).",
+    "evidence": "coverage/fixtures/cards/audits/fool-persistent-powers.json; src/Engine/InCombat/Mirrors/Hooks/Card/AfterCardPlayedMirrors.cs; src/Engine/InCombat/Mirrors/Hooks/Block/StretchPowerMirrors.cs"
+  },
+  "FOOL-UPGRADE-KEYWORDS-114": {
+    "status": "Passed",
+    "level": "HeadlessNativeFullStateDifferential",
+    "gameVersion": "0.114.0",
+    "procedure": "Upgrade Mythic Form, Optimism and Quiver in native combat and in an isolated simulation fork.",
+    "expected": "Mythic Form loses Ethereal, Optimism loses Exhaust, Quiver gains Innate. Each complete keyword set matches native at level 1. The parent stays at level 0 with the original keyword.",
+    "observed": "a47762077b844f509d848356c4aa6faf, 15.23s. 3 comparison(s).",
+    "evidence": "coverage/fixtures/cards/audits/fool-upgrade-keywords-114.json; src/Testing/Contracts/Combat/UnattendedTestRunner.FoolBranchState.cs"
+  },
+  "DAMPEN-DEATH-CLAW": {
+    "status": "Passed",
+    "level": "HeadlessNativeFullStateDifferential",
+    "gameVersion": "0.114.0",
+    "procedure": "DAMPEN-DEATH-CLAW, KNIGHTS_ELITE: start with Dingy Dagger +3, upgrade it once under Dampen, kill the caster with Claw.",
+    "expected": "The dagger returns to +4, retaining its new upgrade. Native and simulated death/Claw timing and state agree.",
+    "observed": "dampen-114-restore-three, 16.20s. Dampen:NativeCasterDeath:UpgradeBeforeGrowth:CLAW:FullStateAndRng.",
+    "evidence": "src/Testing/Contracts/Combat/UnattendedTestRunner.DampenDeath.cs"
+  },
+  "DAMPEN-ALL-UPGRADES-114": {
+    "status": "Passed",
+    "level": "HeadlessNativeFullStateDifferential",
+    "gameVersion": "0.114.0",
+    "procedure": "KNIGHTS_ELITE, Magi Knight DAMPEN_MOVE, Show Off +1 and Dingy Dagger +3.",
+    "expected": "Both cards become level 0 and remain in hand.",
+    "observed": "v01140-dampen, 18.31s. MagiKnight:DAMPEN_MOVE.",
+    "evidence": "coverage/fixtures/combat/show-off-dampen.json"
+  },
+  "TEAM-POTION-JOINT-SUPPORT": {
+    "status": "Passed",
+    "level": "HeadlessNativeFullStateDifferential",
+    "gameVersion": "0.114.0",
+    "procedure": "TEAM-POTION-JOINT-SUPPORT: apply Ensemble to the owner, repeat the ally’s first Strike with One Two Punch, then spend remaining free plays.",
+    "expected": "The replayed strike costs one Ensemble stack. The fourth allied card is free; the fifth costs one energy. Damage and both seats’ energy match the prediction.",
+    "observed": "ensemble-114-ally-replay, 20.03s. TeamSupport:ensembleOwnerPays:replayedAllyAttackOneCharge:fourFreeAlliedCards:fifthPays:knockdownOnlyOtherSeat.",
+    "evidence": "src/Testing/Contracts/Search/UnattendedTestRunner.TeamRound.cs"
+  },
+  "FLORESCENCE-FIRST-ARROW-114": {
+    "status": "Passed",
+    "level": "HeadlessNativeFullStateDifferential",
+    "gameVersion": "0.114.0",
+    "procedure": "IRONCLAD; play Florescence without any previous Shoot card or arrow.",
+    "expected": "The generated Shoot card grants the Ironclad its first arrow.",
+    "observed": "9a01d53c2ceb45a98186ec51a10bff3a, 18.35s. FuzzyWurmCrawler:INHALE; NativeOutcome:combatEnded=False:turn=1:hp=80:maxHp=80.",
+    "evidence": "coverage/fixtures/scenarios/choices/florescence-ironclad-first-arrow-v0114.json"
+  },
+  "WAH-KI-LETHAL-114": {
+    "status": "Passed",
+    "level": "HeadlessNativeFullStateDifferential",
+    "gameVersion": "0.114.0",
+    "procedure": "FOOL, WAH_KI, a lethal target and hand cards eligible for selection.",
+    "expected": "A lethal Wah Ki completes without requesting a post-kill card choice. Native combat ends and the replay predicts the same outcome.",
+    "observed": "65b5b37d38ed4dabb0e2360df0d7420c, 16.49s. LethalWahKiWithoutChoice; NativeOutcome:combatEnded=True:turn=1:hp=77:maxHp=77.",
+    "evidence": "coverage/fixtures/scenarios/choices/wah-ki-lethal-v0114.json; src/Testing/Contracts/Combat/UnattendedTestRunner.ForcedTurnTerminalDifferential.cs"
+  },
+  "ATTACKER-DEATH-114": {
+    "status": "Passed",
+    "level": "HeadlessNativeFullStateDifferential",
+    "gameVersion": "0.114.0",
+    "procedure": "Fuzzy Wurm with 1 HP and Painful Stabs against Thorns, FIRST_ACID_GOOP.",
+    "expected": "One Wound is added and the dead attacker loses Painful Stabs. Native and simulated resolution agree after reflected damage.",
+    "observed": "38f39c6acfc1440ea52d8486de060f05, 19.56s. FuzzyWurmCrawler:FIRST_ACID_GOOP; NativeOutcome:combatEnded=False:turn=1:hp=46:maxHp=80.",
+    "evidence": "coverage/fixtures/scenarios/damage/painful-stabs-attacker-death-v0114.json"
+  },
+  "FEED-THORNS-TERMINAL-DIFFERENTIAL": {
+    "status": "Passed",
+    "level": "HeadlessNativeFullStateDifferential",
+    "gameVersion": "0.114.0",
+    "procedure": "Run the FEED-THORNS-TERMINAL-DIFFERENTIAL scenario on the local public beta.",
+    "expected": "Native terminal resolution and simulated HP after Feed and Thorns agree.",
+    "observed": "53006919d0054fffb529b92b33d649a2, 15.76s. FeedThornsTerminalDifferential; NativeOutcome:combatEnded=True:turn=1:hp=3:maxHp=83.",
+    "evidence": "src/Testing/Contracts/Combat/UnattendedTestRunner.ForcedTurnTerminalDifferential.cs"
   }
 }

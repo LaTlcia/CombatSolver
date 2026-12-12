@@ -44,7 +44,9 @@ internal sealed partial class CombatBeamSolver
             var transpositions = _run.TranspositionDiagnostics.Capture(
                 policy.TranspositionEntryLimit, _run.Expanded, _run.TranspositionLimitBypasses,
                 _run.Transpositions.Values.Concat(_run.ExpandedTranspositions.Values)
+#if OFFLINE_SEARCH_EXPERIMENTS
                     .Concat(_run.BossTempo?.Expanded.Values.AsEnumerable() ?? Enumerable.Empty<TranspositionFrontier>())
+#endif
                     .Select(static frontier => frontier.LabelCount));
             policy.Diagnostics.Info("[CombatSolver/Test] TRANSPOSITION_CAP " +
                 System.Text.Json.JsonSerializer.Serialize(transpositions));
@@ -160,6 +162,7 @@ internal sealed partial class CombatBeamSolver
                     : "只能在玩家出牌阶段计算。");
         }
 
+#if OFFLINE_SEARCH_EXPERIMENTS
         int expansionParallelism = _detailedDiagnostics || policy.VerifyIncrementalSearch || policy.BossTempoSearch != null
             ? 1
             : Math.Clamp(
@@ -175,16 +178,19 @@ internal sealed partial class CombatBeamSolver
             expansionParallelism = Math.Min(2, expansionParallelism);
         }
 
+#endif
         long allocatedBytesAtStart = GC.GetAllocatedBytesForCurrentThread();
         int gen0AtStart = GC.CollectionCount(0);
         int gen1AtStart = GC.CollectionCount(1);
         int gen2AtStart = GC.CollectionCount(2);
         TimeSpan gcPauseAtStart = GC.GetTotalPauseDuration();
         Stopwatch stopwatch = Stopwatch.StartNew();
+#if OFFLINE_SEARCH_EXPERIMENTS
         using ParallelExpansionExecutor? parallelExpansionExecutor = expansionParallelism > 1
             ? new ParallelExpansionExecutor(this, expansionParallelism)
             : null;
         IExpansionExecutor serialExpansionExecutor = new SerialExpansionExecutor(this);
+#endif
         long lastProgressMs = -100;
         SolverInterimResult? currentBestResult = null;
         SearchNode? currentBestNode = null;
@@ -339,7 +345,7 @@ internal sealed partial class CombatBeamSolver
                     node.Snapshot.ProjectedPlayerHp);
 
         bool MeetsHpTarget(SearchNode node)
-            => policy.GrowthTargetSatisfied(node.Snapshot.GrowthRewards)
+            => policy.Ils?.LossFirst != true && policy.GrowthTargetSatisfied(node.Snapshot.GrowthRewards)
                 && policy.RelicTargetsSatisfied(node.Snapshot.RelicCounters)
                 && TheftEncounterStrategy.RecoverySatisfied(_theftPolicy, node.Snapshot.OutstandingStolenResource,
                     node.Snapshot.ForfeitsEncounterGold)
@@ -350,9 +356,12 @@ internal sealed partial class CombatBeamSolver
 
         void ConsiderCompleteVictory(SearchNode node)
         {
-            if (!IsEligibleCompleteVictory(node))
+            bool lossFirst = policy.Ils?.LossFirst == true;
+            if (lossFirst ? !EligibleLossWin(node) : !IsEligibleCompleteVictory(node))
                 return;
 
+            bool updatedHopper = ObserveHopperOutcome(node);
+            policy.VictoryExits?.Consider(node);
             SolverInterimResult candidate = SummarizeCandidate(node, won: true);
             if (MeetsHpTarget(node))
             {
@@ -363,13 +372,26 @@ internal sealed partial class CombatBeamSolver
                     $"threshold={_acceptableBattleHpLoss} " +
                     $"turn={candidate.CombatEndedTurn?.ToString() ?? "-"}");
             }
-            if (currentBestResult != null
-                && !SolverInterimResultOrdering.IsBetter(candidate, currentBestResult))
+            if (currentBestResult != null && (lossFirst
+                ? LossWinCost(node).CompareTo(LossWinCost(currentBestNode!)) >= 0
+                : !SolverInterimResultOrdering.IsBetter(candidate, currentBestResult)))
             {
+                if (updatedHopper && lossFirst && progressCallback != null && currentBestNode != null)
+                {
+                    SetRoutePreview(MaterializeLossSelection(currentBestNode), onlyDeathRoutesFound: false);
+                    PublishProgress(node.Turn, node.Turn - _startTurnNumber, node.ActionCount, 0, 1, "探索不同路线", force: true);
+                }
                 return;
             }
             currentBestResult = candidate;
             currentBestNode = node;
+            if (lossFirst && progressCallback != null)
+            {
+                SetRoutePreview(MaterializeLossSelection(node), onlyDeathRoutesFound: false);
+                RefreshCurrentTurnPreview();
+                PublishProgress(node.Turn, node.Turn - _startTurnNumber, node.ActionCount,
+                    0, 1, "探索不同路线", force: true);
+            }
         }
 
         void ConsiderCurrentTurnCandidate(SearchNode node)
@@ -464,15 +486,18 @@ internal sealed partial class CombatBeamSolver
             int candidateSearchedTurnLayers,
             bool candidateTimeBudgetReached,
             bool candidateMemoryNoProgress = false,
-            IReadOnlyList<PlanAction>? routeAdoptionActions = null)
+            IReadOnlyList<PlanAction>? routeAdoptionActions = null,
+            bool includeHopperAlternative = true,
+            (SearchNode? Kept, SearchNode? Lost)? capturedHopper = null)
         {
+            var hopperArchive = capturedHopper ?? (_hopperRecovery, _hopperEscape);
             SearchMeasurement finalMeasurement = _run.Performance.Begin();
             FinalPlanCandidate publishedCandidate = ordering.Candidate;
             SearchNode materializedNode = publishedCandidate.Node.Snapshot.HasSimulator
                 ? publishedCandidate.Node
                 : RefreshReleasedFallback(publishedCandidate.Node);
             RouteAnnotations materializedAnnotations = BuildRouteAnnotations(materializedNode);
-            AfterimageFrontloading? afterimageFrontloading = TryFrontloadAfterimages(
+            AfterimageFrontloading? afterimageFrontloading = policy.Ils?.LossFirst == true ? null : TryFrontloadAfterimages(
                 materializedNode,
                 materializedAnnotations,
                 resultScope);
@@ -482,7 +507,7 @@ internal sealed partial class CombatBeamSolver
                 materializedNode = afterimageFrontloading.Node;
                 materializedAnnotations = afterimageFrontloading.Annotations;
             }
-            BlockPotionInsertion? blockPotionInsertion = TryInsertBlockPotion(
+            BlockPotionInsertion? blockPotionInsertion = policy.Ils?.LossFirst == true ? null : TryInsertBlockPotion(
                 materializedNode,
                 materializedAnnotations,
                 resultScope);
@@ -534,8 +559,18 @@ internal sealed partial class CombatBeamSolver
                     boundary = SearchBoundaryReason.MemoryNoProgress;
                 else if (boundary == SearchBoundaryReason.None && candidateTimeBudgetReached)
                     boundary = SearchBoundaryReason.TimeLimit;
-                else if (boundary == SearchBoundaryReason.None && _run.Expanded >= _profile.MaxExpandedNodes)
+                else if (boundary == SearchBoundaryReason.None && _run.Expanded >= EffectiveIlsNodeLimit)
                     boundary = SearchBoundaryReason.NodeLimit;
+                else if (boundary == SearchBoundaryReason.None && !best.IsTerminal && _ilsActionBudgetReached)
+                    boundary = SearchBoundaryReason.NodeLimit;
+#if OFFLINE_SEARCH_EXPERIMENTS
+                else if (boundary == SearchBoundaryReason.None && !best.IsTerminal && policy.Pvs != null)
+                    boundary = _pvsFrontierBoundary;
+#endif
+                else if (boundary == SearchBoundaryReason.None && !best.IsTerminal && policy.Ils is { } limits)
+                    boundary = best.Turn - _startTurnNumber >= limits.MaxTurns
+                        ? SearchBoundaryReason.TurnLimit
+                        : best.ActionCount >= limits.MaxActions ? SearchBoundaryReason.NodeLimit : SearchBoundaryReason.NoCards;
                 else if (boundary == SearchBoundaryReason.None
                          && policy.VerifyIncrementalSearch
                          && candidateSearchedTurnLayers >= SolverWeights.IncrementalVerificationMaxTurns)
@@ -623,7 +658,8 @@ internal sealed partial class CombatBeamSolver
                         .ToArray();
             _run.Performance.End(SearchMetricPhase.FinalSelection, finalMeasurement);
             _run.WorkPacer.ObserveGcPause();
-            stopwatch.Stop();
+            // A progress consumer can materialize a victory while this search is still running.
+            TimeSpan elapsedAtSelection = stopwatch.Elapsed;
             long workerAllocatedBytes =
                 GC.GetAllocatedBytesForCurrentThread() - allocatedBytesAtStart
                 + _run.OffThreadAllocatedBytes;
@@ -671,13 +707,17 @@ internal sealed partial class CombatBeamSolver
                 UnrecoveredGold = finalSnapshot.UnrecoveredGold,
                 ForfeitsEncounterGold = finalSnapshot.ForfeitsEncounterGold,
                 UnrecoveredCards = finalSnapshot.UnrecoveredCards,
+                HopperForecast = finalSnapshot.HopperForecast,
             };
             ValidateOrderedMutationAdmissionLedger(_run);
             SolverResult result = new()
             {
+                ComparisonRootState = policy.IncludeTurnSetup ? null : root.ContinuationStamp.StateText,
+                TerminalKey = finalSnapshot.StateKey,
+                VictoryValue = EligibleLossWin(materializedNode) ? VictoryValue(materializedNode) : null,
                 ResultScope = resultScope,
                 DeterministicBlockPotionInserted = blockPotionInsertion != null,
-                TotalSearchElapsed = stopwatch.Elapsed,
+                TotalSearchElapsed = elapsedAtSelection,
                 TotalWorkerAllocatedBytes = workerAllocatedBytes,
                 TotalGen0Collections = gen0Collections,
                 TotalGen1Collections = gen1Collections,
@@ -711,6 +751,9 @@ internal sealed partial class CombatBeamSolver
                 PruneMetric = _run.Performance.Snapshot(SearchMetricPhase.Prune),
                 FinalSelectionMetric = _run.Performance.Snapshot(SearchMetricPhase.FinalSelection),
                 StartTurnNumber = _startTurnNumber,
+                HopperRecoveryHpAllowance = policy.HopperRecoveryHpAllowance,
+                HopperRecoveryLoss = AbsoluteHopperLoss(hopperArchive.Kept),
+                HopperEscapeLoss = AbsoluteHopperLoss(hopperArchive.Lost),
                 TranspositionCount = _run.Transpositions.Count,
                 ExpandedTranspositionCount = _run.ExpandedTranspositions.Count,
                 TranspositionLimitBypasses = _run.TranspositionLimitBypasses,
@@ -726,7 +769,9 @@ internal sealed partial class CombatBeamSolver
                 Forecast = _forecast,
                 ExpandedNodes = _run.Expanded,
                 TotalExpandedNodes = _run.Expanded,
+#if OFFLINE_SEARCH_EXPERIMENTS
                 NoveltySearch = _run.Novelty?.Describe(),
+#endif
                 DominatedActionsPruned = _run.DominatedActionsPruned,
                 TopQueueActionsDropped = _run.TopQueueActionsDropped,
                 ActionAdmissionRepresentativesProtected = _run.ActionAdmissionRepresentativesProtected,
@@ -821,7 +866,9 @@ internal sealed partial class CombatBeamSolver
                 ParallelRoundChoiceReplayWorkItems = _run.ParallelRoundChoiceReplayWorkItems,
                 MaxParallelRoundChoiceReplayConcurrency =
                     _run.MaxParallelRoundChoiceReplayConcurrency,
+#if OFFLINE_SEARCH_EXPERIMENTS
                 NodeLimitSnapshotsReleased = _run.NodeLimitSnapshotsReleased,
+#endif
                 TransitionCacheHits = 0,
                 WorkerAllocatedBytes = workerAllocatedBytes,
                 Gen0Collections = gen0Collections,
@@ -876,13 +923,30 @@ internal sealed partial class CombatBeamSolver
                 OnlyDeathRoutesFound = onlyDeathRoutesFound,
                 IsActEndingBoss = _isActEndingBoss,
                 BossHpRelief = _bossHpRelief,
-                Elapsed = stopwatch.Elapsed,
+                Elapsed = elapsedAtSelection,
                 Continuations = resultScope == SolverResultScope.CurrentTurnAdoption ? [] : continuations,
             };
             finalSnapshot.ReleaseSimulator();
+#if OFFLINE_SEARCH_EXPERIMENTS
             if (policy.BossTempoSearch is { } tempo)
                 result.BossTempoIteration = new(Tempo.Stop, tempo.DiscrepancyAllowance,
                     Tempo.Deferred, Tempo.PeakPending);
+#endif
+            result.ExhaustiveNoVictory = resultScope == SolverResultScope.SearchCompletion
+                && _exhaustiveNoVictory && result.CompleteVictoryCost == null;
+            result.ProvedIlsOptimum = resultScope == SolverResultScope.SearchCompletion
+                && _provedIlsOptimum is { } optimum && result.CompleteVictoryCost == optimum;
+            if (policy.HopperRecoveryHpAllowance.HasValue && result.CompleteVictoryCost is { } selectedCost)
+            {
+                // Carry the other *route*, not just a claimed cost. Workers replay both from the same root.
+                var other = selectedCost.LostCardPenalty.HasValue ? hopperArchive.Kept : hopperArchive.Lost;
+                if (includeHopperAlternative && other != null)
+                    result.HopperAlternative = MaterializeSelectedRoute(MaterializeLossSelection(other),
+                        false, resultScope, Math.Max(0, other.Turn - _startTurnNumber), false,
+                        includeHopperAlternative: false);
+                if (!includeHopperAlternative || VerificationRoute != null)
+                    result.RecordSelectedHopperLoss();
+            }
             result.AssertCompleteTurnOutcomes();
             return result;
         }
@@ -950,7 +1014,13 @@ internal sealed partial class CombatBeamSolver
                 annotations.CombatEndedTurn.HasValue,
                 onlyDeathRoutesFound,
                 selected.Snapshot.HasRisk,
-                turns);
+                turns)
+            {
+                VictoryValue = EligibleLossWin(selected.Node) ? VictoryValue(selected.Node) : null,
+                LostCardPenalty = selected.Snapshot.UnrecoveredCards > 0 ? policy.HopperRecoveryHpAllowance : null,
+                HopperRecoveryLoss = AbsoluteHopperLoss(_hopperRecovery),
+                HopperEscapeLoss = AbsoluteHopperLoss(_hopperEscape),
+            };
         }
 
         void PublishRoutePreview(
@@ -958,7 +1028,7 @@ internal sealed partial class CombatBeamSolver
             IReadOnlyList<SearchNode>? additional = null,
             bool force = false)
         {
-            if (progressCallback == null)
+            if (progressCallback == null || policy.Ils?.LossFirst == true && currentBestNode != null)
                 return;
             long now = System.Environment.TickCount64;
             if (!force && now - lastRoutePreviewAt < SolverWeights.ProgressUiIntervalMilliseconds)
@@ -1002,15 +1072,21 @@ internal sealed partial class CombatBeamSolver
             }
             bool onlyDeathRoutesFound = evaluated.All(candidate =>
                 candidate.Snapshot.PlayerDead || candidate.Snapshot.ProjectedPlayerHp <= 0);
+            SetRoutePreview(ordering, onlyDeathRoutesFound);
+        }
+
+        void SetRoutePreview(FinalPlanSelection ordering, bool onlyDeathRoutesFound)
+        {
             int candidateVersion = ++routePreviewVersion;
             speculativeRoutePreview = BuildRoutePreview(
                 ordering,
                 onlyDeathRoutesFound,
                 candidateVersion);
-            int candidateSearchedTurnLayers = searchedTurnLayers;
+            int candidateSearchedTurnLayers = Math.Max(searchedTurnLayers, ordering.Candidate.Node.Turn - _startTurnNumber);
             PlanAction[] adoptionActions = speculativeRoutePreview.Turns
                 .SelectMany(turn => turn.Actions)
                 .ToArray();
+            var hopperAtPublication = (_hopperRecovery, _hopperEscape);
             routeAdoptionSeed = new SolverRouteAdoptionSeed(
                 candidateVersion,
                 adoptionActions,
@@ -1020,7 +1096,7 @@ internal sealed partial class CombatBeamSolver
                     SolverResultScope.RouteAdoption,
                     candidateSearchedTurnLayers,
                     candidateTimeBudgetReached: false,
-                    routeAdoptionActions: adoptionActions)));
+                    routeAdoptionActions: adoptionActions, capturedHopper: hopperAtPublication)));
             lastRoutePreviewAt = System.Environment.TickCount64;
         }
 
@@ -1150,17 +1226,20 @@ internal sealed partial class CombatBeamSolver
 
         List<SearchNode> completed = [];
         SearchNode fallback = frontier.MaxBy(static node => node.Score)!;
+#if OFFLINE_SEARCH_EXPERIMENTS
         SearchNode? potionFreeBoundaryFallback = null;
         double potionFreeBoundaryFallbackScore = double.NegativeInfinity;
         SearchNode? potionBoundaryFallback = null;
         double potionBoundaryFallbackScore = double.NegativeInfinity;
         SearchNode? survivableBoundaryFallback = null;
+#endif
         // A cheap first parent is not a safe predictor for the rest of a later play depth.
         // Retain the largest observed parent for the whole search so a new depth cannot
         // immediately rematerialize a wide wave that exceeds the No-GC allocation budget.
         // Keep the cold estimate separate: after observing complete parents, it is
         // additional burst headroom for the wave, not a permanent per-parent floor.
         long parentAllocatedHighWater = 0;
+#if OFFLINE_SEARCH_EXPERIMENTS
         // Keep each metadata interval indivisible, with checkpoints only at drained
         // ranking/probe boundaries. Estimate it separately using measured probe bytes;
         // never require the sum of every transient probe to fit a single No-GC region.
@@ -1170,21 +1249,25 @@ internal sealed partial class CombatBeamSolver
         int pruneHighWaterInputCount = 0;
         long pruneHighWaterAllocatedBytes = 0;
 
+#endif
         long ParentAllocationReserve()
             => SearchWaveMemoryPolicy.SingleParentReserve(parentAllocatedHighWater);
 
+#if OFFLINE_SEARCH_EXPERIMENTS
         long PruneAllocationReserve(int inputCount)
             => PredictScaledPruneAllocationReserve(
                 pruneAllocationFloorBytes,
                 pruneAllocatedBytesPerInputHighWater,
                 inputCount);
 
+#endif
         void ObserveParentAllocation(long allocatedBytes)
         {
             if (allocatedBytes > parentAllocatedHighWater)
                 parentAllocatedHighWater = allocatedBytes;
         }
 
+#if OFFLINE_SEARCH_EXPERIMENTS
         void ObservePruneAllocation(long allocatedBytes, int inputCount, string interval)
         {
             if (inputCount <= 0)
@@ -1201,6 +1284,7 @@ internal sealed partial class CombatBeamSolver
             }
         }
 
+#endif
         bool ObserveNoProgressReclaim(string reason, int playDepth)
         {
             SearchMemoryPressureSignal signal = policy.MemoryPressureSignal;
@@ -1234,10 +1318,12 @@ internal sealed partial class CombatBeamSolver
                 $"system_memory_limit={signal.SystemMemoryLimitBytes} " +
                 $"system_pressure_dominates={signal.SystemPressureDominates.ToString().ToLowerInvariant()} " +
                 $"parent_reserve={ParentAllocationReserve()} " +
+#if OFFLINE_SEARCH_EXPERIMENTS
                 $"prune_floor={pruneAllocationFloorBytes} " +
                 $"prune_bytes_per_input={pruneAllocatedBytesPerInputHighWater} " +
                 $"prune_interval={pruneHighWaterInterval} prune_sample_inputs={pruneHighWaterInputCount} " +
                 $"prune_sample_allocated={pruneHighWaterAllocatedBytes} " +
+#endif
                 $"expanded={_run.Expanded} " +
                 $"turn_layer={searchedTurnLayers} play_depth={playDepth}");
             PublishProgress(
@@ -1249,7 +1335,9 @@ internal sealed partial class CombatBeamSolver
                 "内存压力较高，正在整理内存",
                 force: true);
             _run.ResetReclaimableCaches();
+#if OFFLINE_SEARCH_EXPERIMENTS
             parallelExpansionExecutor?.ResetRebuildableCaches();
+#endif
             try
             {
                 signal.ReclaimAndContinue(cancellationToken, reason);
@@ -1357,7 +1445,9 @@ internal sealed partial class CombatBeamSolver
                 "单次内存需求超出 NoGC 余量，正在切换常规 GC",
                 force: true);
             _run.ResetReclaimableCaches();
+#if OFFLINE_SEARCH_EXPERIMENTS
             parallelExpansionExecutor?.ResetRebuildableCaches();
+#endif
             signal.UseDefaultGcAndContinue(cancellationToken);
             if (signal.IsEnabled)
             {
@@ -1378,6 +1468,7 @@ internal sealed partial class CombatBeamSolver
                 "已切换常规 GC，继续搜索",
                 force: true);
         }
+#if OFFLINE_SEARCH_EXPERIMENTS
         List<SearchNode> PruneAtMemoryBoundary(
             IEnumerable<SearchNode> nodes,
             int inputCount,
@@ -1438,7 +1529,8 @@ internal sealed partial class CombatBeamSolver
                 ? SolverWeights.BossEnemyStrengthSuppressionHorizon
                 : SolverWeights.StandardEnemyStrengthSuppressionHorizon;
 
-        if (policy.NoveltySearch != null || policy.BossTempoSearch != null)
+        if (policy.Ils != null || policy.NoveltySearch != null || policy.BossTempoSearch != null || policy.Pvs != null)
+#endif
         {
             long noveltyParentAllocatedAtStart = 0;
             bool BeforeNoveltyParent(SearchNode node, int openCount, int completedCount)
@@ -1478,15 +1570,27 @@ internal sealed partial class CombatBeamSolver
                 PublishProgress(node.Turn, Math.Max(0, node.Turn - _startTurnNumber),
                     node.ActionCount, openCount, completedCount, "探索不同路线");
             }
-            timeBudgetReached = policy.BossTempoSearch != null
-                ? RunBossTempoDepthFirst(frontier, completed, stopwatch, ref fallback,
+#if OFFLINE_SEARCH_EXPERIMENTS
+            if (policy.Pvs != null)
+                timeBudgetReached = RunPvs(frontier, completed, stopwatch, ref fallback,
                     MeetsHpTarget, BeforeNoveltyParent, AfterNoveltyParent, ObserveNoveltyBoundary,
-                    out acceptableBattleHpLossReached, out searchedTurnLayers)
-                : RunNoveltyOpen(frontier, completed, stopwatch, ref fallback,
+                    out acceptableBattleHpLossReached, out searchedTurnLayers);
+            else if (policy.Ils == null && policy.BossTempoSearch != null)
+                timeBudgetReached = RunBossTempoDepthFirst(frontier, completed, stopwatch, ref fallback,
+                    MeetsHpTarget, BeforeNoveltyParent, AfterNoveltyParent, ObserveNoveltyBoundary,
+                    out acceptableBattleHpLossReached, out searchedTurnLayers);
+            else if (policy.Ils == null)
+                timeBudgetReached = RunNoveltyOpen(frontier, completed, stopwatch, ref fallback,
+                    MeetsHpTarget, BeforeNoveltyParent, AfterNoveltyParent, ObserveNoveltyBoundary,
+                    out acceptableBattleHpLossReached, out searchedTurnLayers);
+            else
+#endif
+                timeBudgetReached = RunIls(frontier, completed, stopwatch, ref fallback,
                     MeetsHpTarget, BeforeNoveltyParent, AfterNoveltyParent, ObserveNoveltyBoundary,
                     out acceptableBattleHpLossReached, out searchedTurnLayers);
         }
 
+#if OFFLINE_SEARCH_EXPERIMENTS
         while (frontier.Count > 0
             && (_earlyTurnScoutDepth == 0 || searchedTurnLayers < _earlyTurnScoutDepth)
             && (!policy.VerifyIncrementalSearch
@@ -2195,6 +2299,7 @@ internal sealed partial class CombatBeamSolver
             }
         }
 
+#endif
         if (requestedRouteAdoptionSeed != null)
         {
             foreach (SearchNode candidate in completed)
@@ -2235,6 +2340,7 @@ internal sealed partial class CombatBeamSolver
                 ? [RefreshReleasedFallback(fallback)]
                 : [.. completed, .. frontier];
         }
+#if OFFLINE_SEARCH_EXPERIMENTS
         if (!adoptionReached
             && !finalPool.Any(node => ExplicitPotionUseCount(node) == 0)
             && potionFreeBoundaryFallback != null)
@@ -2264,13 +2370,30 @@ internal sealed partial class CombatBeamSolver
                 $"projected_hp={restored.Snapshot.ProjectedPlayerHp} " +
                 $"enemy_hp={restored.Snapshot.EnemyHp} score={restored.Score}");
         }
+#endif
         if (acceptableBattleHpLossReached)
         {
             List<SearchNode> reached = finalPool.Where(MeetsHpTarget).ToList();
             ReleaseDroppedSnapshots(finalPool, reached);
             finalPool = reached;
         }
-        List<SearchNode> finalCandidates = Retention.RankFinal(finalPool);
+        bool lossObjective = policy.Ils?.LossFirst == true && !adoptionReached;
+        List<SearchNode> finalCandidates;
+        if (lossObjective)
+        {
+            // Keep the best win seen before intermediate candidate truncation. With no
+            // win, return the most advanced legal partial path and its search boundary.
+            SearchNode? selected = _lossFirstBest ?? finalPool.Where(PermittedLossRoute)
+                .OrderBy(n => n.HasPredictionRisk)
+                .ThenBy(n => n.Snapshot.PlayerDead)
+                .ThenBy(n => n.Snapshot.EnemyHp)
+                .ThenBy(n => n.Snapshot.CumulativePlayerHpLost)
+                .ThenByDescending(n => n.Snapshot.Turn)
+                .FirstOrDefault();
+            if (selected == null) throw new PotionPolicyUnsatisfiedException("没有符合用药约束的回合搜索路线。");
+            finalCandidates = [selected];
+        }
+        else finalCandidates = Retention.RankFinal(finalPool);
         ReleaseDroppedSnapshots(finalPool, finalCandidates);
         try
         {
@@ -2283,7 +2406,7 @@ internal sealed partial class CombatBeamSolver
             bool onlyDeathRoutesFound = evaluated.All(candidate =>
                 candidate.Snapshot.PlayerDead || candidate.Snapshot.ProjectedPlayerHp <= 0);
             _run.ReusedNodeSnapshots += evaluated.Count;
-            FinalPlanSelection ordering = FinalOrdering.Select(
+            FinalPlanSelection ordering = lossObjective ? MaterializeLossSelection(finalCandidates[0]) : FinalOrdering.Select(
                 evaluated,
                 initialHp,
                 emitDiagnostics: true);
@@ -2304,11 +2427,32 @@ internal sealed partial class CombatBeamSolver
         }
     }
 
+    internal SolverResult? VerificationRoute { private get; init; }
+    internal bool VerifyPlayableSuffix { private get; init; }
+
     private SearchNode? ApplyFixedPrefix(SearchNode seed)
-        => ApplyFixedPrefix(
-            seed,
-            _fixedPrefixActions,
-            _resetFixedPrefixSchedulingBaseline);
+    {
+        if (VerificationRoute is not { } proposed)
+            return ApplyFixedPrefix(seed, _fixedPrefixActions, _resetFixedPrefixSchedulingBaseline);
+
+        // Only a locally generated legal opening may own this exact ordered prefix.
+        if (!SameObservedChoices(seed.GetTurnSetupChoices(), VerifyPlayableSuffix ? [] : proposed.TurnSetupChoices)
+            || seed.GetTurnSetupPlayState()?.StateText != (VerifyPlayableSuffix ? null : proposed.TurnSetupPlayState?.StateText))
+        {
+            seed.Snapshot.ReleaseSimulator();
+            return null;
+        }
+        var replayed = ApplyFixedPrefix(seed, _fixedPrefixActions);
+        if (replayed == null) return null;
+        if (replayed.ActionCount == _fixedPrefixActions.Count && EligibleLossWin(replayed)
+            && GrowthCostPolicy.AllowsBrightestFlame(policy.BrightestFlameMaxHpLossLimit,
+                root.InitialBrightestFlameMaxHpSpent, replayed.Snapshot.BrightestFlameMaxHpSpent))
+            return replayed;
+
+        // Never search on from an incomplete or policy-invalid child proposal.
+        replayed.Snapshot.ReleaseSimulator();
+        return null;
+    }
 
     private SearchNode? ApplyFixedPrefix(
         SearchNode seed,
@@ -2320,6 +2464,7 @@ internal sealed partial class CombatBeamSolver
         {
             foreach (PlanAction action in prefix)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (action.Turn != node.Turn)
                 {
                     throw new InvalidOperationException(
@@ -2443,7 +2588,8 @@ internal sealed partial class CombatBeamSolver
         // Reordering or inserting earlier actions can change the active roster.
         // Keep the planned identity: an invalid suffix rejects the adjusted route
         // rather than replaying it against a missing target or choosing another one.
-        return card != null && combat.CanPlayCard(simulator, card)
+        return card != null && (VerificationRoute == null || card.Preview.Id.Entry == action.CardId)
+            && combat.CanPlayCard(simulator, card)
             && TargetsFor(card, simulator).Any(target => target.Target?.CombatId == action.TargetCombatId);
     }
 

@@ -40,8 +40,8 @@ internal sealed partial class UnattendedTestRunner
                 .First(monster => monster.GetType() != combat.Enemies[0].Monster!.GetType());
             AssemblyInfo.MockTypes[absentMonster.GetType()] = (mod, false);
             native.UploadPolicy.Observe(combat);
-            if (!SolverController.AllowsPlayerUploadGuidance)
-                throw new InvalidOperationException("Absent content changed native combat guidance.");
+            if (SolverController.AllowsPlayerUploadGuidance)
+                throw new InvalidOperationException("Native combat enabled upload guidance in local build.");
 
             SolverSearchSession NewSearch() => new(1, combat, LiveCombatStamp.Capture(combat), false)
                 { StartTurnNumber = player.PlayerCombatState!.TurnNumber };
@@ -62,9 +62,9 @@ internal sealed partial class UnattendedTestRunner
             foreach (string language in new[] { "eng", "zhs", "zht" })
             {
                 LocManager.Instance.SetLanguage(language);
-                AssertPrompt(SolverController.FormatSearchResultStale(true), false);
-                AssertPrompt(SolverController.FormatSearchResultStale(false), true);
-                foreach (string text in FailureTexts()) AssertPrompt(text, true);
+                AssertNoUploadPrompt(SolverController.FormatSearchResultStale(true));
+                AssertNoUploadPrompt(SolverController.FormatSearchResultStale(false));
+                foreach (string text in FailureTexts()) AssertNoUploadPrompt(text);
             }
 
             var next = NewSearch();
@@ -72,8 +72,8 @@ internal sealed partial class UnattendedTestRunner
             Input("system");
             if (next.PlayerInputObserved) throw new InvalidOperationException("Manual history leaked into a new search.");
             SolverController.RecordSearchResultStale(next);
-            if (!native.BugReportIssues.RequiresPlayerUpload || !SolverController.BugReportUploadRecommended)
-                throw new InvalidOperationException("Unexplained stale result lost its upload guidance.");
+            if (!native.BugReportIssues.RequiresPlayerUpload || SolverController.BugReportUploadRecommended)
+                throw new InvalidOperationException("Unexplained stale result lost its local issue or requested an upload.");
             SolverController.RecordSearchResultStale(manual);
             if (!native.BugReportIssues.RequiresPlayerUpload)
                 throw new InvalidOperationException("Manual stale result cleared an existing diagnostic issue.");
@@ -99,25 +99,25 @@ internal sealed partial class UnattendedTestRunner
                     LocManager.Instance.SetLanguage(language);
                     foreach (string text in FailureTexts())
                     {
-                        AssertPrompt(text, false);
+                        AssertNoUploadPrompt(text);
                         if (!text.Contains(failure.Message, StringComparison.Ordinal))
                             throw new InvalidOperationException("Content guidance hid the original failure.");
                     }
-                    AssertPrompt(SolverController.FormatSearchResultStale(false), false);
+                    AssertNoUploadPrompt(SolverController.FormatSearchResultStale(false));
                 }
                 SolverOverlay.Show(host, "upload guidance contract");
                 SolverOverlay.RefreshControls();
-                var banner = (Control)AccessTools.Field(typeof(SolverOverlay), "_feedbackBanner").GetValue(null)!;
-                var label = (Label)AccessTools.Field(typeof(SolverOverlay), "_feedbackBannerLabel").GetValue(null)!;
-                if (banner.Visible) AssertPrompt(label.Text, false);
+                var banner = AccessTools.Field(typeof(SolverOverlay), "_feedbackBanner").GetValue(null) as Control;
+                if (banner?.Visible == true)
+                    throw new InvalidOperationException("Local build displayed the upload feedback banner.");
                 SolverOverlay.ShowFullAutoStoppedAfterWorseRecalculation(1, 0, 1);
-                AssertPrompt(SolverOverlay.SearchSummaryTextForTesting!, false);
+                AssertNoUploadPrompt(SolverOverlay.SearchSummaryTextForTesting!);
                 SolverOverlay.ShowFullAutoStoppedAtLiveRisk(1, 0, 1, false);
-                AssertPrompt(SolverOverlay.SearchSummaryTextForTesting!, false);
+                AssertNoUploadPrompt(SolverOverlay.SearchSummaryTextForTesting!);
             }
             combatField.SetValue(null, new SolverCombatSession());
-            if (!SolverController.AllowsPlayerUploadGuidance)
-                throw new InvalidOperationException("Content upload policy leaked into a new combat.");
+            if (SolverController.AllowsPlayerUploadGuidance)
+                throw new InvalidOperationException("A new local combat enabled upload guidance.");
             _completedChecks.Add("UploadGuidance:ManualSearchInput:RecordingIncomplete:PerSearch:NativeStale:ExistingIssue:Character:Card:Relic:Monster:FourFailures:Feedback:LiveRisk:eng-zhs-zht");
         }
         finally
@@ -137,11 +137,14 @@ internal sealed partial class UnattendedTestRunner
             yield return SolverController.FormatDeploymentFailure(failure);
             yield return SolverController.FormatTurnSetupFailure(failure, true);
         }
-        static void AssertPrompt(string text, bool expected)
+        static void AssertNoUploadPrompt(string text)
         {
-            bool present = text.Contains(SolverUiTokens.BugReportUploadInstruction, StringComparison.Ordinal)
-                || text.Contains(SolverUiTokens.ParallelSearchFailureInstruction, StringComparison.Ordinal);
-            if (present != expected) throw new InvalidOperationException($"Upload guidance mismatch: {text}");
+            if (ContainsUploadInstruction(text)) throw new InvalidOperationException($"Upload guidance mismatch: {text}");
         }
     }
+
+    private static bool ContainsUploadInstruction(string text)
+        => text.Contains("upload", StringComparison.OrdinalIgnoreCase)
+           || text.Contains("上传", StringComparison.Ordinal)
+           || text.Contains("上傳", StringComparison.Ordinal);
 }

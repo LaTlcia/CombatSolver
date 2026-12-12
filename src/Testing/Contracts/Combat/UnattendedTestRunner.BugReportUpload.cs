@@ -12,8 +12,15 @@ internal sealed partial class UnattendedTestRunner
     private async Task AssertBugReportUploadBoundariesAsync()
     {
         AssertShowcaseModEligibility();
-        if (!CombatBugReportUploader.ProductionTransportUsesDirectConnectionForTesting)
-            throw new InvalidOperationException("正式上传仍然继承游戏进程代理设置。");
+        try
+        {
+            await CombatBugReportUploader.UploadAsync(string.Empty, string.Empty, string.Empty, string.Empty);
+            throw new InvalidOperationException("本地版接受了问题包上传。");
+        }
+        catch (NotSupportedException)
+        {
+            _completedChecks.Add("LocalBuild:ManualUploadBlockedBeforeOpeningFile");
+        }
         string directory = ProjectSettings.GlobalizePath("user://combat-solver-test-upload");
         Directory.CreateDirectory(directory);
         string path = Path.Combine(directory, $"upload-{_request.RunId}.zip");

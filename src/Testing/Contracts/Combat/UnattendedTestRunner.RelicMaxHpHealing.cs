@@ -11,6 +11,45 @@ namespace CombatSolver;
 
 internal sealed partial class UnattendedTestRunner
 {
+    private async Task AssertFlowerEnergyPhasesAsync(CombatState live, Player player)
+    {
+        await ClearOrderedEffectFixtureAsync(live, player);
+        await InjectRelicAsync(player, new() { RelicId = "HAPPY_FLOWER" });
+        await InjectRelicAsync(player, new() { RelicId = "FAKE_HAPPY_FLOWER" });
+        var flower = player.Relics.OfType<HappyFlower>().Single();
+        var fakeFlower = player.Relics.OfType<FakeHappyFlower>().Single();
+        flower.TurnsSeen = 2;
+        fakeFlower.TurnsSeen = 4;
+        SetEnergy(player, 0);
+        var simulation = CombatRootSnapshot.Capture(live).ForkSimulator();
+        var context = new BlockingPlayerChoiceContext();
+        foreach (var relic in player.Relics)
+            await relic.BeforeSideTurnStart(context, CombatSide.Player, [player.Creature], live);
+        Engine.InCombat.Mirrors.HookMirrors.BeforeSideTurnStart(simulation, CombatSide.Player, [player.Creature]);
+        void Compare(CombatPredictionSimulator branch, string label) =>
+            AssertSnapshotEqual(CaptureActual(live, player, live.Enemies[0]),
+                CaptureSimulated(branch, (SimulatedCombatState)branch.State.CombatState, player, live.Enemies[0]),
+                _request.ScenarioId, label);
+        Compare(simulation, "CountersBeforeEnergy");
+        if (player.PlayerCombatState!.Energy != 0 || flower.TurnsSeen != 0 || fakeFlower.TurnsSeen != 0)
+            throw new InvalidOperationException("Flower counters must wrap before either energy gain.");
+        var pendingRoot = CombatRootSnapshot.Capture(live).ForkSimulator();
+        var pendingFork = pendingRoot.Fork();
+        foreach (var relic in player.Relics)
+            await relic.AfterPlayerTurnStartEarly(context, player);
+        foreach (var branch in new[] { simulation, pendingFork })
+        {
+            var state = (SimulatedCombatState)branch.State.CombatState;
+            state.TriggerAfterPlayerTurnStart(branch, player.Creature, new(null));
+            Compare(branch, "EnergyPaidFromPendingFlag");
+            state.TriggerAfterPlayerTurnStart(branch, player.Creature, new(null));
+            Compare(branch, "NoDuplicateGrant");
+        }
+        if (player.PlayerCombatState.Energy != 2 || pendingRoot.State.GetPlayerCombatState(player).Energy != 0)
+            throw new InvalidOperationException("Flower grants must be paid once per owner and isolated across forks.");
+        _completedChecks.Add("FlowerEnergy:BothThresholds:BeforeSideTurnStart:AfterPlayerTurnStartEarly:PendingRootFork:NoDuplicateGrant");
+    }
+
     private async Task AssertBetaRelicPreparationAsync(CombatState live, Player player, params string[] relicIds)
     {
         await ClearOrderedEffectFixtureAsync(live, player);

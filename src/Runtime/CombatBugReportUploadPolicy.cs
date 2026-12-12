@@ -7,7 +7,7 @@ namespace CombatSolver;
 // Upload guidance concerns this combat's content, independently of simulation admission.
 internal sealed class CombatBugReportUploadPolicy
 {
-    public bool AllowsPlayerUploadGuidance { get; private set; } = true;
+    public bool AllowsPlayerUploadGuidance { get; private set; } = SolverSettings.OnlineFeaturesEnabled;
 
     public void Observe(CombatState combat)
     {

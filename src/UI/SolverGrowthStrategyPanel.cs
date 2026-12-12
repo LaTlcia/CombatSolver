@@ -15,6 +15,8 @@ internal sealed partial class SolverGrowthStrategyPanel : PanelContainer
     private readonly CheckButton _ignoreLongTermRewards;
     private readonly CheckButton _limitBrightestFlame;
     private readonly SpinBox _brightestFlameLimit;
+    private SpinBox _hopperAllowance = null!;
+    private CheckButton _useHopperAllowance = null!;
     private bool _refreshing;
     private bool _disabled;
 
@@ -104,6 +106,20 @@ internal sealed partial class SolverGrowthStrategyPanel : PanelContainer
             input.TooltipText = SolverText.Format($"{title}：每次实际获得局外收益允许的额外战损（HP）。0 仍优先获取同等战损下的收益；多次成功触发逐次累计。");
             _budgets.Add(source, input);
             input.ValueChanged += _ => Publish();
+            if (source == GrowthSource.ForbiddenGrimoire)
+            {
+                _hopperAllowance = AddBudgetRow(rows, SolverText.Get("夺回被偷卡牌允许的额外战损"), null, 1000);
+                _hopperAllowance.Name = "HopperRecoveryHpAllowance";
+                _hopperAllowance.TooltipText = SolverText.Get("与放跑偷窃草蜢的生还路线相比，每场最多多掉多少 HP 来保牌。0 表示只免费保牌。");
+                _useHopperAllowance = SolverSettingsPanel.CreateToggle();
+                _useHopperAllowance.Name = "UseHopperRecoveryAllowance";
+                _useHopperAllowance.TooltipText = SolverText.Get("使用草蜢夺回额度；关闭时沿用原偷窃策略。");
+                var row = _hopperAllowance.GetParent<HBoxContainer>();
+                row.AddChild(_useHopperAllowance);
+                row.MoveChild(_useHopperAllowance, _hopperAllowance.GetIndex());
+                _useHopperAllowance.Toggled += _ => PublishHopperAllowance();
+                _hopperAllowance.ValueChanged += _ => PublishHopperAllowance();
+            }
         }
         // 第三方登记的来源排在原版行之后，按登记顺序。
         foreach (GrowthSourceMirrors.Entry entry in GrowthSourceMirrors.All)
@@ -220,6 +236,11 @@ internal sealed partial class SolverGrowthStrategyPanel : PanelContainer
                 _brightestFlameLimit.SetValueNoSignal(settings.BrightestFlameMaxHpLossLimit ?? 2);
             // 总开关打开时下面每一项都不生效，所以灰掉：不是为了拦住输入，是让「填了没用」看得见。
             bool budgetsUsable = !disabled && !settings.IgnoreLongTermRewards;
+            _useHopperAllowance.Disabled = !budgetsUsable;
+            _useHopperAllowance.SetPressedNoSignal(settings.HopperRecoveryHpAllowance.HasValue);
+            _hopperAllowance.Editable = budgetsUsable && settings.HopperRecoveryHpAllowance.HasValue;
+            if (!_hopperAllowance.GetLineEdit().HasFocus())
+                _hopperAllowance.SetValueNoSignal(settings.HopperRecoveryHpAllowance ?? 0);
             foreach ((GrowthSource source, SpinBox input) in _budgets)
             {
                 input.Editable = budgetsUsable;
@@ -253,6 +274,13 @@ internal sealed partial class SolverGrowthStrategyPanel : PanelContainer
         using InputEventMouseButton click = new() { Pressed = true, ButtonIndex = MouseButton.Left, Position = new Vector2(-1, -1) };
         _Input(click);
         return !edit.HasFocus() && input.Value == 7 && SolverSettings.Current.GrowthBudgets.GeneticAlgorithm == 7;
+    }
+
+    private void PublishHopperAllowance()
+    {
+        if (_refreshing) return;
+        SolverController.SetHopperRecoveryAllowance(_useHopperAllowance.ButtonPressed ? checked((int)_hopperAllowance.Value) : null);
+        Refresh(_disabled);
     }
 
     private void PublishFlameLimit()

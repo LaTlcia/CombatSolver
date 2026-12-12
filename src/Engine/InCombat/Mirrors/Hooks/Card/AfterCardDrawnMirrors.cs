@@ -192,23 +192,17 @@ internal static class AfterCardDrawnMirrors
 
     private static void HandleCacophonyPower(CacophonyPower power, AfterCardDrawnMirrorContext context)
     {
-        var state = context.StateStore.Get(power, () => new CacophonyPredictionState(power));
-        state.CardsDrawn--;
-
-        if (state.CardsDrawn <= 0)
-        {
-            var target = context.Rng.CombatTargets.NextItem(context.State.HittableEnemies);
-
-            // StS2 v0.111.0 resets the counter before dealing damage so nested draws caused by damage hooks
-            // count toward the next trigger instead of retriggering Cacophony immediately.
-            // Use the canonical value to avoid hard-coding the number threshold in case it changes in the future.
-            state.CardsDrawn = power.CanonicalInstance.DynamicVars.Cards.IntValue;
-
-            if (target is not null)
-            {
-                context.Simulator.Damage(target, power.Amount, ValueProp.Unpowered, power.Owner);
-            }
-        }
+        var branch = context.CombatState as SimulatedCombatState;
+        var fallback = branch == null ? context.StateStore.Get(power, () => new CacophonyPredictionState(power)) : null;
+        int remaining = (fallback?.CardsDrawn ?? power.DynamicVars.Cards.IntValue) - 1;
+        bool trigger = remaining <= 0;
+        if (trigger) remaining = CanonicalModels.Power<CacophonyPower>().DynamicVars.Cards.IntValue;
+        if (branch != null)
+            branch.SetPowerDynamicVar(context.Simulator, power, "Cards", remaining);
+        else
+            fallback!.CardsDrawn = remaining;
+        if (trigger && context.Rng.CombatTargets.NextItem(context.State.HittableEnemies) is { } target)
+            context.Simulator.Damage(target, power.Amount, ValueProp.Unpowered, power.Owner);
     }
 
     private static void HandleKinglyKick(KinglyKick card, AfterCardDrawnMirrorContext context)

@@ -11,8 +11,8 @@
     ],
     "cardPlayChecksAfterMove": [
       { "cardId": "FOOLISH_SHOT", "target": "Enemy" },
-      { "cardId": "RECALL", "target": "Enemy", "useChoice": true, "choiceCardIds": ["FOOLISH_SHOT"] },
-      { "cardId": "KI_CHANT", "target": "None", "useChoice": true, "choiceCardIds": ["FOOLISH_SHOT"] }
+      { "cardId": "RECALL", "target": "Enemy" },
+      { "cardId": "KI_CHANT", "target": "None", "useChoice": true, "choiceCardIds": ["DEFEND_FOOL"] }
     ]
   }
 ]

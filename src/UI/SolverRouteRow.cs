@@ -10,6 +10,7 @@ internal sealed partial class SolverRouteRow : PanelContainer
     private readonly List<Control> _turnStartChoicePills = [];
     private readonly List<(SolverLoopGroup Loop, SolverActionRun Run)> _loopGroups = [];
     private int _deploymentActionCount;
+    private readonly bool _wrapLongActionText;
     private CanvasItem? _endTurnAction;
     private SolverOverlayTurnSnapshot? _populatedTurn;
     private string? _populatedLanguage;
@@ -21,9 +22,10 @@ internal sealed partial class SolverRouteRow : PanelContainer
     public Label EnergyLabel { get; }
     public int DeploymentActionCount => _deploymentActionCount;
 
-    public SolverRouteRow(int index)
+    public SolverRouteRow(int index, bool showOutcome = true)
     {
         Name = $"Route{index + 1}";
+        _wrapLongActionText = !showOutcome;
         CustomMinimumSize = new Vector2(0, SolverUiTokens.Size.RouteRowHeight);
         MouseFilter = MouseFilterEnum.Ignore;
         AddThemeStyleboxOverride("panel", SolverUiTokens.CreateBox(
@@ -72,6 +74,7 @@ internal sealed partial class SolverRouteRow : PanelContainer
 
         HBoxContainer outcomeLayout = new()
         {
+            Visible = showOutcome,
             Alignment = BoxContainer.AlignmentMode.End,
             CustomMinimumSize = new Vector2(
                 SolverUiTokens.Size.OutcomeColumnWidth,
@@ -151,19 +154,19 @@ internal sealed partial class SolverRouteRow : PanelContainer
         foreach (SolverActionRun run in SolverActionRuns.Capture(turn.Actions,
                      static (left, right) => left.HasSamePresentation(right)))
         {
-            Container destination = ActionFlow;
-            if (run.Repetitions > 1)
-            {
-                SolverLoopGroup loopGroup = SolverActionPill.CreateCycle(run, out HFlowContainer loopActions);
-                ActionFlow.AddChild(loopGroup);
-                destination = loopActions;
-                _loopGroups.Add((loopGroup, run));
-            }
+            var loop = run.Repetitions > 1 ? new SolverLoopGroup(run) : null;
+            Container destination = loop == null ? ActionFlow : loop.Actions;
             for (int offset = 0; offset < run.Period; offset++)
             {
-                Control pill = SolverActionPill.Create(turn.Actions[run.Start + offset]);
+                Control pill = SolverActionPill.Create(turn.Actions[run.Start + offset], _wrapLongActionText);
                 destination.AddChild(pill);
                 _deploymentActions.Add((pill, run, offset));
+            }
+            if (loop != null)
+            {
+                loop.Actions.AddChild(loop.Badge);
+                ActionFlow.AddChild(loop);
+                _loopGroups.Add((loop, run));
             }
         }
         _deploymentActionCount = turn.Actions.Count;

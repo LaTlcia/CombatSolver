@@ -32,10 +32,15 @@ internal sealed partial class UnattendedTestRunner
             SimCreatureState predicted = new(native);
             List<(int Before, int After)> changes = [];
             native.CurrentHpChanged += (before, after) => changes.Add((before, after));
-            DamageResult actual = native.LoseHpInternal(amount, valueProp);
+            HpLossResult preview = native.LoseHpInternal(amount, dryRun: true);
+            if (native.CurrentHp != hp || changes.Count != 0)
+                throw new InvalidOperationException("Native HP loss preview mutated its receiver.");
+            HpLossResult actual = native.LoseHpInternal(amount);
+            if (preview != actual)
+                throw new InvalidOperationException("Native HP loss preview disagrees with settlement.");
             int nativeNotifications = changes.Count;
             DamageResult simulated = predicted.LoseHp(amount, valueProp);
-            AssertHpLossResult(native, predicted, actual, simulated,
+            AssertHpLossResult(native, predicted, actual, simulated, valueProp,
                 $"hp={hp}, block={block}, amount={amount}, props={valueProp}");
             if (changes.Count != nativeNotifications
                 || nativeNotifications != (native.CurrentHp == hp ? 0 : 1)
@@ -57,9 +62,9 @@ internal sealed partial class UnattendedTestRunner
             native.GainBlockInternal(predicted.Block);
             native.HpDisplay = predicted.HpDisplay;
             decimal amount = index % 2 == 0 ? -3.25m : 1.75m;
-            DamageResult actual = native.LoseHpInternal(amount, ValueProp.Move);
+            HpLossResult actual = native.LoseHpInternal(amount);
             DamageResult simulated = predicted.LoseHp(amount, ValueProp.Move);
-            AssertHpLossResult(native, predicted, actual, simulated, $"fork={index}");
+            AssertHpLossResult(native, predicted, actual, simulated, ValueProp.Move, $"fork={index}");
             string after = DescribeContinuationContractState(child, root, player);
             if (index % 2 == 0 && after != parentBefore)
                 throw new InvalidOperationException("Negative HP loss changed a full branch state.");
@@ -74,25 +79,24 @@ internal sealed partial class UnattendedTestRunner
     }
 
     private static void AssertHpLossResult(Creature native, SimCreatureState predicted,
-        DamageResult actual, DamageResult simulated, string context)
+        HpLossResult actual, DamageResult simulated, ValueProp props, string context)
     {
         if (native.CurrentHp != predicted.CurrentHp || native.MaxHp != predicted.MaxHp
             || native.Block != predicted.Block || native.HpDisplay != predicted.HpDisplay
             || native.IsAlive != predicted.IsAlive || native.IsDead != predicted.IsDead
-            || !ReferenceEquals(actual.Receiver, native)
             || !ReferenceEquals(simulated.Receiver, predicted.Creature)
-            || actual.Props != simulated.Props
-            || actual.BlockedDamage != simulated.BlockedDamage
-            || actual.UnblockedDamage != simulated.UnblockedDamage
-            || actual.OverkillDamage != simulated.OverkillDamage
-            || actual.TotalDamage != simulated.TotalDamage
-            || actual.WasBlockBroken != simulated.WasBlockBroken
-            || actual.WasFullyBlocked != simulated.WasFullyBlocked
-            || actual.WasTargetKilled != simulated.WasTargetKilled)
+            || props != simulated.Props
+            || simulated.BlockedDamage != 0
+            || actual.hpLost != simulated.UnblockedDamage
+            || actual.overkillAmount != simulated.OverkillDamage
+            || simulated.TotalDamage != actual.hpLost
+            || simulated.WasBlockBroken
+            || simulated.WasFullyBlocked
+            || actual.killed != simulated.WasTargetKilled)
             throw new InvalidOperationException($"Native/simulated HP loss differs ({context}): "
                 + $"HP {native.CurrentHp}/{predicted.CurrentHp}, "
-                + $"unblocked {actual.UnblockedDamage}/{simulated.UnblockedDamage}, "
-                + $"overkill {actual.OverkillDamage}/{simulated.OverkillDamage}, "
-                + $"killed {actual.WasTargetKilled}/{simulated.WasTargetKilled}.");
+                + $"unblocked {actual.hpLost}/{simulated.UnblockedDamage}, "
+                + $"overkill {actual.overkillAmount}/{simulated.OverkillDamage}, "
+                + $"killed {actual.killed}/{simulated.WasTargetKilled}.");
     }
 }

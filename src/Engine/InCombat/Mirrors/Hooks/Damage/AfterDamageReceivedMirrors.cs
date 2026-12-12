@@ -59,7 +59,8 @@ internal static class AfterDamageReceivedMirrors
         var registry = new Registry(AfterDamageReceived);
         registry.Register<ImpaledPower>((power, context) =>
         {
-            if (context.Target != power.Owner || context.Dealer != power.Applier || !context.Props.IsPoweredAttack()) return;
+            if (context.Target != power.Owner || context.Dealer is null || context.Source is null
+                || context.Source.Preview.Owner.Creature != power.Applier || !context.Props.IsPoweredAttack()) return;
             power.HitCounter--;
             if (power.HitCounter > 0) return;
             power.HitCounter = 3;

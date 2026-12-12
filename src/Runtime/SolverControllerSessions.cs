@@ -103,6 +103,31 @@ internal sealed class SearchProgressDisplayState(long startedAtTick)
 
 internal sealed class SolverCombatSession
 {
+    private (string Scope, SolverResult Result)? _lastVictory;
+    internal SolverResult? GetVictory(string scope)
+        => _lastVictory is { } v && v.Scope == scope ? v.Result : null;
+
+    internal void RememberVictory(string scope, SolverResult result)
+    {
+        if (result.ResultScope == SolverResultScope.CurrentTurnAdoption
+            || result.CompleteVictoryCost is not { } cost)
+            return;
+        if (GetVictory(scope) is { } prior)
+        {
+            result = SolverResult.SelectVictory(result, prior);
+            if (ReferenceEquals(result, prior)) return;
+        }
+        _lastVictory = (scope, result);
+    }
+
+    private int _manualIlsAttempt;
+    internal SearchPolicySnapshot WithNextManualSeed(SearchPolicySnapshot policy)
+    {
+        // Main-thread only. Capture the seed before dispatching a worker.
+        var ils = policy.Ils ?? CombatSearchCoordinator.AdaptiveIls;
+        return policy with { Ils = ils with { Seed = unchecked(ils.Seed + ++_manualIlsAttempt) } };
+    }
+
     private string? _primaryIncumbentScope;
     private PrimaryIncumbentTable _primaryIncumbents = new();
 
@@ -111,7 +136,7 @@ internal sealed class SolverCombatSession
         => AcquirePrimaryIncumbents(root.ContinuationStamp.StateText + "\n" +
             System.Text.Json.JsonSerializer.Serialize(new
             {
-                damage, policy.PotionPolicy, policy.PotionStrategy, policy.TheftPolicy,
+                damage, policy.PotionPolicy, policy.PotionStrategy, policy.TheftPolicy, policy.HopperRecoveryHpAllowance,
                 policy.ActTransitionBossHpStrategy, policy.FinalBossHpStrategy,
                 policy.IgnoreLongTermRewards, policy.GrowthBudgets,
                 policy.GrowthOpportunityTargets, policy.RelicTargets,
@@ -179,6 +204,7 @@ internal sealed class SolverSearchSession(
     private readonly int[] _frameBuckets = new int[FrameBucketUpperBounds.Length];
 
     public int Generation { get; } = generation;
+    public string? VictoryScope { get; set; }
     public int StartTurnNumber { get; init; }
     public PotionRewardOutlook PotionRewardOutlook { get; set; }
     public ReplanCause ReplanCause { get; init; }

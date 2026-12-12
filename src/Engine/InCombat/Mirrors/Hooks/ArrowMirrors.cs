@@ -33,11 +33,6 @@ internal static class ArrowMirrors
             if (predicted is not null && c.State.GetPlayerCombatState(card.Owner).DiscardPile.Cards.Contains(predicted))
                 c.Simulator.AddToPile(predicted, PileType.Hand);
         });
-        Shot.Register<QuietusPower>((power, c) =>
-        {
-            if (c.Arrow is not null && c.Source is not null && c.Player.Creature == power.Owner)
-                c.Arrow.DestroyAfterImpaled = true;
-        });
         Shot.Register<CoveringFirePower>((power, c) =>
         {
             if (c.Player.Creature != power.Owner || c.Source is null) return;
@@ -63,9 +58,6 @@ internal static class ArrowMirrors
         Dislodged.Register<YahPower>((power, c) =>
         {
             if (c.Arrow!.owner.Creature != power.Owner) return;
-            var data = power.GetInternalData<YahPower.Data>();
-            if (data.triggeredThisTurn) return;
-            data.triggeredThisTurn = true;
             c.Simulator.GainEnergy(power.Owner.Player!, power.Amount);
         });
     }

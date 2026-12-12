@@ -106,7 +106,7 @@ internal sealed partial class UnattendedTestRunner
         string[] notifications =
         [
             "EnergyCostChanged", "KeywordsChanged", "ReplayCountChanged", "Played",
-            "Drawn", "StarCostChanged", "Upgraded", "Forged",
+            "Drawn", "StarCostChanged", "Upgraded", "Forged", "AfflictionChanged", "EnchantmentChanged",
         ];
         int refusals = 0;
         CombatRootSnapshot? frozenRefusal = null;
@@ -160,6 +160,6 @@ internal sealed partial class UnattendedTestRunner
         CheckAudiences(probe, "Floating");
         await CardPileCmd.Add(probe, PileType.Hand);
         CheckAudiences(player.Deck.Cards.First(), "PermanentDeck");
-        _completedChecks.Add($"CardNotificationBound:UntouchedIroncladUiAccepted:EightEvents:FiveCombatPiles:Floating:PermanentDeck:Refusals={refusals}:LateBindingAndRemoval:FrozenRootParentLiveIsolation");
+        _completedChecks.Add($"CardNotificationBound:IroncladRootAccepted:TenEvents:FiveCombatPiles:Floating:PermanentDeck:Refusals={refusals}:LateBindingAndRemoval:FrozenRootParentLiveIsolation");
     }
 }

@@ -15,7 +15,8 @@ internal sealed partial class CombatBeamSolver
         int minimumPotionUses,
         SearchDiagnosticsSink diagnostics,
         bool detailedDiagnostics,
-        BattleDamageSnapshot battleDamage)
+        BattleDamageSnapshot battleDamage,
+        bool preferLaterDefeat)
     {
         /// <summary>
         /// The HP a potion must save to be worth spending, scaled by how much HP is worth in this fight. When HP
@@ -40,9 +41,7 @@ internal sealed partial class CombatBeamSolver
                     int explicitPotionCount = PotionUsePolicy.ExplicitUseCount(
                         potionCount,
                         candidate.Snapshot.AutomaticPotionUseCount);
-                    int ambergrisCount = candidate.Node.Actions.Count(action =>
-                        action.Kind == PlanActionKind.UsePotion
-                        && string.Equals(action.PotionId, "AMBERGRIS", StringComparison.Ordinal));
+                    int ambergrisCount = candidate.Node.Actions.Count(PotionUsePolicy.IsExplicitAmbergris);
                     ForcedPotionUseEvaluation forced = enforcePotionDirectives
                         ? potionStrategy.EvaluateForcedUses(candidate.Node)
                         : new ForcedPotionUseEvaluation(true, 0, 0, 0);
@@ -259,15 +258,19 @@ internal sealed partial class CombatBeamSolver
                         && passesAmbergrisPolicy;
                 })
                 .ToList();
-            var selected = policyEligibleCandidates
+            var ordered = policyEligibleCandidates
                 .OrderByDescending(candidate => candidate.Quality.Won)
                 .ThenBy(candidate => !candidate.Quality.Won && !candidate.Quality.Survives ? 1 : 0)
                 .ThenBy(candidate => candidate.Quality.DeathSaveUseCount)
                 .ThenBy(candidate => theftPolicy == SolverTheftPolicy.PreserveResources
                     ? candidate.Quality.OutstandingStolenResource : 0)
                 .ThenBy(candidate => theftPolicy == SolverTheftPolicy.PreserveResources
-                    && candidate.Quality.ForfeitsEncounterGold)
-                .ThenBy(candidate => candidate.Quality.StrategicHpDeficit)
+                    && candidate.Quality.ForfeitsEncounterGold);
+            // An ILS rollout publishes all terminal siblings, including an immediately lethal
+            // card. If every policy-eligible observed route loses, preserve the extra turn.
+            if (preferLaterDefeat && policyEligibleCandidates.All(candidate => candidate.Snapshot.PlayerDead))
+                ordered = ordered.ThenByDescending(candidate => candidate.Snapshot.DeathTurn ?? candidate.Node.Turn);
+            var selected = ordered.ThenBy(candidate => candidate.Quality.StrategicHpDeficit)
                 .ThenByDescending(candidate => candidate.Quality.GrowthHpCredit)
                 .ThenByDescending(candidate => candidate.Quality.GrowthRewardCount)
                 .ThenBy(candidate => candidate.Quality.CombatEndedTurn ?? int.MaxValue)

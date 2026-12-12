@@ -24,7 +24,11 @@ internal static class SolverUiTokens
     public static string BugReportUploadInstructionRichText
         => $"[color={Palette.WarningHex}]{BugReportUploadInstruction}[/color]";
     public static string ParallelSearchFailureInstruction =>
+#if OFFLINE_SEARCH_EXPERIMENTS
         SolverText.Get("请先在设置中点击“上传问题包”提交日志，再将“搜索并行度”改为“关闭（单线程）”后重试。");
+#else
+        SolverText.Get("请在设置中上传问题包。可将“最多同时搜索线程”设为 1 后重试。");
+#endif
     public static string SearchFailureInstructionRichText(bool parallelSearchWasEnabled)
         => $"[color={Palette.WarningHex}]" +
            $"{(parallelSearchWasEnabled ? ParallelSearchFailureInstruction : BugReportUploadInstruction)}[/color]";

@@ -72,14 +72,14 @@ internal sealed partial class UnattendedTestRunner
     private static MoveStateSnapshot CaptureActual(
         CombatState combatState,
         Player player,
-        Creature enemy)
+        Creature enemy, bool includeSoloContinuation = true)
     {
         PlayerCombatState playerState = player.PlayerCombatState
             ?? throw new InvalidOperationException("玩家没有 PlayerCombatState。");
         IEnumerable<PowerModel> actualEnemyPowers = combatState.Enemies.Contains(enemy)
             ? enemy.Powers
             : [];
-        string exactContinuationState = ContinuationStamp.CaptureLive(combatState).StateText;
+        string exactContinuationState = includeSoloContinuation ? ContinuationStamp.CaptureLive(combatState).StateText : string.Empty;
         return new MoveStateSnapshot(
             player.Creature.CurrentHp,
             player.Creature.MaxHp,
@@ -137,7 +137,7 @@ internal sealed partial class UnattendedTestRunner
         CombatPredictionSimulator simulator,
         SimulatedCombatState combat,
         Player player,
-        Creature enemy)
+        Creature enemy, bool includeSoloContinuation = true)
     {
         SimCreatureState simulatedPlayer = simulator.State.GetCreature(player.Creature);
         SimCreatureState simulatedEnemy = simulator.State.GetCreature(enemy);
@@ -145,7 +145,7 @@ internal sealed partial class UnattendedTestRunner
         IEnumerable<PowerModel> simulatedEnemyPowers = combat.EffectivePowers()
             .Where(power => ReferenceEquals(power.Owner, enemy));
         int turn = combat.GetPlayerTurnNumber(player);
-        string exactContinuationState = ContinuationStamp.CapturePredicted(
+        string exactContinuationState = includeSoloContinuation ? ContinuationStamp.CapturePredicted(
             player,
             simulator,
             turn,
@@ -158,7 +158,7 @@ internal sealed partial class UnattendedTestRunner
                 ApproximationDetails = [],
                 MonsterAiCountersByRound = [],
             },
-            turn).StateText;
+            turn).StateText : string.Empty;
         Creature? osty = combat.GetOsty(player);
         return new MoveStateSnapshot(
             simulatedPlayer.CurrentHp,

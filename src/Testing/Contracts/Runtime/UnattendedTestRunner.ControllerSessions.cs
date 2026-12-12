@@ -369,7 +369,7 @@ internal sealed partial class UnattendedTestRunner
         }
         if (!SolverOverlay.MessageWrappingEnabledForTesting)
             throw new InvalidOperationException("求解器消息区域没有启用自动换行。");
-        if (!SolverOverlay.UploadProgressConfiguredForTesting)
+        if (SolverOverlay.UploadProgressConfiguredForTesting != SolverSettings.OnlineFeaturesEnabled)
             throw new InvalidOperationException("在线问题包上传没有配置可视化进度条和单实例按钮初始状态。");
         if (!SolverOverlay.SearchCompletionNotificationSettingsConfiguredForTesting)
             throw new InvalidOperationException("搜索结束通知三态选项没有按持久化设置加载。");
@@ -401,7 +401,7 @@ internal sealed partial class UnattendedTestRunner
         if (!SolverOverlay.SettingsTabsConfiguredForTesting
             || !SolverOverlay.ExerciseSettingsTabSwitchingForTesting())
         {
-            throw new InvalidOperationException("设置页没有按常规、性能、反馈三页独立切换。");
+            throw new InvalidOperationException("设置页的切换结果与本版本提供的页签不一致。");
         }
         if (!SolverOverlay.ManualSystemMemoryReleaseButtonConfiguredForTesting)
             throw new InvalidOperationException("强制释放内存按钮没有位于主界面内存条右侧。");
@@ -597,7 +597,7 @@ internal sealed partial class UnattendedTestRunner
         {
             SolverSettings.ApplyForTesting(originalNotificationSettings);
         }
-        if (!SolverOverlay.ExerciseUploadCompletionTransitionForTesting())
+        if (SolverSettings.OnlineFeaturesEnabled && !SolverOverlay.ExerciseUploadCompletionTransitionForTesting())
             throw new InvalidOperationException("上传任务结束前按钮状态提前切回空闲，可能重新打开确认弹窗。");
         AssertSearchPortfolioSettings(combat);
         AssertDefaultSearchParallelism();
@@ -607,13 +607,9 @@ internal sealed partial class UnattendedTestRunner
         string serialFailure = SolverController.FormatSearchFailureForTesting(
             new InvalidOperationException("serial failure"),
             parallelSearchWasEnabled: false);
-        if (!parallelFailure.Contains("上传问题包", StringComparison.Ordinal)
-            || !parallelFailure.Contains("关闭（单线程）", StringComparison.Ordinal)
-            || !serialFailure.Contains("上传问题包", StringComparison.Ordinal)
-            || serialFailure.Contains("关闭（单线程）", StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException("搜索失败提示没有按本次请求的并行状态提供恢复建议。");
-        }
+        if (ContainsUploadInstruction(parallelFailure) || ContainsUploadInstruction(serialFailure)
+            || !parallelFailure.Contains("parallel failure") || !serialFailure.Contains("serial failure"))
+            throw new InvalidOperationException("本地版搜索失败应保留错误原因并隐藏上传指引。");
 
         // The UI checks above cross several frames. A one-HP fixture can finish its first search
         // during those awaits, so establish a fresh active session immediately before exercising
@@ -663,14 +659,14 @@ internal sealed partial class UnattendedTestRunner
         SolverController.RecordManualProjectionComparisonForTesting(17, 8, 0, 1);
         SolverOverlay.RefreshControls();
         if (!SolverController.ManualRouteImprovementDetected
-            || !SolverOverlay.ManualRouteImprovementVisibleForTesting)
+            || SolverOverlay.ManualRouteImprovementVisibleForTesting != SolverSettings.OnlineFeaturesEnabled)
             throw new InvalidOperationException("手操多用一瓶药省9 HP时缺少更优世界线提示。");
 
         SolverController.RecordManualProjectionComparisonForTesting(7, 3);
         SolverOverlay.RefreshControls();
         if (!SolverController.ManualRouteImprovementDetected
             || SolverController.LastManualProjectionComparisonForTesting?.Difference != -4
-            || !SolverOverlay.ManualRouteImprovementVisibleForTesting)
+            || SolverOverlay.ManualRouteImprovementVisibleForTesting != SolverSettings.OnlineFeaturesEnabled)
         {
             throw new InvalidOperationException("手操降低预计战损后没有记录比较结果并显示绿色反馈提示。");
         }
@@ -1141,7 +1137,7 @@ internal sealed partial class UnattendedTestRunner
             throw new InvalidOperationException(
                 "主结果下界剪枝没有严格限制为不可逆累计战损与回合字典序。");
         }
-        AssertPrimaryIncumbentFiltering();
+        AssertPrimaryIncumbentFiltering(root);
         PotionFreePolicyBaseline auditedPotionFreeBaseline = new(
             Won: true,
             HpDeficit: 5,
@@ -1585,7 +1581,7 @@ internal sealed partial class UnattendedTestRunner
         }
     }
 
-    private static void AssertPrimaryIncumbentFiltering()
+    private static void AssertPrimaryIncumbentFiltering(CombatRootSnapshot root)
     {
         int noHeal = ActEndingBossPolicy.StrategicHpDeficit(7, 0,
             StrategicHpRecoveryBound.OptimisticRecoveredHp(0, 40, 80, 0), BossHpRelief.None);
@@ -1601,7 +1597,7 @@ internal sealed partial class UnattendedTestRunner
             throw new InvalidOperationException("回血上界错误地剪掉了遗物回血或未知治疗路线。");
         }
 
-        PrimarySearchIncumbent incumbent = new(StrategicHpDeficit: 0, CombatEndedTurn: 3);
+        PrimarySearchIncumbent incumbent = new(StrategicHpDeficit: 0, CombatEndedTurn: 3, ExplicitPotionStrategicCost: 0);
         // All nodes have zero accumulated loss; their turns exercise the second primary key.
         SimulationSnapshot snapshot = new(
             score: 0,
@@ -1676,7 +1672,7 @@ internal sealed partial class UnattendedTestRunner
             processedEnemyDeaths: new HashSet<uint>(),
             boundaryReason: SearchBoundaryReason.None,
             predictionGaps: [],
-            simulator: null!);
+            simulator: root.ForkSimulator());
         SearchNode keepFirst = new(
             Action: null,
             ActionCount: 0,
@@ -1710,10 +1706,15 @@ internal sealed partial class UnattendedTestRunner
                  })
         {
             SearchNode[] original = input.ToArray();
+            // A tie on HP may prune by turn only when both recovery and cost are certified.
+            if (!ReferenceEquals(input, CombatBeamSolver.ApplyPrimaryIncumbentBound(
+                    input, incumbent, out int noProof)) || noProof != 0
+                || !ReferenceEquals(input, CombatBeamSolver.ApplyPrimaryIncumbentBound(
+                    input, incumbent with { ExplicitPotionStrategicCost = null }, out int unknownCost,
+                    remainingHealingPotential: static _ => 0)) || unknownCost != 0)
+                throw new InvalidOperationException("缺少回血或药水代价证明时误剪了同损路线。");
             List<SearchNode> result = CombatBeamSolver.ApplyPrimaryIncumbentBound(
-                input,
-                incumbent,
-                out int pruned);
+                input, incumbent, out int pruned, remainingHealingPotential: static _ => 0);
             if (!result.SequenceEqual(expected, ReferenceEqualityComparer.Instance)
                 || !input.SequenceEqual(original, ReferenceEqualityComparer.Instance)
                 || pruned != input.Count - expected.Length

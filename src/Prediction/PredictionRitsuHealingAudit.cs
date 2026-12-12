@@ -1,76 +1,147 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using CombatSolver.Engine.Common;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Creatures;
+using STS2RitsuLib;
+using STS2RitsuLib.Cards;
 using STS2RitsuLib.Combat.Healing;
+using STS2RitsuLib.Combat.PlayerResources;
+using STS2RitsuLib.Combat.SecondaryResources;
 
 namespace CombatSolver;
 
-// The pinned native Heal prefix adds a listener stream outside ModHelper's
-// subscriber lists. Its contents are not mirrored, so an empty subscriber list
-// alone cannot certify native healing. Version mismatches revoke finite healing
-// certificates. Active global listeners require their own combat semantics.
+// These gameplay listeners are independent of ModHelper subscribers. Read only
+// the published snapshots at root capture, never invoke a registered listener.
 internal static class PredictionRitsuHealingAudit
 {
-    private static readonly Guid AuditedRuntimeMvid0614 = new("387ddce6-a82c-4ac1-9665-bc4799859e10");
-    private static readonly Guid AuditedRuntimeMvid0606 = new("f7f18a36-8ebb-4db2-b1ea-7bd340579646");
-    private static readonly Lazy<(FieldInfo Registry, MethodInfo Snapshot, MethodInfo Prefix)?> Metadata
-        = new(TryCaptureMetadata);
+    private const BindingFlags Static = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+    private const BindingFlags Instance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+    private static readonly MethodInfo? Heal = typeof(CreatureCmd).GetMethod(nameof(CreatureCmd.Heal), Static,
+        null, [typeof(Creature), typeof(decimal), typeof(bool)], null);
+    private static readonly MethodInfo? Prefix = typeof(HealHook).Assembly
+        .GetType("STS2RitsuLib.Combat.Healing.Patches.CreatureCmdHealHookPatch")?
+        .GetMethod("Prefix", Static, null, [typeof(Creature), typeof(decimal).MakeByRefType(), typeof(bool)], null);
+
+    // Only the outer Heal method has an allowed prefix. Creature writes and
+    // notifications below these commands are checked by PredictionHealthCallbackAudit.
+    private static readonly MethodInfo?[] HealingMethods =
+    [
+        Heal?.GetCustomAttribute<AsyncStateMachineAttribute>()?.StateMachineType.GetMethod("MoveNext", Instance),
+        Prefix,
+        typeof(HealHook).GetMethod(nameof(HealHook.ModifyAmount), Static),
+        typeof(HealHook).GetMethod("ApplyAdditive", Static),
+        typeof(HealHook).GetMethod("ApplyMultiplicative", Static),
+        typeof(HealHook).GetMethod("ApplyLate", Static),
+        typeof(CreatureCmd).GetMethod(nameof(CreatureCmd.GainMaxHp), Static),
+        typeof(CreatureCmd).GetMethod(nameof(CreatureCmd.SetCurrentHp), Static),
+        typeof(CreatureCmd).GetMethod(nameof(CreatureCmd.SetMaxHp), Static),
+        typeof(CreatureCmd).GetMethod("SetMaxAndCurrentHp", Static),
+    ];
+
+    private sealed class ListenerRegistry(string reason, string description, FieldInfo? registryField)
+    {
+        internal ListenerRegistry(Type hook, string reason, string description)
+            : this(reason, description, hook.GetField("GlobalListeners", Static)) { }
+
+        private readonly MethodInfo? _snapshot = registryField?.FieldType
+            .GetMethod("Snapshot", Instance, null, Type.EmptyTypes, null);
+
+        internal string? Rejection(bool validate)
+        {
+            if (_snapshot == null || PredictionPlayerPotionCallbackAudit.IsPatched(_snapshot)
+                || registryField?.GetValue(null) is not { } registry
+                || _snapshot.Invoke(registry, null) is not Array snapshot)
+                return reason + "-layout";
+            if (snapshot.Length == 0)
+                return null;
+            if (validate)
+                throw new PredictionUnsupportedException(
+                    $"Unsupported RitsuLib global {description} listener; its effects are not mirrored.");
+            return reason + "-listener";
+        }
+    }
+
+    private static readonly ListenerRegistry[] Registries =
+    [
+        new(typeof(HealHook), "ritsu-heal", "healing"),
+        new(typeof(CardOnPlayHook), "ritsu-card", "card OnPlay"),
+        new(typeof(PlayerResourceHook), "ritsu-player-resource", "player resource"),
+        new(typeof(SecondaryResourceHook), "ritsu-secondary-resource", "secondary resource"),
+    ];
+
+    // Only events reachable between the frozen root and combat settlement.
+    // Query the published topic table instead of constructing every generic
+    // dispatch method for each root. Registration can leave empty topics behind.
+    private static readonly FieldInfo? Observers = typeof(RitsuLibFramework).GetField("_lifecycleObservers", Static);
+    private static readonly FieldInfo? Topics = typeof(RitsuLibFramework).GetField("LifecycleTopics", Static);
+    private static readonly Type[] CombatEvents =
+    [
+        typeof(CurrentHpChangedEvent), typeof(CreatureDyingEvent), typeof(CreatureDiedEvent),
+        typeof(CreatureAddedToCombatEvent), typeof(SummonedEvent), typeof(AttackStartingEvent),
+        typeof(AttackEndedEvent), typeof(BlockGainingEvent), typeof(BlockGainedEvent),
+        typeof(BlockBrokenEvent), typeof(BlockClearedEvent), typeof(CardPlayingEvent),
+        typeof(CardPlayedEvent), typeof(CardAutoPlayingEvent), typeof(CardEnteredCombatEvent),
+        typeof(CardGeneratedForCombatEvent), typeof(CardRemovingEvent), typeof(CardMovedBetweenPilesEvent),
+        typeof(CardDrawnEvent), typeof(CardDiscardedEvent), typeof(CardExhaustedEvent),
+        typeof(BeforeFlushEvent), typeof(CardsFlushedEvent), typeof(HandDrawingEvent),
+        typeof(HandEmptiedEvent), typeof(ShuffledEvent), typeof(EnergyGainedEvent),
+        typeof(EnergyResetEvent), typeof(EnergySpentEvent), typeof(StarsGainedEvent),
+        typeof(StarsSpentEvent), typeof(PotionUsingEvent), typeof(PotionUsedEvent),
+        typeof(PotionProcuredEvent), typeof(PotionDiscardedEvent), typeof(GoldGainedEvent),
+        typeof(GoldLostEvent), typeof(RelicObtainedEvent), typeof(RelicRemovedEvent),
+        typeof(ExtraTurnTakenEvent), typeof(SideTurnEndingEvent), typeof(SideTurnEndedEvent),
+        typeof(SideTurnStartingEvent), typeof(SideTurnStartedEvent), typeof(PlayerTurnStartedEvent),
+    ];
+
+    private static string? LifecycleRejection()
+    {
+        if (Observers?.GetValue(null) is not Array observers ||
+            Topics?.GetValue(null) is not System.Collections.Concurrent.ConcurrentDictionary<Type, object> topics)
+            return "ritsu-lifecycle-layout";
+        if (observers.Length != 0) return "ritsu-lifecycle-listener";
+        foreach (Type type in CombatEvents)
+        {
+            if (!topics.TryGetValue(type, out object? topic)) continue;
+            if (topic.GetType().GetField("_handlers", Instance)?.GetValue(topic) is not Array handlers)
+                return "ritsu-lifecycle-layout";
+            if (handlers.Length != 0) return "ritsu-lifecycle-listener";
+        }
+        return null;
+    }
 
     internal static bool IsAuditedRuntimeMvid(Guid mvid)
-        => mvid == AuditedRuntimeMvid0614 || mvid == AuditedRuntimeMvid0606;
+        => PredictionRitsuCapabilityAudit.IsAuditedRuntimeMvid(mvid);
 
-    internal static string? CaptureHealingRejection(Guid? runtimeMvidOverrideForTest = null)
+    internal static string? CaptureHealingRejection(Guid? runtimeMvidOverrideForTest = null, bool exactEndgame = false)
     {
-        MethodInfo? heal = AccessTools.Method(typeof(CreatureCmd), nameof(CreatureCmd.Heal),
-            [typeof(Creature), typeof(decimal), typeof(bool)]);
-        if (heal is null)
-            return "ritsu-heal-layout";
-        Patches? patches = Harmony.GetPatchInfo(heal);
-        if (patches is null)
-            return null;
-        if (patches.Postfixes.Count != 0 || patches.Transpilers.Count != 0 || patches.Finalizers.Count != 0
-            || patches.InnerPrefixes.Count != 0 || patches.InnerPostfixes.Count != 0)
-            return "ritsu-heal-patch";
-        if (patches.Prefixes.Count == 0)
-            return null;
-        if (!IsAuditedRuntimeMvid(runtimeMvidOverrideForTest ?? typeof(HealHook).Module.ModuleVersionId))
+        Guid runtime = runtimeMvidOverrideForTest ?? typeof(HealHook).Module.ModuleVersionId;
+        if (exactEndgame ? runtime != ExactEndgameHost.Runtime : !IsAuditedRuntimeMvid(runtime))
             return "ritsu-heal-version";
-        if (Metadata.Value is not { } metadata)
+        if (Heal == null || Prefix == null)
             return "ritsu-heal-layout";
-        if (patches.Prefixes.Count != 1 || patches.Prefixes[0].PatchMethod != metadata.Prefix)
+        if (Harmony.GetPatchInfo(Heal) is { } patches
+            && (PredictionPlayerPotionCallbackAudit.HasNonPrefixPatches(patches)
+                || patches.Prefixes.Count > 1
+                || patches.Prefixes.Count == 1 && patches.Prefixes[0].PatchMethod != Prefix))
             return "ritsu-heal-patch";
-        if (metadata.Registry.GetValue(null) is not { } registry
-            || metadata.Snapshot.Invoke(registry, null) is not Array snapshot)
-            return "ritsu-heal-layout";
-        return snapshot.Length == 0 ? null : "ritsu-heal-listener";
+        foreach (MethodInfo? method in HealingMethods)
+        {
+            if (method == null)
+                return "ritsu-heal-layout";
+            if (PredictionPlayerPotionCallbackAudit.IsPatched(method))
+                return "ritsu-heal-patch";
+        }
+        foreach (var registry in Registries)
+            if (registry.Rejection(validate: false) is { } rejection)
+                return rejection;
+        return runtime == PredictionRitsuCapabilityAudit.AuditedRuntimeMvid0619 ? LifecycleRejection() : null;
     }
 
     internal static void ValidateGlobalListeners()
     {
-        MethodInfo? heal = AccessTools.Method(typeof(CreatureCmd), nameof(CreatureCmd.Heal),
-            [typeof(Creature), typeof(decimal), typeof(bool)]);
-        if (heal is null)
-            return;
-        if (Metadata.Value is { } audited
-            && Harmony.GetPatchInfo(heal) is { } patches
-            && patches.Prefixes.Any(patch => patch.PatchMethod == audited.Prefix)
-            && audited.Registry.GetValue(null) is { } registry
-            && audited.Snapshot.Invoke(registry, null) is Array { Length: > 0 })
-            throw new PredictionUnsupportedException(
-                "Unsupported RitsuLib global healing listener; its healing effects are not mirrored.");
-    }
-
-    private static (FieldInfo, MethodInfo, MethodInfo)? TryCaptureMetadata()
-    {
-        Type hook = typeof(HealHook);
-        FieldInfo? registry = hook.GetField("GlobalListeners", BindingFlags.NonPublic | BindingFlags.Static);
-        MethodInfo? snapshot = registry?.FieldType.GetMethod("Snapshot", BindingFlags.NonPublic | BindingFlags.Instance);
-        Type? prefixType = hook.Assembly.GetType("STS2RitsuLib.Combat.Healing.Patches.CreatureCmdHealHookPatch");
-        MethodInfo? prefix = prefixType?.GetMethod("Prefix", BindingFlags.Public | BindingFlags.Static);
-        return registry is null || snapshot is null || prefix is null
-            ? null
-            : (registry, snapshot, prefix);
+        foreach (var registry in Registries)
+            registry.Rejection(validate: true);
     }
 }

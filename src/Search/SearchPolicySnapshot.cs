@@ -19,6 +19,9 @@ internal sealed record SearchPolicySnapshot(
     SearchFramePressureSignal FramePressureSignal,
     SearchMemoryPressureSignal MemoryPressureSignal)
 {
+    internal ExternalActionPriorSnapshot? ExternalPrior { get; init; }
+    public int? HopperRecoveryHpAllowance { get; init; }
+    internal VictoryExitCandidates? VictoryExits { get; init; }
     internal CancellationToken? RouteAdoptionCancellationToken { get; init; }
     internal PrimaryIncumbentTable? PrimaryIncumbents { get; init; }
     internal bool DisableSharedPrimaryIncumbentsForTesting { get; init; }
@@ -50,6 +53,16 @@ internal sealed record SearchPolicySnapshot(
 
     /// <summary>生产默认的合并条目上限：覆盖普通搜索，只在超长搜索里生效。</summary>
     internal const int DefaultTranspositionEntryLimit = 1_000_000;
+
+    internal SearchReplayWork? ReplayWork { get; init; }
+#if OFFLINE_SEARCH_EXPERIMENTS
+    internal PvsOptions? Pvs { get; init; }
+#endif
+#if OFFLINE_SEARCH_EXPERIMENTS
+    internal IlsOptions? Ils { get; init; }
+#else
+    internal IlsOptions Ils { get; init; } = CombatSearchCoordinator.AdaptiveIls;
+#endif
 
     public bool StopAtAcceptableBattleHpLoss { get; init; } = true;
     public bool CanStopAtHpTarget => StopAtAcceptableBattleHpLoss
@@ -137,6 +150,10 @@ internal sealed record SearchPolicySnapshot(
     /// </summary>
     public BeamWidthPortfolioTelemetry? PortfolioTelemetry { get; init; }
     public SearchRequestWorkTotals? RequestWorkTotals { get; init; }
+    internal Func<int>? PrimaryIlsNodeLimit { get; init; }
+    internal SearchLaneBudget.Lane? LocalLane { get; init; }
+    internal SearchSeedSequence? IlsSeeds { get; init; }
+    internal int IlsSeedCount { get; init; } = int.MaxValue;
     public SearchInteractionState? Interaction { get; init; }
     internal DevelopmentSearchStrategy? DevelopmentStrategy { get; init; }
 }

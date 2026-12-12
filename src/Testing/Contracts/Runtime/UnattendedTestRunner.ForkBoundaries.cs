@@ -314,22 +314,12 @@ internal sealed partial class UnattendedTestRunner
             Turn: 1,
             Choice: actionChoice,
             TurnStartChoices: [turnStartChoice, knowledgeCurse]);
-        MethodInfo method = typeof(CombatBeamSolver).GetMethod(
-            "ActionChoicesForReplay",
-            BindingFlags.Static | BindingFlags.NonPublic)
-            ?? throw new MissingMethodException(
-                typeof(CombatBeamSolver).FullName,
-                "ActionChoicesForReplay");
-        IReadOnlyList<PlanCardChoice> choices =
-            (IReadOnlyList<PlanCardChoice>?)method.Invoke(null, [action])
-            ?? throw new InvalidOperationException("出牌选牌游标测试没有生成选择列表。");
-        if (!choices.Contains(actionChoice)
-            || !choices.Contains(turnStartChoice)
-            || choices.Contains(knowledgeCurse))
-        {
-            throw new InvalidOperationException(
-                "出牌选牌游标没有精确排除知识恶魔诅咒选择。");
-        }
+        var cardCursor = CombatBeamSolver.ActionChoicesForReplay(action);
+        var roundCursor = CombatBeamSolver.RoundChoicesForReplay(action.TurnStartChoices);
+        if (cardCursor is not [var primary] || primary != actionChoice
+            || roundCursor is not [var later] || later != turnStartChoice
+            || action.TurnStartChoices is not [_, var curse] || curse != knowledgeCurse)
+            throw new InvalidOperationException("出牌、跨回合和知识恶魔选牌游标发生串位。");
     }
 
     private static void AssertRevivingCreatureRejectsNewPowers(CombatState combat, Player player)
@@ -1091,10 +1081,17 @@ internal sealed partial class UnattendedTestRunner
             player.Creature,
             1,
             player.Creature);
-        _ = simulatedCombat.AddPowerInstance<DarkEmbracePower>(
+        DarkEmbracePower darkEmbrace = simulatedCombat.AddPowerInstance<DarkEmbracePower>(
             player.Creature,
             1,
             player.Creature);
+        // Deferred draws belong to the individual Power and are recorded by
+        // AfterCardExhausted. The phase-wide count alone cannot trigger one.
+        PredictedCard dazed = PredictedCard.Create(ModelDb.Card<Dazed>(), player);
+        simulator.AddGeneratedCardToCombat(dazed, PileType.Hand, player, resultKind: CardGenerationResultKind.Fixed);
+        simulator.Exhaust(dazed, causedByEthereal: true);
+        if (simulator.StateStore.Get(darkEmbrace, () => new DarkEmbracePredictionState(darkEmbrace)).EtherealCount != 1)
+            throw new InvalidOperationException("Dark Embrace lost its delayed exhaust event.");
         ShrinkPower laterPower = simulatedCombat.AddPowerInstance<ShrinkPower>(
             player.Creature,
             2,
@@ -2249,8 +2246,8 @@ internal sealed partial class UnattendedTestRunner
 
         CardKeyword keywordProbe = Enum.GetValues<CardKeyword>()
             .First(keyword => keyword != CardKeyword.None
-                && !childCard.Preview.GetKeywordsWithSources(KeywordSources.Local)
-                    .Contains(keyword));
+                && !childCard.Preview.GetKeywordsWithSources(KeywordSources.Local).Contains(keyword)
+                && !childCard.Preview._keywordsRemovedFromOutside.Contains(keyword));
         StateFingerprint parentKeywordFingerprint =
             CombatBeamSolver.CaptureCardStateFingerprintForTesting(parentCard);
         StateFingerprint childFingerprintBeforeKeyword =
@@ -2266,11 +2263,18 @@ internal sealed partial class UnattendedTestRunner
                 "本地动态卡牌关键字没有进入精确 fingerprint，或跨 Fork 污染了父分支。");
         }
         childCard.MutablePreview.RemoveKeyword(keywordProbe);
-        if (CombatBeamSolver.CaptureCardStateFingerprintForTesting(childCard)
-            != childFingerprintBeforeKeyword)
-        {
-            throw new InvalidOperationException("移除本地动态卡牌关键字后 fingerprint 没有恢复。");
-        }
+        // RemoveKeyword also records an external removal, applied again on
+        // upgrade. A restored local keyword set alone is not equivalent.
+        StateFingerprint removed = CombatBeamSolver.CaptureCardStateFingerprintForTesting(childCard);
+        if (removed == childFingerprintBeforeKeyword || removed == childFingerprintWithKeyword
+            || childCard.Preview.LocalKeywords.Contains(keywordProbe)
+            || childCard.Preview._keywordsAddedFromOutside.Contains(keywordProbe)
+            || !childCard.Preview._keywordsRemovedFromOutside.Contains(keywordProbe)
+            || CombatBeamSolver.CaptureCardStateFingerprintForTesting(parentCard) != parentKeywordFingerprint)
+            throw new InvalidOperationException("外部移除关键字的历史指纹或分支隔离失效。");
+        childCard.MutablePreview._keywordsRemovedFromOutside.Remove(keywordProbe);
+        if (CombatBeamSolver.CaptureCardStateFingerprintForTesting(childCard) != childFingerprintBeforeKeyword)
+            throw new InvalidOperationException("还原外部关键字历史后 fingerprint 没有恢复。");
 
         PredictedCard attachedListenerProbe = PredictedCard.Create(ModelDb.Card<PommelStrike>(), player);
         if (!childSimulator.AddToPile(attachedListenerProbe, PileType.Discard).Success)
@@ -2331,14 +2335,8 @@ internal sealed partial class UnattendedTestRunner
     }
 
     private static Action GetCardMutationObserver(PredictedCard card)
-    {
-        FieldInfo observerField = typeof(PredictedCard).GetField(
-            "_mutationObserver",
-            BindingFlags.Instance | BindingFlags.NonPublic)
-            ?? throw new MissingFieldException(typeof(PredictedCard).FullName, "_mutationObserver");
-        return (Action?)observerField.GetValue(card)
+        => card.MutationObserver
             ?? throw new InvalidOperationException("预测卡牌没有安装变更 observer。");
-    }
 
     private static void AssertAmountOnTurnStartCacheReuse(CombatState combat, Player player)
     {
@@ -2814,29 +2812,12 @@ internal sealed partial class UnattendedTestRunner
 
         CardType overrideType = preview.Type == CardType.Attack ? CardType.Curse : CardType.Attack;
         TestCardTypeCapability capability = new(overrideType);
-        ModelCapabilitySet capabilities = ModelCapabilities.Get(preview);
-        List<IModelCapability> attached = (List<IModelCapability>)(typeof(ModelCapabilitySet).GetField(
-                "_capabilities",
-                BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(capabilities)
-            ?? throw new MissingFieldException(typeof(ModelCapabilitySet).FullName, "_capabilities"));
-        FieldInfo attachedSnapshot = typeof(ModelCapabilitySet).GetField(
-            "_attachedSnapshot",
-            BindingFlags.Instance | BindingFlags.NonPublic)
-            ?? throw new MissingFieldException(typeof(ModelCapabilitySet).FullName, "_attachedSnapshot");
-        capability.Attach(preview, isInternal: true);
-        attached.Add(capability);
-        attachedSnapshot.SetValue(capabilities, null);
-        try
+        WithLoadedCapability(preview, capability, () =>
         {
-            if (RitsuEmptyCapabilityFastPath.CanSkip(preview) || preview.Type != overrideType)
+            if (!ReferenceEquals(capability.Owner, preview)
+                || RitsuEmptyCapabilityFastPath.CanSkip(preview) || preview.Type != overrideType)
                 throw new InvalidOperationException("有 capability 卡牌没有保留 Ritsu 属性贡献逻辑。");
-        }
-        finally
-        {
-            attached.Remove(capability);
-            capability.Detach(isInternal: true);
-            attachedSnapshot.SetValue(capabilities, null);
-        }
+        });
     }
 
     private static void AssertSimulationCardPileLookupFastPath(Player player, CardModel liveCard)
@@ -3017,36 +2998,39 @@ internal sealed partial class UnattendedTestRunner
                 throw new InvalidOperationException("Ritsu 默认 capability 注册测试缺少旧缓存条目。");
             }
 
-            RegisterRitsuDefaultCapabilityCacheProbe();
-
-            int generationAfter =
-                RitsuEmptyCapabilityFastPath.DefaultCapabilitySourceGenerationForTesting;
-            if (unchecked(generationAfter - generationBefore) != 1)
-                throw new InvalidOperationException("Ritsu 默认 capability 注册没有推进缓存 generation。");
-            if (RitsuEmptyCapabilityFastPath.HasCachedDefaultCapabilitySourceGenerationForTesting(
-                    cachedModelType,
-                    generationAfter))
+            WithDefaultCapabilityProbe(() =>
             {
-                throw new InvalidOperationException("Ritsu 默认 capability 注册后没有清理旧类型缓存。");
-            }
-            if (!RitsuEmptyCapabilityFastPath.CanSkip(cachedModel)
-                || !RitsuEmptyCapabilityFastPath.HasCachedDefaultCapabilitySourceGenerationForTesting(
-                    cachedModelType,
-                    generationAfter))
-            {
-                throw new InvalidOperationException("Ritsu 默认 capability 注册后没有按新 generation 重建缓存。");
-            }
-
+                int generationAfter =
+                    RitsuEmptyCapabilityFastPath.DefaultCapabilitySourceGenerationForTesting;
+                if (unchecked(generationAfter - generationBefore) != 1)
+                    throw new InvalidOperationException("Ritsu 默认 capability 注册没有推进缓存 generation。");
+                if (RitsuEmptyCapabilityFastPath.HasCachedDefaultCapabilitySourceGenerationForTesting(
+                        cachedModelType,
+                        generationAfter))
+                {
+                    throw new InvalidOperationException("Ritsu 默认 capability 注册后没有清理旧类型缓存。");
+                }
+                if (!RitsuEmptyCapabilityFastPath.CanSkip(cachedModel)
+                    || !RitsuEmptyCapabilityFastPath.HasCachedDefaultCapabilitySourceGenerationForTesting(
+                        cachedModelType,
+                        generationAfter))
+                {
+                    throw new InvalidOperationException("Ritsu 默认 capability 注册后没有按新 generation 重建缓存。");
+                }
+            });
             _ritsuDefaultCapabilityRegistrationTestCompleted = true;
         }
     }
 
-    private static void RegisterRitsuDefaultCapabilityCacheProbe()
+    // Modify has no unregister API. Hold the same reentrant lock as Modify,
+    // then restore just the test registration and its copy-on-write indexes.
+    // A leaked default modifier correctly rejects every subsequent live root.
+    private static void WithDefaultCapabilityProbe(Action check)
     {
         Type defaults = typeof(ModelCapabilities).Assembly.GetType(
-            "STS2RitsuLib.Models.Capabilities.ModelCapabilityDefaults")
-            ?? throw new TypeLoadException(
-                "STS2RitsuLib.Models.Capabilities.ModelCapabilityDefaults");
+            "STS2RitsuLib.Models.Capabilities.ModelCapabilityDefaults", throwOnError: true)!;
+        FieldInfo Field(string name) => defaults.GetField(name, BindingFlags.NonPublic | BindingFlags.Static)
+            ?? throw new MissingFieldException(defaults.FullName, name);
         MethodInfo modify = defaults.GetMethod(
             "Modify",
             BindingFlags.Static | BindingFlags.Public,
@@ -3062,15 +3046,24 @@ internal sealed partial class UnattendedTestRunner
             modifiers: null)
             ?? throw new MissingMethodException(defaults.FullName, "Modify");
         Action<AbstractModel, ModelCapabilityList> noOpModifier = static (_, _) => { };
-        modify.Invoke(
-            null,
-            [
-                Entry.ModId,
-                "unattended_default_capability_cache_probe",
-                typeof(RitsuDefaultCapabilityCacheProbeModel),
-                noOpModifier,
-                0,
-            ]);
+        using var scope = ((Lock)Field("SyncRoot").GetValue(null)!).EnterScope();
+        var entries = (IList)Field("Modifiers").GetValue(null)!;
+        int count = entries.Count;
+        var saved = new[] { Field("_modifiersByOwnerType"), Field("_hasAnyModifiers"), Field("_nextOrder") }
+            .Select(field => (Field: field, Value: field.GetValue(null))).ToArray();
+        try
+        {
+            modify.Invoke(null, [Entry.ModId, "unattended_default_capability_cache_probe",
+                typeof(RitsuDefaultCapabilityCacheProbeModel), noOpModifier, 0]);
+            check();
+        }
+        finally
+        {
+            if (entries.Count == count + 1) entries.RemoveAt(count);
+            else if (entries.Count != count)
+                throw new InvalidOperationException("Unexpected concurrent Ritsu capability registration.");
+            foreach (var (field, value) in saved) field.SetValue(null, value);
+        }
     }
 
     private static void AssertChoiceKeyCache(

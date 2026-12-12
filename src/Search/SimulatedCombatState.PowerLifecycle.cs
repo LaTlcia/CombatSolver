@@ -13,6 +13,7 @@ namespace CombatSolver;
 
 internal readonly record struct SimulatedPowerAmountChange(
     PowerModel Power,
+    Creature Owner,
     int Delta,
     Creature? Applier);
 
@@ -33,9 +34,12 @@ internal sealed partial class SimulatedCombatState
     private ForkableSet<Creature>? _skillsPlayedThisTurn;
 
     public void RecordPowerAmountChange(PowerModel power, int delta, Creature? applier)
+        => RecordPowerAmountChange(power, power.Owner, delta, applier);
+
+    private void RecordPowerAmountChange(PowerModel power, Creature owner, int delta, Creature? applier)
     {
         if (delta != 0)
-            (_pendingPowerAmountChanges ??= []).Add(new(power, delta, applier));
+            (_pendingPowerAmountChanges ??= []).Add(new(power, owner, delta, applier));
     }
 
     public SimulatedPowerAmountChange[] DrainPowerAmountChanges()

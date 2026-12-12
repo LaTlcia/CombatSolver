@@ -4,9 +4,12 @@ using CombatSolver.Engine.InCombat.Extensions;
 using CombatSolver.Engine.InCombat.Simulation;
 using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Extensions;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Cards;
+using MegaCrit.Sts2.Core.Models.CardPools;
+using MegaCrit.Sts2.Core.ValueProps;
 using MegaCrit.Sts2.Core.Models.Powers;
 
 namespace CombatSolver.Engine.InCombat.Mirrors.Cards.OnPlay;
@@ -39,16 +42,11 @@ internal static class FoolCardMirrors
         });
         registry.Register<Recall>((card, c) =>
         {
-            bool impaled = c.Target is not null && c.Simulator.ImpaledBy(c.Target, card.Owner) is not null;
-            if (impaled)
+            while (c.Target is not null && c.Simulator.ImpaledBy(c.Target, card.Owner) is not null)
             {
-                while (c.Simulator.ImpaledBy(c.Target!, card.Owner) is not null)
-                {
-                    c.Simulator.DislodgeArrow(c.Target!, card.Owner, c.Card);
-                    if (c.Simulator.HasPendingChoice) return;
-                }
+                c.Simulator.DislodgeArrow(c.Target, card.Owner, c.Card);
+                if (c.Simulator.HasPendingChoice) return;
             }
-            c.History.CardsSelected(impaled ? c.OwnerState.DiscardPile.Cards.ToArray() : []);
         });
         OwnerPower<AllIsWell, AllIsWellPower>(registry, "AllIsWellPower");
         OwnerPower<Archery, ArcheryPower>(registry, "AimPower");
@@ -62,7 +60,7 @@ internal static class FoolCardMirrors
         OwnerPower<SerratedArrows, SerratedArrowsPower>(registry, "SerratedArrowsPower");
         OwnerPower<Simpleton, SimpletonPower>(registry, "SimpletonPower");
         OwnerPower<SongPath, SongPathPower>(registry, "SongPathPower");
-        OwnerPower<Tune, TunePower>(registry, "Energy");
+        OwnerPower<Tune, TunePower>(registry, "Cards");
         OwnerPower<ViolentChord, ViolentChordPower>(registry, "ViolentChordPower");
         OwnerPower<Yah, YahPower>(registry, "Energy");
         OwnerPower<ExplosiveArrows, ExplosiveArrowsPower>(registry, "ExplosiveArrowsPower");
@@ -73,16 +71,6 @@ internal static class FoolCardMirrors
             c.AttackSingle();
             if (!c.Simulator.HasPendingChoice && c.CardPlay.IsLastInSeries)
                 c.MutablePreviewCard.TransformIntoAfterPlay = PredictionUtils.CreateCard(ModelDb.Card<Sadness>(), card.Owner);
-        });
-        registry.Register<Florescence>((card, c) =>
-        {
-            var cards = c.OwnerState.AllCards.Where(candidate => candidate.Preview.Tags.Contains(CardTag.Shoot)
-                && candidate.GetPile(c.State)?.Type != PileType.Exhaust).ToArray();
-            foreach (var item in cards) { c.Simulator.Exhaust(item); if (c.Simulator.HasPendingChoice) return; }
-            var shot = PredictedCard.Create(ModelDb.Card<TheShot>(), card.Owner);
-            if (card.IsUpgraded) shot.Upgrade();
-            ((TheShot)shot.MutablePreview).BuffFromFlorescence(cards.Length);
-            c.Simulator.AddGeneratedCardToCombat(shot, PileType.Hand, card.Owner);
         });
         registry.Register<Encore>((card, c) =>
         {
@@ -103,7 +91,6 @@ internal static class FoolCardMirrors
         {
             var combat = (SimulatedCombatState)c.CombatState;
             combat.ApplyPowerFromSource(typeof(MythicFormPower), card.Owner.Creature, 1, card.Owner.Creature, card);
-            if (card.IsUpgraded) combat.GetPower<MythicFormPower>(card.Owner.Creature)?.IncrementUpgraded();
         });
         OwnerPower<Bounce, StretchPower>(registry, "StretchPower");
         registry.Register<ChoChorus>((card, c) =>
@@ -144,22 +131,34 @@ internal static class FoolCardMirrors
         registry.Register<Rummage>(Play);
         registry.Register<Vitriol>(Play);
         registry.Register<Growth>(Play);
+        registry.Register<Optimism>(Play);
         registry.Register<Uproot>(Play);
         registry.Register<Wrest>(Play);
         registry.Register<BlotOutTheSky>(Play);
         registry.Register<LockedIn>((_, _) => { });
-        registry.Register<ArrowStab>((_, c) => c.AttackSingle());
+        registry.Register<ArrowStab>(Play);
         registry.Register<WahHammer>((_, c) => c.AttackSingle());
         registry.Register<WahBlast>((card, c) => c.AttackAllOpponents(
             ((SimulatedCombatState)c.CombatState).PlayedMelody(card.Owner, CardTag.Cho)
             || ((SimulatedCombatState)c.CombatState).PlayedMelody(card.Owner, CardTag.Ki) ? 2 : 1));
         registry.Register<SteadyCadence>((card, c) =>
         {
-            c.AttackSingle();
-            if (!c.Simulator.HasPendingChoice)
-                c.Simulator.Draw(card.Owner, card.DynamicVars.CalculationBase.IntValue
-                    + card.DynamicVars.CalculationExtra.IntValue * ((SimulatedCombatState)c.CombatState).MelodyCount(card.Owner));
+            c.Simulator.Draw(card.Owner, c.Calculate(card.DynamicVars["CalculatedCards"]));
+            if (c.Simulator.HasPendingChoice)
+                c.Simulator.AppendExecutionContinuation(new LoseMelodiesAfterDraw(card.Owner));
+            else
+                ((SimulatedCombatState)c.CombatState).LoseAllMelodies(card.Owner);
         });
+    }
+
+    private sealed record LoseMelodiesAfterDraw(Player Owner) : ICombatPredictionExecutionFrame
+    {
+        public ICombatPredictionExecutionFrame Fork(PredictionForkContext context) => this;
+        public bool Resume(CombatPredictionSimulator simulator)
+        {
+            ((SimulatedCombatState)simulator.State.CombatState).LoseAllMelodies(Owner);
+            return true;
+        }
     }
 
     private static void OwnerPower<TCard, TPower>(MethodMirrorRegistry<CardModel, CardOnPlayMirrorContext> registry, string key)
@@ -230,12 +229,16 @@ internal static class FoolCardMirrors
                 if (card is KiHop) sim.Draw(owner, card.DynamicVars.Cards.IntValue);
                 else sim.GainEnergy(owner, card.DynamicVars.Energy.IntValue);
                 break;
+            case ArrowStab:
+                c.AttackSingle();
+                if (!sim.HasPendingChoice) Apply<AimPower>(card.DynamicVars["AimPower"].IntValue);
+                break;
             case KiWhip:
+                c.AttackSingle();
+                if (!sim.HasPendingChoice) Apply<EnergyNextTurnPower>(card.DynamicVars.Energy.IntValue);
+                break;
             case WahKi:
-                c.AttackSingle(card is WahKi ? card.DynamicVars.HitCount.IntValue : 1);
-                if (sim.HasPendingChoice) return;
-                Apply<EnergyNextTurnPower>(card.DynamicVars.Energy.IntValue);
-                if (!sim.HasPendingChoice && card is WahKi) Apply<DrawCardsNextTurnPower>(card.DynamicVars.Cards.IntValue);
+                c.AttackSingle(card.DynamicVars.HitCount.IntValue);
                 break;
             case KiRest:
                 Apply<EnergyNextTurnPower>(card.DynamicVars.Energy.IntValue);
@@ -248,9 +251,8 @@ internal static class FoolCardMirrors
                 var sadness = c.OwnerState.Hand.Cards.Where(candidate => candidate.Preview is Sadness).ToList();
                 if (sadness.Count > 0)
                 {
-                    var chosen = sadness.StableShuffle(c.Rng.CombatCardSelection, sim).First();
-                    var replacement = PredictionUtils.CreateCard(ModelDb.Card<Joy>(), owner);
-                    CardChoiceSupport.TransformCardToGeneratedReplacement(sim, chosen, replacement);
+                    var chosen = sadness.StableShuffle(c.Rng.CombatCardSelection, sim).Take(card.DynamicVars.Cards.IntValue);
+                    CardChoiceSupport.TransformCardBatch(sim, chosen, ModelDb.Card<Joy>(), upgradeReplacement: false);
                 }
                 break;
             case SorrowfulStrike:
@@ -258,11 +260,15 @@ internal static class FoolCardMirrors
                 if (!sim.HasPendingChoice) Generate<Sadness>(card.DynamicVars.Cards.IntValue);
                 break;
             case WahCho:
-            case WahChoKi:
                 c.GainBlock(owner.Creature);
                 if (sim.HasPendingChoice) return;
                 c.AttackSingle();
-                if (!sim.HasPendingChoice && card is WahChoKi) sim.Draw(owner, card.DynamicVars.Cards.IntValue);
+                break;
+            case WahChoKi:
+                c.AttackSingle();
+                if (sim.HasPendingChoice) return;
+                c.GainBlock(owner.Creature);
+                if (!sim.HasPendingChoice) sim.Draw(owner, card.DynamicVars.Cards.IntValue);
                 break;
             case WahSweep:
                 c.AttackAllOpponents();
@@ -272,12 +278,7 @@ internal static class FoolCardMirrors
                 if (!sim.HasPendingChoice) Apply<VulnerablePower>(card.DynamicVars.Vulnerable.IntValue, true);
                 break;
             case Timber:
-                var timberAttack = DamageCmd.Attack(card.DynamicVars.Damage.BaseValue).FromCard(card, c.CardPlay).Targeting(c.Target);
-                timberAttack.Simulate(sim);
-                if (!sim.HasPendingChoice && timberAttack.Results.SelectMany(results => results)
-                    .Any(result => result.WasTargetKilled))
-                    DamageCmd.Attack(card.DynamicVars["OnKillDamage"].BaseValue).FromCard(card, c.CardPlay)
-                        .TargetingAllOpponents(c.CombatState).Simulate(sim);
+                PlayTimber(card, c);
                 break;
             case Jest:
                 c.GainBlock(owner.Creature);
@@ -296,12 +297,26 @@ internal static class FoolCardMirrors
                 break;
             case Vitriol:
                 Apply<WeakPower>(card.DynamicVars.Weak.IntValue, true);
-                if (!sim.HasPendingChoice) Generate<Sadness>(1);
+                if (!sim.HasPendingChoice) Generate<Sadness>(card.DynamicVars.Cards.IntValue);
                 break;
             case Growth:
-                var exhausted = c.OwnerState.Hand.Cards.Where(candidate => candidate.Preview is Sadness).ToArray();
-                foreach (var candidate in exhausted) { sim.Exhaust(candidate); if (sim.HasPendingChoice) return; }
-                Apply<StretchPower>(card.DynamicVars.CalculationExtra.IntValue * exhausted.Length);
+                c.GainBlock(owner.Creature);
+                if (sim.HasPendingChoice) return;
+                var candidates = c.OwnerState.Hand.Cards.Where(candidate => candidate.Preview is Sadness).ToList();
+                if (candidates.Count != 0)
+                {
+                    var chosen = candidates.StableShuffle(c.Rng.CombatCardSelection, sim).First();
+                    CardChoiceSupport.ReplaceTransformedCard(sim, chosen, c.Card.CreateClone(), CardGenerationResultKind.Fixed);
+                }
+                break;
+            case Optimism:
+                var toExhaust = c.OwnerState.Hand.Cards.Where(candidate => candidate.Preview is Sadness).ToArray();
+                foreach (var candidate in toExhaust)
+                {
+                    sim.Exhaust(candidate);
+                    if (sim.HasPendingChoice) return;
+                }
+                if (toExhaust.Length > 0) sim.Draw(owner, toExhaust.Length);
                 break;
             case Uproot:
             case Wrest:
@@ -312,11 +327,37 @@ internal static class FoolCardMirrors
                 else sim.Draw(owner, card.DynamicVars.Cards.IntValue);
                 break;
             case BlotOutTheSky:
-                var generated = sim.GetDistinctUnlockedCharacterCardsForCombat(owner, 1, c.Rng.CombatCardGeneration,
-                    c.CardMultiplayerConstraint, candidate => candidate.Tags.Contains(CardTag.Shoot));
+                var generated = ModelDb.CardPool<FoolCardPool>().GetUnlockedCards(owner.UnlockState, c.CardMultiplayerConstraint)
+                    .Where(candidate => candidate.Tags.Contains(CardTag.Shoot))
+                    .GetDistinctForCombat(owner, 1, c.Rng.CombatCardGeneration, c.CardMultiplayerConstraint, combat.Rules);
                 sim.AddGeneratedCardsToCombat(generated.Select(candidate => candidate.SetToFreeThisTurn()).ToList(), PileType.Hand, owner);
                 break;
             default: throw new ArgumentOutOfRangeException(nameof(card), card.GetType().FullName);
         }
+    }
+
+    private static void PlayTimber(CardModel card, CardOnPlayMirrorContext c)
+    {
+        var sim = c.Simulator;
+        var attack = sim.BeginAttackContext(c.Card, c.CardPlay);
+        bool completed = false;
+        try
+        {
+            if (sim.HasPendingChoice) return;
+            var hit = sim.Damage([c.Target!], card.DynamicVars.Damage.BaseValue,
+                ValueProp.Move, card.Owner.Creature, c.Card, c.CardPlay);
+            if (sim.HasPendingChoice) return;
+            sim.AddAttackContextHit(attack, hit);
+            if (hit.Any(result => result.WasTargetKilled))
+            {
+                var targets = c.State.GetOpponentsOf(card.Owner.Creature).Where(sim.State.IsHittable).ToArray();
+                var splash = sim.Damage(targets, card.DynamicVars["OnKillDamage"].BaseValue,
+                    ValueProp.Move, card.Owner.Creature, c.Card, c.CardPlay);
+                if (sim.HasPendingChoice) return;
+                sim.AddAttackContextHit(attack, splash);
+            }
+            completed = true;
+        }
+        finally { sim.EndAttackContext(attack, completed); }
     }
 }

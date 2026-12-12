@@ -109,8 +109,12 @@ internal sealed partial class RunStatistics : Node
         int nativeBattles = manager.State.MapPointHistory.SelectMany(points => points).Sum(point => point.Rooms.Count(room =>
             room.RoomType is MegaCrit.Sts2.Core.Rooms.RoomType.Monster or MegaCrit.Sts2.Core.Rooms.RoomType.Elite or MegaCrit.Sts2.Core.Rooms.RoomType.Boss));
         instance.Enqueue(new("resume", run, NativeHistoryDirectory: SaveManager.Instance.GetProfileScopedPath(Path.Combine(UserDataPathProvider.SavesDir, "history")), NativeBattles: nativeBattles));
-        var characters = SaveManager.Instance.Progress.CharacterStats.Select(pair => new HistoricalCharacterStatistics(
-            pair.Key.Entry, pair.Value.TotalWins, pair.Value.TotalLosses, pair.Value.CurrentWinStreak, pair.Value.BestWinStreak)).ToArray();
+        var characters = SaveManager.Instance.Progress.CharacterStats.Select(pair =>
+        {
+            var stats = pair.Value.StandardStats;
+            return new HistoricalCharacterStatistics(pair.Key.Entry, stats.TotalWins, stats.TotalLosses,
+                stats.CurrentWinStreak, stats.BestWinStreak);
+        }).ToArray();
         instance.Enqueue(new("history", run, History: new(profile, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), characters)));
     }
     internal static void Battle(ICombatState? state)
@@ -161,6 +165,7 @@ internal sealed partial class RunStatistics : Node
         if (!CanRecord()) return;
         ObserveSetting();
         SetUploading(SolverSettings.Current.OnlineStatisticsEnabled && !SolverController.IsMultiplayerSession && !UnattendedTestRunner.IsActive);
+        if (!_uploadEnabled) return;
         _elapsed += delta;
         if (_elapsed < 30) return;
         _elapsed = 0;

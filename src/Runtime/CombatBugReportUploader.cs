@@ -3,8 +3,6 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.IO.Compression;
-using System.Net.Security;
-using System.Security.Cryptography;
 
 namespace CombatSolver;
 
@@ -27,34 +25,6 @@ internal static class CombatBugReportUploader
     public const int MaximumDescriptionUtf8Bytes = 64 * 1024;
     private const int MaximumResponseBytes = 64 * 1024;
     private const int MaximumDisplayedResponseCharacters = 1_000;
-    private const string UploadEndpoint = "https://43.249.195.13:10289/api/v2/reports";
-    private const string UploadTokenHeaderName = "X-CombatSolver-Key";
-
-    // 仅用于过滤扫描器和误触的公共流量，不是访问控制。
-    private const string UploadToken = "9d61747056101b511150372adcf98bf61aa49394803dcdd4";
-
-    private static readonly HttpClientHandler ProductionHandler = CreateProductionHandler();
-    internal static HttpClientHandler CreateProductionHandler()
-    {
-        byte[] pin = Convert.FromHexString("AFFF5C405F7112E452ED7EBAE61420FE9CF900A70DEB017B4E03371BA3769870");
-        return new HttpClientHandler
-        {
-            UseProxy = false,
-            AllowAutoRedirect = false,
-            ServerCertificateCustomValidationCallback = (_, certificate, _, errors) => certificate != null
-                && (errors & (SslPolicyErrors.RemoteCertificateNameMismatch | SslPolicyErrors.RemoteCertificateNotAvailable)) == 0
-                && CryptographicOperations.FixedTimeEquals(certificate.GetCertHash(HashAlgorithmName.SHA256), pin)
-                && DateTime.UtcNow >= certificate.NotBefore.ToUniversalTime()
-                && DateTime.UtcNow <= certificate.NotAfter.ToUniversalTime(),
-        };
-    }
-    private static readonly HttpClient Client = new(ProductionHandler)
-    {
-        Timeout = TimeSpan.FromMinutes(2),
-    };
-
-    internal static bool ProductionTransportUsesDirectConnectionForTesting
-        => !ProductionHandler.UseProxy;
 
     public static Task<CombatBugReportUploadReceipt> UploadAsync(
         string zipPath,
@@ -63,15 +33,7 @@ internal static class CombatBugReportUploader
         string submissionId,
         IProgress<CombatBugReportUploadProgress>? progress = null,
         CancellationToken cancellationToken = default)
-        => UploadCoreAsync(
-            Client,
-            new Uri(UploadEndpoint),
-            zipPath,
-            description,
-            contact,
-            submissionId,
-            progress,
-            cancellationToken);
+        => Task.FromException<CombatBugReportUploadReceipt>(new NotSupportedException("本地版已关闭问题包上传。"));
 
     internal static Task<CombatBugReportUploadReceipt> UploadForTestingAsync(
         HttpClient client,
@@ -120,7 +82,7 @@ internal static class CombatBugReportUploader
             { new StringContent(submissionId, Encoding.UTF8), "submissionId" },
         };
         using HttpRequestMessage request = new(HttpMethod.Post, endpoint) { Content = form };
-        request.Headers.Add(UploadTokenHeaderName, UploadToken);
+        request.Headers.Add("X-CombatSolver-Key", "test-only");
 
         using CancellationTokenRegistration abortRequest = cancellationToken.Register(request.Dispose);
         HttpResponseMessage response;

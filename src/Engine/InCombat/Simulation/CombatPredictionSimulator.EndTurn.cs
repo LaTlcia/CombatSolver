@@ -13,18 +13,14 @@ internal sealed partial class CombatPredictionSimulator
     /// <summary>
     /// Currently mirrors the prediction-relevant parts of <see cref="CombatManager.EndPlayerTurnPhaseOneInternal()"/>.
     /// </summary>
-    internal bool SimulateEndPlayerTurnBeforeOrbPassives(int playerTurn)
+    internal void SimulateAutoPostPlay(Player player)
     {
-        var playersEndingTurn = State.CombatState.Players;
+        State.GetPlayerCombatState(player).Phase = PlayerTurnPhase.AutoPostPlay;
+        HookMirrors.AfterAutoPostPlayPhaseEntered(this, player);
+    }
 
-        foreach (var player in playersEndingTurn)
-        {
-            State.GetPlayerCombatState(player).Phase = PlayerTurnPhase.AutoPostPlay;
-            HookMirrors.AfterAutoPostPlayPhaseEntered(this, player);
-            if (HasPendingChoice)
-                return false;
-        }
-
+    internal bool SimulateBeforeSideTurnEnd(int playerTurn, IReadOnlyList<Player> playersEndingTurn)
+    {
         foreach (var player in playersEndingTurn)
             State.GetPlayerCombatState(player).Phase = PlayerTurnPhase.End;
 
@@ -40,32 +36,10 @@ internal sealed partial class CombatPredictionSimulator
         return true;
     }
 
-    internal bool SimulateEndPlayerTurnAfterOrbPassives(int playerTurn)
-    {
-        if (IsOverOrEnding)
-            return true;
-        var playersEndingTurn = State.CombatState.Players;
-
-        foreach (var player in playersEndingTurn)
-        {
-            if (!DoTurnEnd(player))
-                return false;
-        }
-
-        if (CheckWinCondition(playerTurn))
-        {
-            return true;
-        }
-
-        // Vanilla next calls Hook.BeforeFlush for each ending player. Its only vanilla listener is
-        // SlumberingEssence, which is not used by the current version of the base game, so the hook is omitted.
-        return true;
-    }
-
     /// <summary>
     /// Mirrors the prediction-relevant parts of <see cref="CombatManager.DoTurnEnd"/>.
     /// </summary>
-    private bool DoTurnEnd(Player player)
+    internal bool DoTurnEnd(Player player)
     {
         var playerState = State.GetPlayerCombatState(player);
         if (IsOverOrEnding)

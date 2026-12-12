@@ -596,7 +596,7 @@
     "playerEnergyBefore": 12,
     "cardsBeforeMove": [
       {
-        "cardId": "RAPID_SHOT",
+        "cardId": "TWIN_SHOT",
         "pile": "Hand",
         "upgradeLevels": 0
       },
@@ -637,7 +637,7 @@
         "target": "None"
       },
       {
-        "cardId": "RAPID_SHOT",
+        "cardId": "TWIN_SHOT",
         "target": "Enemy"
       }
     ]
@@ -701,11 +701,7 @@
       },
       {
         "cardId": "RECALL",
-        "target": "Enemy",
-        "useChoice": true,
-        "choiceCardIds": [
-          "FOOLISH_SHOT"
-        ]
+        "target": "Enemy"
       }
     ]
   }

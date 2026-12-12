@@ -22,7 +22,8 @@ internal static class ModifyHpLostMirrors
         typeof(decimal),
         typeof(ValueProp),
         typeof(Creature),
-        typeof(CardModel)
+        typeof(CardModel),
+        typeof(DamagePreviewTiming)
     ];
 
     private static readonly MirrorMethodSpec ModifyHpLostBeforeOsty = MirrorMethodSpec.Hook(
@@ -83,7 +84,8 @@ internal static class ModifyHpLostMirrors
             context.Amount,
             context.Props,
             context.Dealer,
-            context.CardSource?.Preview);
+            context.CardSource?.Preview,
+            context.Timing);
     }
 
     private static decimal InvokeOriginalBeforeOstyLate(
@@ -95,7 +97,8 @@ internal static class ModifyHpLostMirrors
             context.Amount,
             context.Props,
             context.Dealer,
-            context.CardSource?.Preview);
+            context.CardSource?.Preview,
+            context.Timing);
     }
 
     private static decimal InvokeOriginalAfterOsty(
@@ -107,7 +110,8 @@ internal static class ModifyHpLostMirrors
             context.Amount,
             context.Props,
             context.Dealer,
-            context.CardSource?.Preview);
+            context.CardSource?.Preview,
+            context.Timing);
     }
 
     private static decimal InvokeOriginalAfterOstyLate(
@@ -119,7 +123,8 @@ internal static class ModifyHpLostMirrors
             context.Amount,
             context.Props,
             context.Dealer,
-            context.CardSource?.Preview);
+            context.CardSource?.Preview,
+            context.Timing);
     }
 
     private static Registry CreateBeforeOstyLateRegistry()
@@ -159,6 +164,8 @@ internal static class ModifyHpLostMirrors
             return context.Amount;
         }
 
+        if (context.Timing == DamagePreviewTiming.Poison)
+            return Math.Min(context.Amount, power.Amount);
         var state = context.StateStore.Get(power, () => new HardenedShellPredictionState(power));
         return Math.Min(context.Amount, power.Amount - state.DamageReceivedThisTurn);
     }
@@ -203,6 +210,8 @@ internal sealed class ModifyHpLostMirrorContext : CombatMirrorContext
     public required decimal Amount { get; set; }
 
     public required ValueProp Props { get; init; }
+
+    public required DamagePreviewTiming Timing { get; init; }
 
     public required Creature? Dealer { get; init; }
 

@@ -41,7 +41,7 @@ internal static partial class MonsterMoveEffects
             ["Axebot"] = ["BootUpBlock", "BootUpStrGain", "RespawnCount"],
             ["Aeonglass"] = ["EbbBlock", "WitherAmount", "IncreasingIntensityBaseStrength"],
             ["AxeRubyRaider"] = ["SwingBlock"],
-            ["WaterfallGiant"] = ["PressurizeAmount", "SiphonHeal", "PressureGunIncrease", "SteamBoostAmount"],
+            ["WaterfallGiant"] = ["PressurizeAmount", "SiphonHeal", "PressureGunIncrease", "SteamBoostAmount", "_currentPressureGunDamage"],
         };
 
     internal static IReadOnlyDictionary<string, int> CaptureStaticIntValues(MonsterModel monster)

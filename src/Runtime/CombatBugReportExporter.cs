@@ -1275,6 +1275,8 @@ internal static class CombatBugReportExporter
         captured["fixedBudget"] = policy.FixedBudget;
         captured["searchMaxDegreeOfParallelism"] = policy.MaxDegreeOfParallelism;
         captured["includeTurnSetup"] = policy.IncludeTurnSetup;
+        captured["searchBackend"] = policy.Ils == null ? "portfolio" : "ils";
+        captured["ils"] = JsonSerializer.SerializeToNode(policy.Ils, JsonOptions);
         captured["act3BossStrategy"] = policy.Act3BossStrategy;
         captured["useBeamWidthPortfolio"] = policy.UseBeamWidthPortfolio;
         captured["portfolioSelector"] = policy.PortfolioExperiment?.Model?.ModelId;

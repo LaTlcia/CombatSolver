@@ -10,7 +10,6 @@ internal static class CardInstanceStateSupport
     {
         text.Append("|keywordsAdded=").AppendJoin(',', card._keywordsAddedFromOutside.Order());
         text.Append("|keywordsRemoved=").AppendJoin(',', card._keywordsRemovedFromOutside.Order());
-        if (card is TheShot shot) text.Append("|florescence=").Append(shot._cardsExhaustedByFlorescence);
         if (card is ShowOff showOff) text.Append("|showOff=").Append(showOff.CurrentAim).Append(':').Append(showOff.IncreasedAim);
         text.Append("|dupe=").Append(card.IsDupe);
         if (card.IsDupe)

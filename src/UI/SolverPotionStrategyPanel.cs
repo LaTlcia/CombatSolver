@@ -2,6 +2,7 @@ using Godot;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Entities.Potions;
 using MegaCrit.Sts2.Core.Localization.Fonts;
 using MegaCrit.Sts2.Core.Models;
 
@@ -12,6 +13,7 @@ internal sealed partial class SolverPotionStrategyPanel : PanelContainer
     internal const float PreferredWidth = 360f;
     private const float CardMinimumWidth = 280f;
     private readonly GridContainer _cards;
+    private readonly GridContainer _presets;
     private readonly Button _onlyForced;
     public event Action? CloseRequested;
     private string? _renderedSignature;
@@ -52,21 +54,22 @@ internal sealed partial class SolverPotionStrategyPanel : PanelContainer
         close.Pressed += () => CloseRequested?.Invoke();
         headingRow.AddChild(close);
         layout.AddChild(headingRow);
+        AddTeamSeatControls(layout);
 
-        GridContainer presets = new()
+        _presets = new()
         {
             Name = "PotionPresets",
             Columns = 2,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
         };
-        presets.AddThemeConstantOverride("h_separation", SolverUiTokens.Spacing.Sm);
-        presets.AddThemeConstantOverride("v_separation", SolverUiTokens.Spacing.Sm);
-        presets.AddChild(CreatePresetButton(SolverText.Get("全部智能"), PotionStrategyPreset.AllSmart));
-        presets.AddChild(CreatePresetButton(SolverText.Get("全部保护"), PotionStrategyPreset.AllProtected));
-        presets.AddChild(CreatePresetButton(SolverText.Get("全部强制"), PotionStrategyPreset.AllForced));
+        _presets.AddThemeConstantOverride("h_separation", SolverUiTokens.Spacing.Sm);
+        _presets.AddThemeConstantOverride("v_separation", SolverUiTokens.Spacing.Sm);
+        _presets.AddChild(CreatePresetButton(SolverText.Get("全部智能"), PotionStrategyPreset.AllSmart));
+        _presets.AddChild(CreatePresetButton(SolverText.Get("全部保护"), PotionStrategyPreset.AllProtected));
+        _presets.AddChild(CreatePresetButton(SolverText.Get("全部强制"), PotionStrategyPreset.AllForced));
         _onlyForced = CreatePresetButton(SolverText.Get("仅用已强制"), PotionStrategyPreset.OnlyForced);
-        presets.AddChild(_onlyForced);
-        layout.AddChild(presets);
+        _presets.AddChild(_onlyForced);
+        layout.AddChild(_presets);
 
         _cards = new GridContainer
         {
@@ -106,7 +109,9 @@ internal sealed partial class SolverPotionStrategyPanel : PanelContainer
 
     public void Refresh(CombatState? state, bool controlsDisabled)
     {
-        Player? player = state == null ? null : LocalContext.GetMe(state);
+        Player? player = RefreshPotionOwner(state, controlsDisabled);
+        ulong? teamOwner = _teamCombat == null ? null : player?.NetId;
+        if (teamOwner.HasValue && player!.Creature.CurrentHp <= 0) controlsDisabled = true;
         List<(int Slot, PotionModel Potion, SolverPotionDirective Directive, bool Searchable)> potions = [];
         if (player != null)
         {
@@ -118,18 +123,22 @@ internal sealed partial class SolverPotionStrategyPanel : PanelContainer
                 potions.Add((
                     slot,
                     potion,
-                    SolverController.ResolvePotionDirective(state!, slot, potion.Id.Entry),
-                    PotionOnUseSupport.CanSearch(potion)));
+                    teamOwner is {} owner ? TeamAdviceSession.ResolvePotionDirective(owner, slot, potion.Id.Entry)
+                        : SolverController.ResolvePotionDirective(state!, slot, potion.Id.Entry),
+                    teamOwner.HasValue ? TeamPotionRules.IsPlayableNative(potion) && potion.Usage != PotionUsage.Automatic
+                        : PotionOnUseSupport.CanSearch(potion)));
             }
         }
 
         string signature = string.Join('|', potions.Select(item =>
             $"{item.Slot}:{item.Potion.Id.Entry}:{item.Directive}:{item.Searchable}"))
-            + $";disabled={controlsDisabled}";
+            + $";owner={teamOwner};disabled={controlsDisabled}";
         if (string.Equals(signature, _renderedSignature, StringComparison.Ordinal))
             return;
         _renderedSignature = signature;
-        RebuildRows(potions, controlsDisabled);
+        RebuildRows(potions, controlsDisabled, teamOwner);
+        foreach (Button button in _presets.GetChildren().OfType<Button>())
+            button.Disabled = controlsDisabled || teamOwner.HasValue && !potions.Any(item => item.Searchable);
         _onlyForced.Disabled = controlsDisabled
             || !potions.Any(item => item.Searchable && item.Directive == SolverPotionDirective.Force);
         HasPresetControlsForTesting = !controlsDisabled
@@ -142,7 +151,16 @@ internal sealed partial class SolverPotionStrategyPanel : PanelContainer
         button.Name = preset.ToString();
         button.CustomMinimumSize = new Vector2(0, SolverUiTokens.Size.ButtonHeight);
         button.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        button.Pressed += () => PresetRequested?.Invoke(preset);
+        button.Pressed += () =>
+        {
+            if (button.Disabled) return;
+            if (_teamCombat != null && _selectedOwner != null)
+            {
+                TeamAdviceSession.SetPotionPreset(_selectedOwner.NetId, preset);
+                Refresh(_teamCombat, _teamControlsDisabled);
+            }
+            else PresetRequested?.Invoke(preset);
+        };
         return button;
     }
 
@@ -150,7 +168,7 @@ internal sealed partial class SolverPotionStrategyPanel : PanelContainer
 
     private void RebuildRows(
         IReadOnlyList<(int Slot, PotionModel Potion, SolverPotionDirective Directive, bool Searchable)> potions,
-        bool controlsDisabled)
+        bool controlsDisabled, ulong? teamOwner)
     {
         foreach (Node child in _cards.GetChildren())
         {
@@ -173,7 +191,7 @@ internal sealed partial class SolverPotionStrategyPanel : PanelContainer
         }
 
         foreach ((int slot, PotionModel potion, SolverPotionDirective directive, bool searchable) in potions)
-            _cards.AddChild(CreatePotionCard(slot, potion, directive, searchable, controlsDisabled));
+            _cards.AddChild(CreatePotionCard(slot, potion, directive, searchable, controlsDisabled, teamOwner));
         Callable.From(UpdateGridColumns).CallDeferred();
     }
 
@@ -182,7 +200,7 @@ internal sealed partial class SolverPotionStrategyPanel : PanelContainer
         PotionModel potion,
         SolverPotionDirective directive,
         bool searchable,
-        bool controlsDisabled)
+        bool controlsDisabled, ulong? teamOwner)
     {
         PanelContainer card = new()
         {
@@ -239,12 +257,22 @@ internal sealed partial class SolverPotionStrategyPanel : PanelContainer
         if (!searchable)
         {
             input.TooltipText = SolverText.Get("该药水不可指定使用策略");
+            if (teamOwner.HasValue && potion.Usage == PotionUsage.Automatic)
+                input.Text = SolverText.Get("自动触发");
         }
         else
         {
             string potionId = potion.Id.Entry;
             input.Pressed += () =>
             {
+                if (input.Disabled) return;
+                if (teamOwner.HasValue)
+                {
+                    if (_teamCombat == null || _selectedOwner?.NetId != teamOwner) return;
+                    TeamAdviceSession.SetPotionDirective(teamOwner.Value, slot, potionId, NextDirective(directive));
+                    Refresh(_teamCombat, _teamControlsDisabled);
+                    return;
+                }
                 directive = NextDirective(directive);
                 ApplyDirectiveToggle(input, directive);
                 DirectiveChanged?.Invoke(slot, potionId, directive);

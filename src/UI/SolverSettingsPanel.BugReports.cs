@@ -23,7 +23,7 @@ internal sealed partial class SolverSettingsPanel
     private UploadCompletion? _uploadCompletion;
 
     internal bool UploadProgressConfiguredForTesting
-        => !_uploadProgress.Visible
+        => _uploadProgress != null && !_uploadProgress.Visible
            && _uploadProgress.MinValue == 0
            && _uploadProgress.MaxValue == 100
            && !_uploadProgress.ShowPercentage
@@ -130,21 +130,7 @@ internal sealed partial class SolverSettingsPanel
     {
         VBoxContainer content = CreatePageContent("BugReportSettingsPage");
         content.AddChild(CreateSectionHeading(SolverText.Get("问题反馈")));
-        GridContainer feedbackGrid = CreateSettingsGrid();
-        _detailedDiagnosticLogs = CreateToggle();
-        _detailedDiagnosticLogs.Toggled += OnDetailedDiagnosticLogsToggled;
-        AddBasicRow(
-            feedbackGrid,
-            SolverText.Get("搜索分支调试日志"),
-            _detailedDiagnosticLogs,
-            SolverText.Get("每场战斗默认记录操作、选中路线与错误证据。此开关额外记录搜索候选细节，会增加开销并将并行搜索切为单线程，仅排查时开启。"));
-        _retainAllCombatLogs = CreateToggle();
-        _retainAllCombatLogs.Toggled += OnRetainAllCombatLogsToggled;
-        AddBasicRow(
-            feedbackGrid,
-            SolverText.Get("保留本进程全部战斗日志"),
-            _retainAllCombatLogs,
-            SolverText.Get("开启后，进入下一场战斗时会保留上一场战斗的详细日志文件，方便分析本次游戏进程中的多场战斗；会增加磁盘占用。此前已清理的日志无法恢复。"));
+        GridContainer feedbackGrid = CreateDiagnosticSettingsGrid();
         AddBasicRow(
             feedbackGrid,
             SolverText.Get("反馈联系QQ（选填）"),
@@ -184,7 +170,27 @@ internal sealed partial class SolverSettingsPanel
         return CreatePageScroll(content);
     }
 
-    private void ReloadBugReportsPage(SolverSettingsData data)
+    private GridContainer CreateDiagnosticSettingsGrid()
+    {
+        GridContainer feedbackGrid = CreateSettingsGrid();
+        _detailedDiagnosticLogs = CreateToggle();
+        _detailedDiagnosticLogs.Toggled += OnDetailedDiagnosticLogsToggled;
+        AddBasicRow(
+            feedbackGrid,
+            SolverText.Get("搜索分支调试日志"),
+            _detailedDiagnosticLogs,
+            SolverText.Get("每场战斗默认记录操作、选中路线与错误证据。此开关额外记录搜索候选细节，会增加开销，排查时可开启。"));
+        _retainAllCombatLogs = CreateToggle();
+        _retainAllCombatLogs.Toggled += OnRetainAllCombatLogsToggled;
+        AddBasicRow(
+            feedbackGrid,
+            SolverText.Get("保留本进程全部战斗日志"),
+            _retainAllCombatLogs,
+            SolverText.Get("开启后，进入下一场战斗时会保留上一场战斗的详细日志文件，方便分析本次游戏进程中的多场战斗；会增加磁盘占用。此前已清理的日志无法恢复。"));
+        return feedbackGrid;
+    }
+
+    private void ReloadDiagnosticSettings(SolverSettingsData data)
     {
         _detailedDiagnosticLogs.ButtonPressed = data.EnableDetailedDiagnosticLogs;
         _retainAllCombatLogs.ButtonPressed = data.RetainAllCombatLogs;

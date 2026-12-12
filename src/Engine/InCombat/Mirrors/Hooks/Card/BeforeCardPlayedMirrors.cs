@@ -59,11 +59,6 @@ internal static class BeforeCardPlayedMirrors
         registry.Register<ChainsOfBindingPower>(HandleChainsOfBindingPower);
         registry.Register<DanseMacabrePower>(HandleDanseMacabrePower);
         registry.Register<FreeAttackPower>(HandleFreeAttackPower);
-        registry.Register<FreeCardPower>((power, c) =>
-        {
-            if (c.PreviewCard.Owner.Creature == power.Owner && c.Card.GetPile(c.State)?.Type is PileType.Hand or PileType.Play)
-                c.StateStore.GetPowerAmount(power).Decrement();
-        });
         registry.Register<FreePowerPower>(HandleFreePowerPower);
         registry.Register<FreeSkillPower>(HandleFreeSkillPower);
         registry.Register<GravityPower>(HandleGravityPower);

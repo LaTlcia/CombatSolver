@@ -49,7 +49,7 @@ internal sealed record SolverSearchProfile(
 
     public static SolverSearchProfile Default { get; } = new(
         BeamWidth: 60,
-        MaxExpandedNodes: 120_000,
+        MaxExpandedNodes: 1_200_000,
         MaxCardBranchesPerNode: 32,
         MaxPileChoiceBranchesPerAction: 18,
         MaxHandChoiceBranchesPerAction: 24,

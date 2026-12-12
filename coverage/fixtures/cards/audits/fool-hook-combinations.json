@@ -162,16 +162,27 @@
         "amount": 3
       },
       {
-        "powerId": "FREE_CARD_POWER",
+        "powerId": "TUNE_POWER",
+        "target": "Player",
+        "amount": 2
+      },
+      {
+        "powerId": "KI_VERSE_POWER",
         "target": "Player",
         "amount": 1
       }
     ],
     "cardsBeforeMove": [
       {
-        "cardId": "STRIKE_FOOL",
+        "cardId": "KI_WHIP",
         "pile": "Hand",
-        "count": 2
+        "count": 2,
+        "upgradeLevels": 1
+      },
+      {
+        "cardId": "DEFEND_FOOL",
+        "pile": "Hand",
+        "count": 4
       },
       {
         "cardId": "DEFEND_FOOL",
@@ -181,16 +192,20 @@
     ],
     "cardPlayChecksAfterMove": [
       {
-        "cardId": "STRIKE_FOOL",
+        "cardId": "KI_WHIP",
         "target": "Enemy"
       },
       {
-        "cardId": "STRIKE_FOOL",
+        "cardId": "KI_WHIP",
         "target": "Enemy"
       }
     ],
-    "triggerPlayerTurnEndAfterMove": true,
-    "triggerPlayerSetupAfterMove": true
+    "expectedPlayerCardUpgrades": {
+      "Hand:DEFEND_FOOL:1": 2
+    },
+    "expectedPlayerPowers": {
+      "KI_VERSE_POWER": 1
+    }
   },
   {
     "monsterId": "FuzzyWurmCrawler",
@@ -332,5 +347,40 @@
     ],
     "triggerPlayerTurnEndAfterMove": true,
     "triggerPlayerSetupAfterMove": true
+  },
+  {
+    "monsterId": "FuzzyWurmCrawler",
+    "moveId": "INHALE",
+    "enemyHpBefore": 9999,
+    "clearAllPowersBeforeMove": true,
+    "clearAllRelicsBeforeMove": true,
+    "clearPlayerPilesBeforeMove": true,
+    "playerEnergyBefore": 3,
+    "playerBlockBefore": 0,
+    "powersBeforeMove": [
+      {
+        "powerId": "STRETCH_POWER",
+        "target": "Player",
+        "amount": 3
+      }
+    ],
+    "cardsBeforeMove": [
+      {
+        "cardId": "BOUNCE",
+        "pile": "Hand",
+        "enchantmentId": "ADROIT",
+        "enchantmentAmount": 2
+      }
+    ],
+    "cardPlayChecksAfterMove": [
+      {
+        "cardId": "BOUNCE",
+        "target": "None"
+      }
+    ],
+    "expectedPlayerBlockAfterMoveActions": 5,
+    "expectedPlayerPowers": {
+      "STRETCH_POWER": 8
+    }
   }
 ]

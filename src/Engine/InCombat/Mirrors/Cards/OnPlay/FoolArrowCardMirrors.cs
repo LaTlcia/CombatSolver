@@ -16,7 +16,7 @@ internal static class FoolArrowCardMirrors
         var sim = c.Simulator;
         if (c.Target is null || sim.State.GetCreature(c.Target).IsDead) return;
         var arrow = sim.ShootArrow(card.Owner, c.Card);
-        if (sim.HasPendingChoice || arrow is null || sim.State.GetCreature(c.Target).IsDead) return;
+        if (sim.HasPendingChoice || arrow is null || sim.RetrieveArrowIfTargetDead(c.Target, arrow)) return;
         var attack = DamageCmd.Attack(card.DynamicVars.Damage.BaseValue).FromCard(card, c.CardPlay)
             .FromArrow().Targeting(c.Target);
         sim.ExecuteAttack(attack);
@@ -39,7 +39,7 @@ internal static class FoolArrowCardMirrors
         try
         {
             if (sim.HasPendingChoice) return;
-            if (sim.State.GetCreature(c.Target).IsAlive)
+            if (!sim.RetrieveArrowIfTargetDead(c.Target, arrow))
             {
                 var results = sim.Damage([c.Target], card.DynamicVars.Damage.BaseValue,
                     ValueProp.Move | ValueProp.FromArrow, card.Owner.Creature, c.Card, c.CardPlay);
@@ -72,19 +72,19 @@ internal static class FoolArrowCardMirrors
         var combat = (SimulatedCombatState)context.CombatState;
         int hits = card switch
         {
-            RapidShot => card.DynamicVars.HitCount.IntValue,
+            TwinShot => card.DynamicVars.HitCount.IntValue,
             RepeatShot => context.Card.ResolveEnergyXValue(context.State),
             MelodicShot => card.DynamicVars.CalculationBase.IntValue
                 + card.DynamicVars.CalculationExtra.IntValue * combat.MelodyCount(card.Owner),
             _ => 1
         };
         if (hits <= 0) return;
-        decimal damage = card is TheShot theShot ? theShot.DynamicVars.CalculationBase.BaseValue
-            + theShot.DynamicVars.ExtraDamage.BaseValue * theShot._cardsExhaustedByFlorescence : card.DynamicVars.Damage.BaseValue;
-        var attack = DamageCmd.Attack(damage).FromArrow().FromCard(card, context.CardPlay)
+        var attack = DamageCmd.Attack(card.DynamicVars.Damage.BaseValue).FromArrow().FromCard(card, context.CardPlay)
             .WithHitCount(hits).Targeting(context.Target);
         bool shot = context.Simulator.ShootArrowAt(context.Target!, card.Owner, context.Card, attack);
         if (context.Simulator.HasPendingChoice) return;
+        if (shot && card is TrickShot)
+            context.Simulator.Draw(card.Owner, card.DynamicVars.Cards.IntValue);
         if (shot && card is HobblingShot)
         {
             combat.ApplyPowerFromSource(typeof(WeakPower), context.Target!, card.DynamicVars["Power"].IntValue, card.Owner.Creature, card);

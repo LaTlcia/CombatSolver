@@ -5,7 +5,7 @@ namespace CombatSolver;
 
 internal static class SolverActionPill
 {
-    public static Control Create(SolverOverlayActionSnapshot action)
+    public static Control Create(SolverOverlayActionSnapshot action, bool wrapLongText = false)
     {
         action = SolverActionTextIdentity.Refresh(action);
         List<Action<SolverOverlayActionSnapshot>> refreshers = [];
@@ -47,6 +47,22 @@ internal static class SolverActionPill
             SolverUiTokens.Type.Body,
             SolverUiTokens.Palette.TextPrimary,
             FontType.Bold);
+        // Multi-seat choices can describe several players. Preserve the complete order
+        // in a wrapped pill instead of letting one long title widen the HUD off-screen.
+        if (wrapLongText)
+        {
+            const int wrapWidth = 240;
+            var font = titleLabel.GetThemeFont("font");
+            if (font.GetStringSize(action.Tooltip, fontSize: titleLabel.GetThemeFontSize("font_size")).X > wrapWidth)
+            {
+                titleLabel.Text = action.Tooltip;
+                titleLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+                titleLabel.CustomMinimumSize = new(wrapWidth, 0);
+                content.AddChild(titleLabel);
+                pill.AddChild(content);
+                return pill;
+            }
+        }
         content.AddChild(titleLabel);
         refreshers.Add(updated => titleLabel.Text = updated.Title);
         if (action.ReplayCount > 0)
@@ -174,13 +190,6 @@ internal static class SolverActionPill
             SolverUiTokens.Spacing.Xs));
         pill.AddChild(SolverUiTokens.CreateLabel(text, SolverUiTokens.Type.Body, color, FontType.Bold));
         return pill;
-    }
-
-    public static SolverLoopGroup CreateCycle(SolverActionRun run, out HFlowContainer actions)
-    {
-        SolverLoopGroup group = new(run);
-        actions = group.Actions;
-        return group;
     }
 
     private static Color ActionColor(SolverOverlayActionVisualKind kind)

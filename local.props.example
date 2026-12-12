@@ -1,19 +1,25 @@
 <Project>
-  <!-- Copy this file to local.props only when the automatic Steam detection is not suitable. -->
+  <!-- 复制为 local.props 后按需修改 Steam 库路径。游戏最低 0.115.0，RitsuLib 最低 0.6.19。 -->
   <PropertyGroup Condition="'$(SteamRoot)' == '' and '$(OS)' == 'Windows_NT' and Exists('D:/Steam')">
     <SteamRoot>D:/Steam</SteamRoot>
   </PropertyGroup>
   <PropertyGroup Condition="'$(SteamRoot)' == '' and '$(OS)' == 'Windows_NT'">
     <SteamRoot>$(MSBuildProgramFiles32)/Steam</SteamRoot>
   </PropertyGroup>
-  <PropertyGroup Condition="'$(SteamRoot)' == '' and '$(OS)' != 'Windows_NT'">
+  <PropertyGroup Condition="'$(SteamRoot)' == '' and $([MSBuild]::IsOSPlatform('OSX'))">
+    <SteamRoot>$(HOME)/Library/Application Support/Steam</SteamRoot>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(SteamRoot)' == ''">
     <SteamRoot>$(HOME)/.local/share/Steam</SteamRoot>
   </PropertyGroup>
   <PropertyGroup>
-    <!-- These derived paths normally need no changes after SteamRoot is set. -->
     <Sts2Dir>$(SteamRoot)/steamapps/common/Slay the Spire 2</Sts2Dir>
     <Sts2DataDir Condition="'$(OS)' == 'Windows_NT'">$(Sts2Dir)/data_sts2_windows_x86_64</Sts2DataDir>
-    <Sts2DataDir Condition="'$(OS)' != 'Windows_NT'">$(Sts2Dir)/data_sts2_linuxbsd_x86_64</Sts2DataDir>
-    <RitsuLibDir>$(SteamRoot)/steamapps/workshop/content/2868840/3747602295/lib/0.111.0</RitsuLibDir>
+    <Sts2DataDir Condition="$([MSBuild]::IsOSPlatform('OSX'))">$(Sts2Dir)/SlayTheSpire2.app/Contents/Resources/data_sts2_macos_arm64</Sts2DataDir>
+    <Sts2DataDir Condition="'$(Sts2DataDir)' == ''">$(Sts2Dir)/data_sts2_linuxbsd_x86_64</Sts2DataDir>
+    <!-- RitsuLib 0.6.19 和 0.6.21 为游戏 0.115.0 提供的兼容目录仍是 compat/0.114.0。 -->
+    <RitsuWorkshopRoot>$(SteamRoot)/steamapps/workshop/content/2868840/3747602295</RitsuWorkshopRoot>
+    <RitsuLibReferenceTarget>0.114.0</RitsuLibReferenceTarget>
+    <RitsuLibDir>$(RitsuWorkshopRoot)/compat/$(RitsuLibReferenceTarget)</RitsuLibDir>
   </PropertyGroup>
 </Project>

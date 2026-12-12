@@ -8,6 +8,7 @@ namespace CombatSolver.Engine.InCombat.Simulation;
 // Frames contain data and a program counter. They never retain a CLR stack, task, or callback.
 internal interface ICombatPredictionExecutionFrame
 {
+    int? NextListener => null;
     void PrepareFork(PredictionForkContext context) { }
     ICombatPredictionExecutionFrame Fork(PredictionForkContext context);
     bool Resume(CombatPredictionSimulator simulator);
@@ -32,7 +33,12 @@ internal interface ICombatPredictionExecutionScopes
 }
 
 internal sealed record PredictionExecutionStep(PredictionTraceFrame? Trace, int DrawDepth,
-    IReadOnlyList<Player> EffectOwners, ICombatPredictionExecutionScopes? Scopes, ICombatPredictionExecutionFrame Frame);
+    IReadOnlyList<Player> EffectOwners, ICombatPredictionExecutionScopes? Scopes, ICombatPredictionExecutionFrame Frame)
+{
+    internal PredictionExecutionStep Fork(PredictionForkContext context)
+        => new(CombatPredictionSimulator.ForkExecutionTrace(Trace, context), DrawDepth, EffectOwners,
+            Scopes?.Fork(context), Frame.Fork(context));
+}
 internal sealed record PredictionExecutionContinuation(int HistoryStart, IReadOnlyList<PredictionExecutionStep> Steps);
 
 internal sealed partial class CombatPredictionSimulator
@@ -217,9 +223,7 @@ internal sealed partial class CombatPredictionSimulator
             step.Scopes?.PrepareFork(context);
         PredictionStateStore store = StateStore.Fork(context);
         CombatPredictionHistory history = History.ForkExecutionContinuation(trace, context, source.HistoryStart);
-        var steps = source.Steps.Select(step => new PredictionExecutionStep(
-            ForkExecutionTrace(step.Trace, context), step.DrawDepth, step.EffectOwners,
-            step.Scopes?.Fork(context), step.Frame.Fork(context))).ToArray();
+        var steps = source.Steps.Select(step => step.Fork(context)).ToArray();
         continuation = new(source.HistoryStart, steps);
         var child = new CombatPredictionSimulator(trace, state, Rng.Fork(), store, history,
             IsInProgress, IsAboutToLose, TerminalStamp, ShuffleEventCount, null);
@@ -238,35 +242,53 @@ internal sealed partial class CombatPredictionSimulator
         _captureExecutionContinuation = true;
         _executionContinuationRejected = false;
         _executionContinuationHistoryStart = continuation.HistoryStart;
-        try
-        {
-            for (int index = 0; index < continuation.Steps.Count; index++)
-            {
-                PredictionExecutionStep step = continuation.Steps[index];
-                bool completed;
-                _activeDrawDepth = step.DrawDepth;
-                _activeCardOrPotionEffects = step.EffectOwners.ToList();
-                try
-                {
-                    using var scopes = step.Scopes?.Enter(this);
-                    using (_trace.ResumeExecution(step.Trace)) completed = step.Frame.Resume(this);
-                }
-                finally
-                {
-                    _activeDrawDepth = 0;
-                    if (!_activeCardOrPotionEffects.SequenceEqual(step.EffectOwners))
-                        throw new InvalidOperationException("Execution continuation effect scopes did not unwind.");
-                    _activeCardOrPotionEffects = null;
-                }
-                if (completed && !HasPendingChoice) continue;
-                if (HasCapturedExecutionContinuation)
-                    for (int tail = index + 1; tail < continuation.Steps.Count; tail++)
-                        _pendingExecutionSteps!.Add(continuation.Steps[tail]);
-                return false;
-            }
-            return !HasPendingChoice;
-        }
+        try { return ResumeExecutionSteps(continuation.Steps); }
         finally { _captureExecutionContinuation = false; }
+    }
+
+    // Transfer one seat's unwound frames into the phase scheduler. The scheduler must
+    // expose every parked play/deferred entry to TakeExecutionContinuation before Fork.
+    internal IReadOnlyList<PredictionExecutionStep>? ParkExecutionSteps()
+    {
+        if (!HasCapturedExecutionContinuation || !HasPendingChoice || CurrentFrame != null ||
+            _executionDispatchScope != null || _damageSource != null || _activeDrawDepth != 0 ||
+            _activeCardOrPotionEffects is { Count: > 0 } || ActionRelicTriggers != null) return null;
+        var steps = _pendingExecutionSteps;
+        _pendingExecutionSteps = null;
+        return steps;
+    }
+
+    internal bool ResumeExecutionSteps(IReadOnlyList<PredictionExecutionStep> steps)
+    {
+        if (!_captureExecutionContinuation || _pendingExecutionSteps != null || HasPendingChoice ||
+            _activeDrawDepth != 0 || CurrentFrame != null || _activeCardOrPotionEffects is { Count: > 0 })
+            throw new InvalidOperationException("A parked execution needs an idle capture scope.");
+        for (int index = 0; index < steps.Count; index++)
+        {
+            PredictionExecutionStep step = steps[index];
+            bool completed;
+            var enclosingEffects = _activeCardOrPotionEffects;
+            _activeDrawDepth = step.DrawDepth;
+            _activeCardOrPotionEffects = step.EffectOwners.ToList();
+            try
+            {
+                using var scopes = step.Scopes?.Enter(this);
+                using (_trace.ResumeExecution(step.Trace)) completed = step.Frame.Resume(this);
+            }
+            finally
+            {
+                _activeDrawDepth = 0;
+                if (!_activeCardOrPotionEffects.SequenceEqual(step.EffectOwners))
+                    throw new InvalidOperationException("Execution continuation effect scopes did not unwind.");
+                _activeCardOrPotionEffects = enclosingEffects;
+            }
+            if (completed && !HasPendingChoice) continue;
+            if (HasCapturedExecutionContinuation)
+                for (int tail = index + 1; tail < steps.Count; tail++)
+                    _pendingExecutionSteps!.Add(steps[tail]);
+            return false;
+        }
+        return !HasPendingChoice;
     }
 
     internal static PredictionTraceFrame? ForkExecutionTrace(PredictionTraceFrame? source, PredictionForkContext context)

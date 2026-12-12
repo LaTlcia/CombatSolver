@@ -10,6 +10,9 @@ using MegaCrit.Sts2.Core.Models.Cards;
 using MegaCrit.Sts2.Core.Models.Powers;
 using MegaCrit.Sts2.Core.Localization.DynamicVars;
 using CombatSolver.Engine.Common;
+using CombatSolver.Engine.InCombat.Mirrors.Hooks.Card;
+using CombatSolver.Engine.InCombat.Mirrors.Hooks.Attack;
+using CombatSolver.Engine.InCombat.Mirrors.Hooks.Damage;
 using CombatSolver.Engine.InCombat.Mirrors.Orbs;
 using CombatSolver.Engine.InCombat.Simulation;
 
@@ -20,6 +23,19 @@ namespace CombatSolver;
 /// </summary>
 internal sealed record ContinuationStamp(string StateText)
 {
+    private const string HookPatchField = ";hook_projection_patches=";
+
+    // Classify a rejected replay only. Both a missing patch set and a gameplay
+    // difference must still fail the ordinary full-text comparison.
+    internal bool HasUnrestoredHookPatches(ContinuationStamp actual)
+    {
+        int start = StateText.IndexOf(HookPatchField, StringComparison.Ordinal);
+        if (start < 0 || actual.StateText.Contains(HookPatchField, StringComparison.Ordinal)) return false;
+        int end = StateText.IndexOf(';', start + HookPatchField.Length);
+        return end == start + HookPatchField.Length + 64
+            && StateText.Remove(start, end - start) == actual.StateText;
+    }
+
     public string DescribeFirstDifference(ContinuationStamp actual)
         => DescribeDifferences(actual, maximumDifferences: 1).FirstOrDefault() ?? "none";
 
@@ -105,7 +121,7 @@ internal sealed record ContinuationStamp(string StateText)
         if (AdaptedCardOnPlayMirrors.CaptureLiveStamp() is { } onPlayStamp)
             text.Append(";onplay_configuration=").Append(onPlayStamp);
         if (MirroredHookListenerFilter.CaptureLivePatchStamp() is { } hookPatchStamp)
-            text.Append(";hook_projection_patches=").Append(hookPatchStamp);
+            text.Append(HookPatchField).Append(hookPatchStamp);
         if (PredictionModHookSubscriberCapture.CaptureLiveLoadoutSummonPowerState(state) is { } loadoutSummonState)
             text.Append(";loadout_summon_powers=").Append(loadoutSummonState);
         AppendPowers(text, state.Creatures.SelectMany(creature => creature.Powers));
@@ -131,12 +147,43 @@ internal sealed record ContinuationStamp(string StateText)
         return new ContinuationStamp(text.ToString());
     }
 
+    // The native multiplayer checksum omits prediction-only AI, relic and RNG state.
+    internal static string TeamSimulationState(CombatState state)
+    {
+        var text = new StringBuilder();
+        SimulatedCombatState.AppendLiveMonsterAiContinuation(text, state.Enemies);
+        SimulatedCombatState.AppendLiveMonsterStateContinuation(text, state.Enemies);
+        ModelPredictionStateMirrors.AppendLiveContinuation(text, state);
+        var powers = state.Creatures.SelectMany(creature => creature.Powers).ToArray();
+        AppendPowers(text, powers);
+        foreach (var player in state.Players)
+        {
+            text.Append(";seat=").Append(player.NetId);
+            SimulatedCombatState.AppendLiveTurnCardHistory(text, state, player);
+            SimulatedCombatState.AppendLiveStatefulRelics(text, player);
+            RelicPredictionStateSupport.AppendLiveContinuation(text, player);
+            SimulatedCombatState.AppendLiveMelodyState(text, player, state);
+            SimulatedCombatState.AppendLiveShowOffState(text, player);
+            FoolStateSupport.AppendState(text, player, player.PlayerCombatState!.Arrows, powers);
+            AppendRngState(text, player.PlayerRng.NonCombatGeneration.CaptureState());
+        }
+        var rng = state.RunState.Rng;
+        AppendRng(text, rng.Shuffle.CaptureState(), rng.CombatCardGeneration.CaptureState(),
+            rng.CombatPotionGeneration.CaptureState(), rng.CombatCardSelection.CaptureState(),
+            rng.CombatEnergyCosts.CaptureState(), rng.CombatTargets.CaptureState(), rng.CombatOrbGeneration.CaptureState(),
+            rng.MonsterAi.CaptureState(), rng.Niche.CaptureState());
+        return text.ToString();
+    }
+
     public static ContinuationStamp CapturePredicted(
         Player player,
         CombatPredictionSimulator simulator,
         int turn,
         IntentForecast forecast,
         int startTurnNumber)
+        => CapturePredicted(player, simulator, turn);
+
+    internal static ContinuationStamp CapturePredicted(Player player, CombatPredictionSimulator simulator, int turn)
     {
         SimPlayerCombatState pcs = simulator.State.GetPlayerCombatState(player);
         SimCreatureState simulatedPlayer = simulator.State.GetCreature(player.Creature);
@@ -163,9 +210,7 @@ internal sealed record ContinuationStamp(string StateText)
             enemy => simulator.State.GetCreature(enemy).CurrentHp,
             enemy => simulator.State.GetCreature(enemy).MaxHp,
             enemy => simulator.State.GetCreature(enemy).Block,
-            enemy => combat.TryGetForcedMoveId(enemy, out string forcedMove)
-                ? forcedMove
-                : combat.GetPredictedMoveId(enemy));
+            combat.GetPredictedMoveId);
         combat.AppendPredictedMonsterAiContinuation(text);
         combat.AppendPredictedMonsterStateContinuation(text);
         AppendPredictedPile(text, pcs.Hand, 'H');
@@ -185,10 +230,10 @@ internal sealed record ContinuationStamp(string StateText)
         if (combat.AdaptedOnPlay is { } adaptedOnPlay)
             text.Append(";onplay_configuration=").Append(adaptedOnPlay.Stamp);
         if (combat.MirroredHookPatchStamp is { } hookPatchStamp)
-            text.Append(";hook_projection_patches=").Append(hookPatchStamp);
+            text.Append(HookPatchField).Append(hookPatchStamp);
         if (combat.HasInactiveLoadoutSummonPowers)
             text.Append(";loadout_summon_powers=empty");
-        AppendPowers(text, combat.EffectivePowers(), simulator);
+        AppendPowers(text, combat.PowersForContinuation(), simulator);
         combat.AppendMelodyState(text, player);
         combat.AppendShowOffState(text, player, simulator);
         FoolStateSupport.AppendState(text, player, simulator.State.GetPlayerCombatState(player).Arrows, combat.EffectivePowers(), simulator);
@@ -477,15 +522,16 @@ internal sealed record ContinuationStamp(string StateText)
                 .Append(OrbMirrors.GetEvokeValue(simulator, orb)).Append("],");
     }
 
-    private static void AppendPowers(StringBuilder text, IEnumerable<PowerModel> powers, CombatPredictionSimulator? simulator = null)
+    internal static void AppendPowers(StringBuilder text, IEnumerable<PowerModel> powers, CombatPredictionSimulator? simulator = null)
     {
         text.Append(";P=");
         foreach (PowerModel power in powers.Where(power => power.Amount != 0))
         {
             text.Append(power.Owner.CombatId).Append(':').Append(power.Id.Entry).Append('=')
                 .Append(power.Amount).Append('/')
-                .Append(PowerLifecycleSupport.SemanticallyRelevantAmountOnTurnStart(power));
-            if (PowerLifecycleSupport.SemanticallyRelevantSkipNextDurationTick(power)) text.Append("/skip");
+                .Append(power.AmountOnTurnStart).Append("/from=").Append(power.Applier?.CombatId)
+                .Append("/to=").Append(power.Target?.CombatId);
+            if (power.SkipNextDurationTick) text.Append("/skip");
             text.Append('[');
             foreach (var dynamicVar in power.DynamicVars.OrderBy(item => item.Key, StringComparer.Ordinal))
             {
@@ -495,6 +541,64 @@ internal sealed record ContinuationStamp(string StateText)
                 if (dynamicVar.Value is StringVar stringVar)
                     text.Append(':').Append(stringVar.StringValue);
                 text.Append(',');
+            }
+            if (power is RitualPower ritual)
+                text.Append("EnemyDelay=").Append(ritual._wasJustAppliedByEnemy).Append(',');
+            if (power is IllusionPower illusion)
+                text.Append("ReviveNext=").Append(illusion.FollowUpStateId).Append(',');
+            switch (power)
+            {
+                case HardenedShellPower p:
+                    var hardenedshell = simulator == null ? new HardenedShellPredictionState(p)
+                        : simulator.StateStore.Peek(p, static v => new HardenedShellPredictionState(v));
+                    text.Append("DamageReceivedThisTurn=").Append(hardenedshell.DamageReceivedThisTurn).Append(',');
+                    break;
+                case AutomationPower p:
+                    var automation = simulator == null ? new AutomationPredictionState(p)
+                        : simulator.StateStore.Peek(p, static v => new AutomationPredictionState(v));
+                    text.Append("CardsLeft=").Append(automation.CardsLeft).Append(',');
+                    break;
+                case JugglingPower p:
+                    var juggling = simulator == null ? new JugglingPredictionState(p)
+                        : simulator.StateStore.Peek(p, static v => new JugglingPredictionState(v));
+                    text.Append("AttacksPlayedThisTurn=").Append(juggling.AttacksPlayedThisTurn).Append(',');
+                    break;
+                case VoidFormPower p:
+                    var voidform = simulator == null ? new VoidFormPredictionState(p)
+                        : simulator.StateStore.Peek(p, static v => new VoidFormPredictionState(v));
+                    text.Append("CardsPlayedThisTurn=").Append(voidform.CardsPlayedThisTurn).Append(',');
+                    break;
+                case HellraiserPower p:
+                    var hellraiser = simulator == null ? new HellraiserPredictionState(p)
+                        : simulator.StateStore.Peek(p, static v => new HellraiserPredictionState(v));
+                    text.Append("InfiniteAutoPlaysThisTurn=").Append(hellraiser.InfiniteAutoPlaysThisTurn).Append(',');
+                    break;
+                case FeralPower p:
+                    var feral = simulator == null ? new FeralPredictionState(p)
+                        : simulator.StateStore.Peek(p, static v => new FeralPredictionState(v));
+                    text.Append("ZeroCostAttacksPlayed=").Append(feral.ZeroCostAttacksPlayed).Append(',');
+                    break;
+                case PanachePower p:
+                    var panache = simulator == null ? new PanachePredictionState(p)
+                        : simulator.StateStore.Peek(p, static v => new PanachePredictionState(v));
+                    text.Append("AlreadyApplied=").Append(panache.AlreadyApplied).Append(',');
+                    text.Append("CardsLeft=").Append(panache.CardsLeft).Append(',');
+                    break;
+                case CacophonyPower p:
+                    var cacophony = simulator == null ? new CacophonyPredictionState(p)
+                        : simulator.StateStore.Peek(p, static v => new CacophonyPredictionState(v));
+                    text.Append("CardsDrawn=").Append(cacophony.CardsDrawn).Append(',');
+                    break;
+                case DarkEmbracePower p:
+                    var darkembrace = simulator == null ? new DarkEmbracePredictionState(p)
+                        : simulator.StateStore.Peek(p, static v => new DarkEmbracePredictionState(v));
+                    text.Append("EtherealCount=").Append(darkembrace.EtherealCount).Append(',');
+                    break;
+                case SkittishPower p:
+                    var skittish = simulator == null ? new SkittishPredictionState(p)
+                        : simulator.StateStore.Peek(p, static v => new SkittishPredictionState(v));
+                    text.Append("HasGainedBlockThisTurn=").Append(skittish.HasGainedBlockThisTurn).Append(',');
+                    break;
             }
             if (power is SurroundedPower surrounded)
                 text.Append("Facing=").Append(simulator == null ? surrounded.Facing

@@ -1,5 +1,6 @@
 using CombatSolver.Engine.Common;
 using CombatSolver.Engine.InCombat.Mirrors.Hooks.Card;
+using CombatSolver.Engine.InCombat.Mirrors.Hooks.TurnEnd;
 using CombatSolver.Engine.InCombat.Simulation;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.Cards;
@@ -9,6 +10,31 @@ namespace CombatSolver.Engine.InCombat.Mirrors;
 
 internal static partial class HookMirrors
 {
+    private static bool ContinueAfterAutoPostPlay(CombatPredictionSimulator simulator, Player player,
+        IReadOnlyList<AbstractModel> listeners, int next)
+    {
+        var context = new AfterAutoPostPlayMirrorContext { Simulator = simulator, Player = player };
+        for (int index = next; index < listeners.Count; index++)
+        {
+            using (simulator.BeginExecutionDispatch())
+                AfterAutoPostPlayPhaseEnteredMirrors.Invoke(listeners[index], context);
+            if (!simulator.HasPendingChoice) continue;
+            simulator.AppendExecutionContinuation(new AutoPostPlayFrame(player, listeners, index + 1));
+            return false;
+        }
+        return true;
+    }
+
+    private sealed record AutoPostPlayFrame(Player Player, IReadOnlyList<AbstractModel> Listeners, int Next)
+        : ICombatPredictionExecutionFrame
+    {
+        public int? NextListener => Next;
+        public ICombatPredictionExecutionFrame Fork(PredictionForkContext context)
+            => this with { Listeners = Listeners.Select(context.RemapOrSelf).ToArray() };
+        public bool Resume(CombatPredictionSimulator simulator)
+            => ContinueAfterAutoPostPlay(simulator, Player, Listeners, Next);
+    }
+
     private static IReadOnlyList<AbstractModel> CaptureAfterPlayExecutionHookListeners(
         CombatPredictionSimulator simulator, bool late)
     {
@@ -156,6 +182,7 @@ internal static partial class HookMirrors
     private sealed record AfterShuffleExecutionFrame(Player Player, IReadOnlyList<AbstractModel> Listeners, int Next)
         : ICombatPredictionExecutionFrame
     {
+        public int? NextListener => Next;
         public ICombatPredictionExecutionFrame Fork(PredictionForkContext context)
             => this with { Listeners = Listeners.Select(context.RemapOrSelf).ToArray() };
         public bool Resume(CombatPredictionSimulator simulator)

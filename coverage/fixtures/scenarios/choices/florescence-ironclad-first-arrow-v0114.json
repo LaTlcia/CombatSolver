@@ -1,0 +1,30 @@
+{
+  "scenarioId": "FLORESCENCE-FIRST-ARROW-114",
+  "characterId": "IRONCLAD",
+  "encounterId": "FUZZY_WURM_CRAWLER_WEAK",
+  "enemyCurrentHp": 35,
+  "monsterMoveChecks": [
+    {
+      "monsterId": "FuzzyWurmCrawler",
+      "moveId": "INHALE",
+      "enemyHpBefore": 35,
+      "clearAllPowersBeforeMove": true,
+      "clearAllRelicsBeforeMove": true,
+      "clearPlayerPilesBeforeMove": true,
+      "playerEnergyBefore": 3,
+      "cardsBeforeMove": [
+        { "cardId": "FLORESCENCE", "pile": "Hand" },
+        { "cardId": "STRIKE_IRONCLAD", "pile": "Hand" },
+        { "cardId": "DEFEND_IRONCLAD", "pile": "Hand" }
+      ],
+      "cardPlayChecksAfterMove": [
+        { "cardId": "FLORESCENCE", "target": "None", "useChoice": true, "choiceCardIds": ["STRIKE_IRONCLAD"] },
+        { "cardId": "THE_SHOT", "target": "Enemy" }
+      ],
+      "expectedEnemyHpsByModel": { "FUZZY_WURM_CRAWLER": 15 },
+      "expectedEnemyPowers": { "IMPALED_POWER": 1 }
+    }
+  ],
+  "timeoutSeconds": 60,
+  "exitOnComplete": true
+}

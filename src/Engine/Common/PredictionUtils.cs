@@ -5,6 +5,7 @@ using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Factories;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Localization.DynamicVars;
 using MegaCrit.Sts2.Core.Random;
 
 namespace CombatSolver.Engine.Common;
@@ -47,6 +48,45 @@ internal static class PredictionUtils
         {
             BaseLibCloneConcurrency.Exit(entered);
         }
+    }
+
+    internal static bool SameScalarVariables(PowerModel source, PowerModel template)
+    {
+        var variables = source._dynamicVars!;
+        if (template._dynamicVars is not { } frozen || variables.Count != frozen.Count)
+            return false;
+        if (variables.Count == 0) return true;
+        // Native DynamicVar.Clone resets preview and enchantment to base.
+        foreach (var pair in new DynamicVarSetAccess.EntryEnumerable(variables))
+            if (pair.Value.GetType() != typeof(DynamicVar) || !frozen.TryGetValue(pair.Key, out var original)
+                || original.GetType() != typeof(DynamicVar) || original.BaseValue != pair.Value.BaseValue
+                || original.WasJustUpgraded != pair.Value.WasJustUpgraded)
+                return false;
+        return true;
+    }
+
+    internal static PowerModel MaterializeScalarPower(PowerModel template)
+    {
+        // The audited native base has no private data. Clone the common 0/1
+        // variable sets directly, preserving DynamicVar.Clone metadata patches.
+        if (template._dynamicVars is not { Count: <= 1 } variables
+            || (BaseLibCloneConcurrency.IsRequired && !NativeModelCloneConcurrency.CanCloneIndependently(template)))
+            return CloneModelForSimulation(template);
+        var clone = (PowerModel)InvokeMemberwiseClone(template);
+        clone.IsMutable = true;
+        clone._internalData = null;
+        var copy = new DynamicVarSet(Array.Empty<DynamicVar>());
+        if (variables.Count != 0)
+        {
+            if (DynamicVarSetAccess.TryGetVars(copy) is not { } entries)
+                return CloneModelForSimulation(template);
+            foreach (var pair in new DynamicVarSetAccess.EntryEnumerable(variables))
+                entries.Add(pair.Key, pair.Value.Clone());
+            copy.InitializeWithOwner(clone);
+        }
+        clone._dynamicVars = copy;
+        InvokeAfterCloned(clone);
+        return clone;
     }
 
     public static CardModel CloneCardStateForSimulation(CardModel source)

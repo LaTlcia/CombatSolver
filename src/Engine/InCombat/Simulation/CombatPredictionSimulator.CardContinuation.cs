@@ -11,7 +11,7 @@ namespace CombatSolver.Engine.InCombat.Simulation;
 internal sealed record ManualCardChoiceFrame(PredictedCard Card, Creature? Target, CardPlay Play,
     CardLocation Result, int OwnerBlockBefore, PredictionTraceFrame Trace, int HistoryStart,
     int ShuffleEventsBefore, ICombatPredictionCapturedCardChoice Choice,
-    (decimal Amount, int PoweredEvents)? Block);
+    (decimal Amount, bool GavePoweredBlock)? Block);
 
 internal sealed partial class CombatPredictionSimulator
 {

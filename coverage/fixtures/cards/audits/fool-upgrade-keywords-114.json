@@ -1,0 +1,21 @@
+{
+  "scenarioId": "FOOL-UPGRADE-KEYWORDS-114",
+  "characterId": "FOOL",
+  "enemyCurrentHp": 100,
+  "timeoutSeconds": 90,
+  "exitOnComplete": true,
+  "coveredCardHooks": [
+    {
+      "cardId": "MYTHIC_FORM",
+      "hook": "OnUpgrade"
+    },
+    {
+      "cardId": "OPTIMISM",
+      "hook": "OnUpgrade"
+    },
+    {
+      "cardId": "QUIVER",
+      "hook": "OnUpgrade"
+    }
+  ]
+}

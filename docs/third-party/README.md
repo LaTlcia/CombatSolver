@@ -7,7 +7,7 @@
 求解器通过按类型登记的**镜像**（mirror）重现游戏行为。第三方牌、Power、遗物、药水需要
 为相关效果提供预测实现；触发未适配的强制门禁时，求解器会停止并说明来源。
 
-这份文档讲：默认会发生什么、有哪些登记点、登记的纪律、怎么验证自己做对了。
+当前目标为游戏 v0.115.0、RitsuLib 0.6.19+。先判断扩展是否进入战斗，再为可变状态、效果和选牌登记镜像，最后用同一起点核对真实游戏与模拟结果。[适配验证](../ADAPTATION_VERIFICATION.md)列出了各项版本审核的范围。
 
 HeavenlyDrill 的 OnPlay 使用精确镜像，先解析分支 X 值及修正，再按卡牌 Energy 阈值决定攻击次数翻倍。修改该卡的阈值或攻击流程需提供对应语义登记，通用“X次攻击”推断不足以表达条件翻倍。EndOfDays 的领域补偿在每次施加灾厄后结算能力数量变化监听器和死亡，再判断处决；登记类似监听器时应保留原版 await 时点。
 
@@ -32,17 +32,19 @@ Mod ID 和程序集名用于标明来源。BetterVanillaSTS2 仅修改商店删�
 
 怪物门禁检查当前敌方模型及其行动状态机补丁；仅新增怪物且本场战斗没有该怪物的 Mod，按当前战斗继续求解。卡牌出牌补丁审计使用根可达卡牌，包括战斗牌堆和玩家牌组。玩法订阅器与 Harmony 补丁按当前挂载的入口检查；配置关闭后若仍保留未知战斗入口，需要对应的配置状态合同才能证明它处于空配置。当前门禁并不通用推断任意 Mod 的功能开关。
 
+紧凑数值槽只覆盖已核对的原版具体类型。第三方 Power、同一所有者的多实例及携带额外引用的能力继续完整克隆。适配层用当前分支的模型登记状态，跨分支传递时使用同一 `PredictionForkContext`。旧实例归零后，重新施加会获得新身份。
+
 Power 的原版克隆会重置 `_internalData`。跨根保留的数据必须从原生来源捕获：例如本批苍蓝星球的已触发标记，以及 DarkEmbrace 的虚无消耗延迟计数。DarkEmbrace 后续按实际事件累计并在回合末清零，不能用结束回合前的牌数代替此状态。
 
 ## 1. 求解器默认怎么对待未知内容
 
 格挡清空被阻止后的上限结算目前只显式识别原版 `SturdyClamp`；其他已准入的 preventer 在 `PersistentRelicSupport.BlockAfterPreventingClear` 中按全额保留计算。搜索的保留格挡估值与实际影子清空共用此规则，二者一致不等于已支持第三方的额外上限。新增“保留至多 N 点”等语义时，必须同时适配清空后的结算和估值，并验证原生状态与分支状态；仅登记 `ShouldClearBlock=false` 不足以实现该上限。这是既有适配边界，不表示未知第三方会自动通过兼容门禁。
 
-计算型动态变量必须有分支规则。第三方卡牌进入 `CalculatedVar` 求值且没有 `CalculatedVarSpecRegistry` 支持时，按卡牌所属 Mod 报暂未适配，日志包含卡牌 ID。`IComputedDynamicVar` 先核对卡牌来源，再核对自定义变量类型的来源；共享的 `ComputedDynamicVar` 包装器由卡牌提供内容来源，框架程序集不能代替内容作者。已确认第三方来源的失败使用专用提示，界面和报告账本不引导玩家上传。原版内容场景的普通失败保留诊断上传提示；不能回退调用会读取 live 状态的原生计算器。
+计算型动态变量必须有分支规则。第三方卡牌进入 `CalculatedVar` 求值且没有 `CalculatedVarSpecRegistry` 支持时，按卡牌所属 Mod 报暂未适配，日志包含卡牌 ID。`IComputedDynamicVar` 先核对卡牌来源，再核对自定义变量类型的来源；共享的 `ComputedDynamicVar` 包装器由卡牌提供内容来源，框架程序集不能代替内容作者。已确认第三方来源的失败使用专用提示，界面和报告账本不引导玩家上传。原版内容场景的普通失败保留本地诊断，禁止回退调用会读取实机状态的原生计算器。
 
 未登记的回合阶段、金币回调以及搜索支持表外的药水在拒绝执行时，同样按实际模型所属 Mod 分类。识别依据是失败入口的类型及游戏已加载程序集映射；已登记的处理器继续执行，不依据已安装 Mod 列表猜测失败来源。运行库的 `PlatformNotSupportedException` 记入实际失败类别。
 
-上传引导独立于内容准入：本场实际角色、牌组/战斗牌堆、遗物、怪物、Power、药水、附魔、灾厄或球来自第三方时，本场所有错误和路线反馈均省去上传引导。普通异常保留原错误类别，不把它自动归因为 Mod 未适配。原版内容场景继续提示反馈，单纯安装框架、局外修改或本场未出现的新怪物不改变该判断；设置里的主动上传入口继续可用。判断使用游戏类型来源映射，不使用角色显示名或 Mod 安装列表。
+当前版本关闭在线统计、战绩上传和问题反馈。普通异常保留原错误类别。诊断使用游戏的类型来源映射，不能仅凭角色显示名或模组安装列表认定不兼容。若进程内已算出胜路，配套 Worker 却无法重建模型表，先按[原生复核排查](../troubleshooting.md)区分恢复环境限制与实际回放冲突。
 
 规范 Power 的动态变量预热默认只访问原版来源。第三方 CanonicalVars 可以依赖附着后的 Owner；实际战斗实例仍在主线程物化，后台消费捕获值。规范实例和战斗实例的生命周期必须分别处理。第三方 Power 只要可能在搜索中第一次被施加，克隆规范实例时就会撞上后台禁止惰性创建显示变量的守卫；适配层确认其规范实例能在主线程物化后，用 `PowerDynamicVarWarmup.RegisterAdaptedCanonicalPower(Type)`（或泛型重载）登记，建根时随原版一起物化，失败照常抛出。
 
@@ -193,7 +195,7 @@ StrategicEffectMirrors.Register<TYourPower>(requirements, evaluate, host);
 支持 Power、遗物和 Modifier，玩家与敌方在清格挡前共用入口。上下文包含 `Side`、
 `Participants` 和分支 `CombatState`；第三方与原版按监听表顺序派发。没有第三方监听者的
 战斗保留原版批次顺序，双方共用单项结算体。入口位于 BeginSideTurn 与回合初 Power
-快照之后；它不能替代抽牌后的 AfterSideTurnStart 或其他尚未开放的阶段。
+快照之后。v0.115.0 的 `TaintedPower` 在持有者进入 `Participants` 时移除，敌方回合结束时仍保留。抽牌后的 AfterSideTurnStart 另行派发。
 
 `AfterPlayerTurnStartMirrors.RegisterEarly/Register/RegisterLate<TModel>(handler)` 分别登记
 抽牌后的 Early、普通、Late；接收者为 AbstractModel，上下文包含 `Player`。扩展路径逐轮
@@ -208,7 +210,7 @@ StrategicEffectMirrors.Register<TYourPower>(requirements, evaluate, host);
 登记必须在首次 `CombatRootSnapshot.Capture` 或本阶段分发之前完成，此后明确拒绝登记。
 这些阶段遇到未登记且非纯表现的重写会记录风险并停止搜索。来源属于已加载第三方
 内容模型时抛出 `IncompatibleGameplayModException`，向玩家说明该 Mod 暂未适配；
-原版或来源未知时抛出 `PredictionUnsupportedException` 并保留诊断上传提示。
+原版或来源未知时抛出 `PredictionUnsupportedException` 并记录本地诊断。
 **只拿得到 `Type` 的适配器（不引用目标 Mod 程序集、运行期反射找类型）用同一张表的按 `Type`
 重载**：`Register(Type, handler)`／`RegisterEarly`／`RegisterLate` 与 `RegisterIgnored(Type)`，
 判据与泛型入口相同；`RegisterIgnored` 用于已复核的纯表现层覆写。
@@ -312,9 +314,8 @@ StrategicEffectMirrors.Register<TYourPower>(requirements, evaluate, host);
 
 ### 4.3 用玩家的问题包，不要只看描述
 
-求解器自带问题包导出，里面有完整路线、逐检查点状态、日志和一份自动分类（例如
-`BetterWorldline 预计战损 11 → 0` 就是「玩家手打比求解器的路线好，好 11 点血」）。
-带问题包基本都能定位；只有文字描述通常不够。
+若有玩家主动提供的问题包，先对照完整路线、逐检查点状态、日志和自动分类。例如
+`BetterWorldline 预计战损 11 → 0` 表示玩家手打少掉了 11 HP。找出双方第一次动作或状态分歧，再用相同起点复现。
 
 ## 5. 一个完整例子
 
@@ -366,17 +367,18 @@ StrategicEffectMirrors.Register<TYourPower>(requirements, evaluate, host);
 
 | 位置 | 症状 | 状态 |
 |---|---|---|
+| `TeamTurnStartResponses.Park` 与 `TeamNativePotionBranch.Pause` | 只有已镜像的监听器与可复制的执行帧才能跨席位暂停。开放面板及来源在恢复时重新核对。第三方动作没有可登记的续执行帧。 | 封闭 |
+| `MonsterMoveEffects.Supports` | 团队敌方回合按怪物类型和行动 ID 检查带特殊意图的招式。原版 EyeWithTeeth 的幻象复活与单人共用复活结算。 | 封闭，无外部招式效果登记入口 |
 | `PredictionCardCallbackAudit.Capture` | 稳定根检查 8 个无参卡牌通知、永久牌组/生成超集和暂时离堆的根所属实例；未知绑定、版本/布局或指定 Tracker 方法补丁使回复消费者退回无限界，Fork 仅共享原因。精确 Tracker 准入复用生命转发门槛，不能解释为其他 UI/未来回调安全 | 封闭拒绝门槛，无外部放行入口 |
 | `PredictionHealthCallbackAudit.Capture` | 稳定根检查生命事件、实际 Tracker 受众和 Ritsu 详情刷新，未知绑定/所检查补丁退回无限回复界；只共享原因，不持有 live 对象。保留原外层准入不是完整回复证书，未来注册和其他信号仍然未证明 | 封闭拒绝门槛，无外部放行入口 |
 | `PredictionPlayerPotionCallbackAudit.Capture` | 用药完成以及指定悬停同步来源在稳定根检查，未知受众、版本/布局、测试委托或依赖补丁拒绝回复剪枝；原版精确回调按已审计身份接纳，Fork 只共享不可变原因。不是所有生命/UI 事件认证，未知语义不自动获得模拟支持 | 封闭回复证明准入，无外部放行入口 |
 | `PredictionRitsuCapabilityAudit.Validate` | 原版模型类型不替代附着行为审计；未审计 Ritsu 版本只撤销有限回复证书，当前/未来规范宿主能力、未知保存条目以及默认构造注入在根/live 拒绝，空宿主/仅注册工厂保留 | 无外部认证入口；精确 Runtime/Shared 契约，仅缓存元数据，不执行未知工厂；其他回调仍然需要独立审计 |
-| `PredictionRitsuHealingAudit.ValidateGlobalListeners` / `CaptureHealingRejection` | 已启用的 Ritsu 进程级治疗监听器在根捕获及 live 采用边界检查。Heal 补丁组合与 Ritsu 运行库版本用于判定有限回复上界资格，未认证时采用一般搜索策略 | 封闭语义边界与搜索证明 |
-
-| `MirroredHookListenerFilter.CanProjectReceivers` / `SimulatedCombatState.TryBuildProjectedHookListeners` | 镜像专用监听表省略既有参与位图为零的后缀成员，完整原生表保持。准入核对已审计游戏 `0.113.0` / `0.113.1` MVID 以及字段/Preview getter 的无补丁状态；基 Hook、原生关键字 Hook 或相关 getter 安装 Harmony 补丁时通过 `LiveCombatStamp` 失效旧路线并回退完整构造，不透明 `CardModifier` 与外部/动态类型保守保留 | 封闭性能特化 |
-| `ArrowMirrors` / `ModifyPreBlockDamageTargetMirrors` | v0.113 原版箭 Hook 与格挡前伤害转移采用内部精确登记。箭槽、插箭引用和历史由同一 Fork context 重映射；当前入口按内置模型维护 | 封闭原版登记 |
+| `PredictionRitsuHealingAudit.ValidateGlobalListeners` / `CaptureHealingRejection` | 已启用的 Ritsu 进程级治疗监听器在根捕获及 live 采用边界检查。Heal 补丁组合与 Ritsu 运行库版本用于判定有限回复上界资格，未认证时采用一般搜索策略。v0.115.0 已审核 0.6.19 的 Runtime 与 Shared 配对，0.6.21 的关键词查询审核不授予此资格 | 封闭语义边界与搜索证明 |
+| `MirroredHookListenerFilter.CanProjectReceivers` / `SimulatedCombatState.TryBuildProjectedHookListeners` | 镜像专用监听表省略既有参与位图为零的后缀成员，完整原生表保持。准入核对已审计游戏 `0.113.0` / `0.113.1` / `0.115.0` MVID 和字段、Preview getter 的无补丁状态。原生关键词 Hook 允许 RitsuLib 0.6.19 和游戏 0.115.0 下已审核的 0.6.21 单独安装的监听查询范围转换器。仅该精确组合免写回放指纹。额外补丁保留指纹，原生复核进程缺少该补丁且其余根字段相同时返回 `native_replay_unsupported`。基 Hook、关键字 Hook 或相关 getter 存在其他补丁时回退完整构造，补丁表变化通过 `LiveCombatStamp` 失效旧路线。不透明 `CardModifier` 与外部或动态类型完整保留 | 封闭性能特化 |
+| `ArrowMirrors` / `ModifyPreBlockDamageTargetMirrors` / `ModifyUnblockedDamageTargetMirrors` / `AfterModifyingHpLostBeforeOstyMirrors` | v0.115 原版箭 Hook、格挡前转移、奥斯蒂替伤与扣血前置修正回调采用内部精确登记。箭槽、插箭引用和历史由同一 Fork context 重映射；当前入口按内置模型维护 | 封闭原版登记 |
 | `SimulatedCombatState` 的 `RunModels` 与领域捕获 | 克隆 MultiplayerScalingModel、DreadRunModel、BlitzRunModel 和十二种原版领域，解除 run/combat 引用；第三方类型需提供分支语义和所有权合同 | 封闭原版状态 |
 | `StrategicHpRecoveryBound.CanCertifyRemainingHealingEnvironment` / `RemainingHealingUpperBound` | 只在已审计的原版角色、敌人、卡牌、持续效果、遗物和药水闭包内收紧剩余治疗上界；包括固定Shiv来源、Slither费用随机化及Inky虚弱；敌人集合包含逐项审计的精确SoulNexus，其三个行动与生命周期不授予玩家治疗；另含精确Regent／LouseProgenitor闭包，BurningSticks复制消耗技能的例外仍保守处理。未知来源、附魔／苦难、消耗牌被动与取回来源保守回退无限余量；再生及战后治疗继续计入。第三方语义登记不等于治疗上界证明，没有外部证书注册入口；原战斗模拟支持范围不因此扩大 | 封闭性能证明 |
-| `StrategicHpRecoveryBound.ComponentHealingRejection` / `ComponentHealingUpperBound` | 按审计版本（`0.113.0` / `0.113.1`）和精确组件表组合严格回复证明，根捕获全部初始牌堆、永久牌组与全局监听来源，分支保留有效再生并检查剩余合法剂量。扩展初始来源另冻资格，只供原整体认证拒绝的零额度成长战损消费者；原前置／窄搜索／Smart 资格保持。未知来源、附件、获取链和目标拒绝；未知分支的无限界不与已知来源估计取最小值。没有第三方注册入口，模拟镜像登记不会自动获得资格。回复认证不单独证明成长或用药支配；跨成长桶严格战损比较要求完整合规胜利、无遗物／追回目标、已知已付成本不高于分支成本，并保留相等战损、更便宜分支以及 `BossTempo` 等损路线 | 封闭组件证明 |
+| `StrategicHpRecoveryBound.ComponentHealingRejection` / `ComponentHealingUpperBound` | 按[已审核的游戏程序集](../../src/Search/StrategicHpRecoveryBound.Components.cs)（含 v0.115.0）和精确组件表证明回复上界，根捕获全部初始牌堆、永久牌组与全局监听来源，分支保留有效再生并检查剩余合法剂量。扩展初始来源另冻资格，只供原整体认证拒绝的零额度成长战损消费者；原前置／窄搜索／Smart 资格保持。未知来源、附件、获取链和目标拒绝；未知分支的无限界不与已知来源估计取最小值。没有第三方注册入口，模拟镜像登记不会自动获得资格。回复认证不单独证明成长或用药支配；跨成长桶严格战损比较要求完整合规胜利、无遗物／追回目标、已知已付成本不高于分支成本，并保留相等战损、更便宜分支以及 `BossTempo` 等损路线 | 封闭组件证明 |
 | `CombatSearchCoordinator.CanFinishNativeLouseZeroDamageRoute` / `CombatRootSnapshot.InitialRemainingHealingUpperBound` | 精确原生Regent／Louse闭包的初始治疗上界为零，且无风险满血零损无药完整胜利才停止可选药水后验；固定预算、强制药水、死亡保护、成长／遗物目标与未追回资源阻止退出。未知初始Power／药水／生成牌和剩余再生保守拒绝；没有外部证书登记入口。BurningSticks存在时拒绝消耗BundleOfJoy快捷证书；新增7牌／5Power／3遗物／2药水只在此闭包，其他环境的原表不变 | 封闭性能证明 |
 | `CombatHistoryCounterKey.ForCard` / `OpenGenerationSources` | 原版历史读者按所读计数入键，随机生成、变牌及间接生成药水来源保守全量入键；新增原版入口必须同步该表。根包含消耗堆。第三方模型、已捕获 Mod 订阅者、BaseLib 修饰器或存在 AdaptedOnPlay 快照时自动回退六项全量，不能据此支持六项之外的新历史语义；新计数仍须显式扩展历史、Fork 和指纹合同。 | 封闭语义依赖表 |
 | `CombatPredictionSimulator.SupportsManualCardChoiceContinuation` / `PredictionStateStore.SupportsManualCardChoiceContinuation` | 自身选牌续执行覆盖清单中的41张原版单人卡，要求无附魔/污染、手动单次执行；已生成的请求、候选、历史与活动格挡计数有显式复制合同，不能据此接纳第三方选牌委托；拒绝不透明外部状态以及所有 `IPredictionForkBoundary` 状态（包括模型状态适配器包装）。不符合时保留原完整回放，已有第三方战斗支持范围不因此扩大；无注册入口 | 封闭性能特化 |
@@ -391,8 +393,8 @@ StrategicEffectMirrors.Register<TYourPower>(requirements, evaluate, host);
 | `GoldGainedMirrors` / `GoldGainSupport` | 三个标准 descriptor 描述金币 Modify、AfterModify、AfterGain；当前只有原版 BowlerHat、Ectoplasm、DragonFruit 的精确登记，registry 未开放外部注册。仅明确审计的展示通知可 Ignored；未知 override 即使非 gameplay manifest 也拒绝。修改用 combat child，获得后使用根冻结的 null-child 跑局序列；金币/遗物/药水/HP 属当前分支。 | 原版封闭派发 |
 | `PredictionModHookSubscriberCapture.KnownPreRootSubscriberTypeNames` / `HasCertifiedNonHealingSubscribers` | 私有静态白名单，没有公开登记入口。严格回复证书只额外审计Loadout指定MVID下五个确切回调来源，召唤配置须为空且无BaseLib卡牌修饰器；只消费根捕获投影，不新增后台Mod回调执行。其他来源拒绝，不能把已支持捕获或属于该程序集当作无回复证明 | 封闭版本证明 |
 | `PersistentPowerSupport.GetModifiedHandDraw` | 八种已审计原版回合／计数抽牌遗物使用分支状态，在原生正常／后置监听顺序中结算；没有额外第三方贡献注册入口。其他监听者仍走已有派发，第三方语义不得借此获得回复证书 | 封闭分支查询 |
-| `PredictionModPatchAudit.ValidateLoadedMods` | 明确拒绝 `WheelchairSpire`，没有外部放行入口 | 项目不兼容策略 |
-| `NativeModelCloneConcurrency` | 预测克隆只放行已核对原版阶段、原版变量及 BaseLib/Ritsu 稀疏元数据复制补丁组合的普通原版卡牌；附魔/灾厄、第三方模型/变量和未知补丁保留原锁。Power 只放行已物化原版变量、继承默认克隆及 InitInternalData 的原版类型，同时核对基阶段与变量 getter 补丁；自定义初始化保持原锁。每个线程最外层模拟隔离域重新核对，不支持求解中安装补丁；原版 MutableClone 保护不变。没有新增外部注册入口 | 精确框架适配 |
+| [PredictionModPatchAudit](../../src/Prediction/PredictionModPatchAudit.cs) | 按战斗可达卡牌、当前怪物及实际补丁检查。只改商店删牌价格的补丁不改变战斗准入，见[局外修改与出牌补丁对照](../../src/Testing/Contracts/Search/UnattendedTestRunner.PrPolicyGuards.cs) | 按补丁目标和登记范围判定 |
+| `NativeModelCloneConcurrency` | 预测克隆只放行已核对原版阶段、原版变量及 BaseLib/Ritsu 稀疏元数据复制补丁组合的普通原版卡牌；附魔/灾厄、第三方模型/变量和未知补丁保留原锁。Power 只放行已物化原版变量、继承默认克隆及 InitInternalData 的原版类型，同时核对基阶段与变量 getter 补丁；自定义初始化保持原锁。RitsuLib 0.6.19 的动态变量集合预分配和调试卡牌预览补丁同时核对 Runtime MVID、目标和补丁方法，额外补丁不进入并发路径。每个线程最外层模拟隔离域重新核对，不支持求解中安装补丁；原版 MutableClone 保护不变。没有新增外部注册入口 | 精确框架适配 |
 | `RitsuEmptyCapabilityFastPathPatches` | 模拟隔离域的空 capability 集可直接保留原卡牌标签序列；不枚举/复制标签，不缓存分支值。非空贡献者与精确类型默认来源继续框架入口；晚注册刷新来源代次，已物化的空集合仍按框架语义处理。live 不旁路，无新增登记入口 | 精确框架适配 |
 | `DynamicVarCloneMetadataPatches` | 模拟克隆只优化已核对为空默认值的 BaseLib 提示/升级字段与 Ritsu 提示工厂；非空值照常复制，live 调用保持原框架行为。其他附加字段继续原有克隆逻辑，不属于此优化入口 | 精确框架适配 |
 | `CorePowerSupport.TriggerPlayerRegularSideTurnEndEffects`、`FlushPlayerHandAtTurnEnd`、AfterSideTurnStart | 常规回合末、手牌清理和抽牌后的阵营时点仍由具体效果实现。准备时间与潜伏根系在 `TurnStartPowerSupport` 的同一有序 Power 遍历中结算；敌方再生／覆甲处于灾厄死亡前的 Early 阶段。注能核心的首回合产球由 `TriggerRelicsAfterSideTurnStart` 结算，闪电伤害加成通过 `ModifyOrbValue` 读取。已开放的抽牌前、生物入场及其他回合阶段见 §2.10 | 部分开放 |
@@ -408,8 +410,8 @@ StrategicEffectMirrors.Register<TYourPower>(requirements, evaluate, host);
 
 ## 7. 相关文档
 
-- [架构与职责地图](../ARCHITECTURE.md)：源码入口和所有权，`§4.2 Mirror` 是镜像层的位置。
-- [战斗钩子覆盖目录](../COMBAT_HOOK_COVERAGE.md)：求解器分发哪些 hook。
+- [模拟与 Prediction](../ARCHITECTURE.md#4-模拟与-prediction)列出镜像层、状态所有权和分支复制入口。
+- [v0.114.0 钩子覆盖目录](../COMBAT_HOOK_COVERAGE.md)用于历史对照。v0.115.0 的签名变化见[适配验证](../ADAPTATION_VERIFICATION.md#如何读取覆盖报告)。
 - [第三方 Power 的战略估值登记](strategic-effects.md)。
 - [无头测试](../HEADLESS_TESTING.md)：夹具怎么跑。
 - [检查点回放](../CHECKPOINT_REPLAY.md)：问题包怎么导入。

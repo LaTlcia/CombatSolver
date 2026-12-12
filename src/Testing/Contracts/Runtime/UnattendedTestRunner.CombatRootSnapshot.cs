@@ -67,7 +67,7 @@ internal sealed partial class UnattendedTestRunner
         CombatRootSnapshot root = CombatRootSnapshot.Capture(combat);
         if (expectOnlyPostCombatHealing is { } expectedHealingBound)
         {
-            AssertPrimaryIncumbentFiltering();
+            AssertPrimaryIncumbentFiltering(root);
             if (root.HasOnlyPostCombatHealing != expectedHealingBound)
                 throw new InvalidOperationException(
                     $"回血上界根证书不符：expected={expectedHealingBound} actual={root.HasOnlyPostCombatHealing}。");

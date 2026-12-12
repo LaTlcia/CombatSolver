@@ -47,7 +47,6 @@ internal sealed partial class CombatPredictionSimulator
         {
             completionHistoryStart = History.Entries.Count;
             History.CardPlayFinished(card, play, card.HasKeyword(State, CardKeyword.Ethereal));
-            ((SimulatedCombatState)State.CombatState).RecordMelodyFinished(play);
             HookMirrors.AfterCardPlayed(this, card, play);
             if (HasPendingChoice) return Suspend(CardPlayTailStage.AfterPlayed);
             stage = CardPlayTailStage.AfterPlayed;

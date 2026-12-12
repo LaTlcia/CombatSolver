@@ -38,7 +38,7 @@ internal sealed partial class CombatBeamSolver
     }
 
     private IEnumerable<PreparedCardAction> EnumeratePlannedCardActions(
-        ExpansionPlan plan)
+        ExpansionPlan plan, bool enumeratePhysicalCards = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         SearchNode node = plan.Parent;
@@ -65,16 +65,19 @@ internal sealed partial class CombatBeamSolver
             }
             if (!simulatedCombat.CanPlayCard(simulator, card))
                 continue;
-            StateFingerprint playableKey = BuildPlayableCardKey(card);
-            bool duplicate = previousPlayableIndex >= 0
-                && previousPlayableKey == playableKey
-                && HaveEquivalentHandRemovalOrder(hand, previousPlayableIndex, handIndex, playableKey);
-            previousPlayableIndex = handIndex;
-            previousPlayableKey = playableKey;
-            if (duplicate)
+            if (!enumeratePhysicalCards)
             {
-                _run.DuplicateCardBranchesPruned++;
-                continue;
+                StateFingerprint playableKey = BuildPlayableCardKey(card);
+                bool duplicate = previousPlayableIndex >= 0
+                    && previousPlayableKey == playableKey
+                    && HaveEquivalentHandRemovalOrder(hand, previousPlayableIndex, handIndex, playableKey);
+                previousPlayableIndex = handIndex;
+                previousPlayableKey = playableKey;
+                if (duplicate)
+                {
+                    _run.DuplicateCardBranchesPruned++;
+                    continue;
+                }
             }
             string cardStateKey = CardChoiceSupport.ChoiceCardKey(card);
             bool requiresUnsupportedExistingChoice =

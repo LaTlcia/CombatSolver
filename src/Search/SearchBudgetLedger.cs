@@ -36,14 +36,15 @@ internal sealed class SearchBudgetLedger
     private readonly Stopwatch _requestClock;
     private readonly int _requestLimitMilliseconds;
 
-    internal SearchBudgetLedger(Stopwatch requestClock, SearchPolicySnapshot policy)
+    internal SearchBudgetLedger(Stopwatch requestClock, SearchPolicySnapshot policy, SearchRequestWorkTotals? work = null)
     {
+        WorkTotals = work ?? new();
         _requestClock = requestClock;
         _requestLimitMilliseconds = policy.BudgetOverrideMilliseconds
             ?? policy.Profile.SoftTimeBudgetMilliseconds;
     }
 
-    internal SearchRequestWorkTotals WorkTotals { get; } = new();
+    internal SearchRequestWorkTotals WorkTotals { get; }
 
     internal SearchRequestBudgetSnapshot Capture(SolverSearchProfile profile)
         => new(WorkTotals.Snapshot().ExpandedNodes, profile.MaxExpandedNodes,

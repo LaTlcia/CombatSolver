@@ -1,0 +1,102 @@
+[
+  {
+    "monsterId": "FuzzyWurmCrawler",
+    "moveId": "INHALE",
+    "enemyHpBefore": 9999,
+    "clearAllPowersBeforeMove": true,
+    "clearAllRelicsBeforeMove": true,
+    "clearPlayerPilesBeforeMove": true,
+    "playerEnergyBefore": 20,
+    "cardsBeforeMove": [
+      {
+        "cardId": "OPTIMISM",
+        "pile": "Hand",
+        "count": 1,
+        "upgradeLevels": 0
+      },
+      {
+        "cardId": "SADNESS",
+        "pile": "Hand",
+        "count": 2,
+        "upgradeLevels": 0
+      },
+      {
+        "cardId": "DEFEND_FOOL",
+        "pile": "Draw",
+        "count": 2,
+        "upgradeLevels": 0
+      }
+    ],
+    "cardPlayChecksAfterMove": [
+      {
+        "cardId": "OPTIMISM",
+        "target": "None"
+      }
+    ],
+    "expectedPlayerPileCards": {
+      "Exhaust:SADNESS": 2,
+      "Hand:DEFEND_FOOL": 2,
+      "Exhaust:OPTIMISM": 1
+    }
+  },
+  {
+    "monsterId": "FuzzyWurmCrawler",
+    "moveId": "INHALE",
+    "enemyHpBefore": 9999,
+    "clearAllPowersBeforeMove": true,
+    "clearAllRelicsBeforeMove": true,
+    "clearPlayerPilesBeforeMove": true,
+    "playerEnergyBefore": 20,
+    "cardsBeforeMove": [
+      {
+        "cardId": "QUIVER",
+        "pile": "Hand",
+        "count": 1,
+        "upgradeLevels": 0
+      },
+      {
+        "cardId": "FLORESCENCE",
+        "pile": "Hand",
+        "count": 1,
+        "upgradeLevels": 1
+      },
+      {
+        "cardId": "SADNESS",
+        "pile": "Hand",
+        "count": 1,
+        "upgradeLevels": 0
+      },
+      {
+        "cardId": "JOY",
+        "pile": "Hand",
+        "count": 1,
+        "upgradeLevels": 0
+      }
+    ],
+    "cardPlayChecksAfterMove": [
+      {
+        "cardId": "QUIVER",
+        "target": "None"
+      },
+      {
+        "cardId": "FLORESCENCE",
+        "target": "None",
+        "useChoice": true,
+        "choiceCardIds": [
+          "SADNESS"
+        ]
+      },
+      {
+        "cardId": "THE_SHOT",
+        "target": "Enemy"
+      }
+    ],
+    "expectedPlayerPileCards": {
+      "Exhaust:THE_SHOT": 1,
+      "Hand:JOY": 1
+    },
+    "expectedPlayerCardUpgrades": {
+      "Exhaust:THE_SHOT:1": 1
+    }
+  }
+]

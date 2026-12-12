@@ -862,6 +862,7 @@ internal static partial class HookMirrors
         ValueProp props,
         Creature? dealer,
         PredictedCard? cardSource,
+        DamagePreviewTiming timing,
         HpLossHookPhase phases,
         out IReadOnlyList<AbstractModel> modifiers,
         Func<AbstractModel, bool>? modifierFilter = null)
@@ -871,6 +872,7 @@ internal static partial class HookMirrors
             Simulator = simulator,
             Target = target,
             Amount = amount,
+            Timing = timing,
             Props = props,
             Dealer = dealer,
             CardSource = cardSource
@@ -989,6 +991,16 @@ internal static partial class HookMirrors
                 AfterModifyingHpLostAfterOstyMirrors.Invoke(modifier, context);
             }
         }
+    }
+
+    internal static void AfterModifyingHpLostBeforeOsty(
+        CombatPredictionSimulator simulator, IReadOnlyList<AbstractModel> modifiers)
+    {
+        if (modifiers.Count == 0) return;
+        var context = new AfterModifyingHpLostMirrorContext { Simulator = simulator };
+        foreach (var listener in IterateRunHookListeners(simulator))
+            if (modifiers.Contains(listener))
+                AfterModifyingHpLostBeforeOstyMirrors.Invoke(listener, context);
     }
 
     // Mirrors Hook.BeforeDamageReceived.
@@ -1296,6 +1308,12 @@ internal static partial class HookMirrors
     // Mirrors Hook.AfterAutoPostPlayPhaseEntered.
     public static void AfterAutoPostPlayPhaseEntered(CombatPredictionSimulator simulator, Player player)
     {
+        if (simulator.IsCapturingExecutionContinuation)
+        {
+            ContinueAfterAutoPostPlay(simulator, player,
+                CaptureExecutionHookListeners(simulator, MirroredHookMask.AfterAutoPostPlayPhaseEntered), 0);
+            return;
+        }
         var context = new AfterAutoPostPlayMirrorContext { Simulator = simulator, Player = player };
 
         foreach (var listener in IterateCombatHookListeners(simulator, MirroredHookMask.AfterAutoPostPlayPhaseEntered))

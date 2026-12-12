@@ -1,5 +1,12 @@
 [
   {
+    "coveredPowerHooks": [{ "powerId": "HARD_TO_KILL_POWER", "hook": "ModifyHpLostBeforeOstyLate" }],
+    "monsterId": "FuzzyWurmCrawler", "moveId": "FIRST_ACID_GOOP",
+    "clearAllPowersBeforeMove": true, "clearAllRelicsBeforeMove": true,
+    "playerBlockBefore": 2, "expectedPlayerHpLoss": 2,
+    "powersBeforeMove": [{ "powerId": "HARD_TO_KILL_POWER", "target": "Player", "amount": 2 }]
+  },
+  {
     "coveredPowerHooks": [
       { "powerId": "BUFFER_POWER", "hook": "ModifyHpLostAfterOstyLate" },
       { "powerId": "BUFFER_POWER", "hook": "AfterModifyingHpLostAfterOsty" }

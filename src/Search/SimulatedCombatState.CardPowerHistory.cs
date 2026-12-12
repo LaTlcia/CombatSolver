@@ -89,10 +89,12 @@ internal sealed partial class SimulatedCombatState
     {
         if (_blockCardsPlayedThisTurn?.TryGetValue(owner, out int value) == true)
             return value;
-        value = _rootHistory.BlockGained.Count(entry =>
-            entry.HappenedThisTurn(this)
-            && entry.CardPlay?.Player.Creature == owner
-            && entry.Props.IsCardOrMonsterMove());
+        value = _rootHistory.BlockGained
+            .Where(entry => entry.HappenedThisTurn(this)
+                && entry.CardPlay?.Player.Creature == owner
+                && entry.Props.IsCardOrMonsterMove())
+            .DistinctBy(entry => entry.CardPlay)
+            .Count();
         (_blockCardsPlayedThisTurn ??= [])[owner] = value;
         return value;
     }

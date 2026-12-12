@@ -9,11 +9,75 @@ using CombatSolver.Engine.InCombat.Simulation;
 using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Models.Powers;
 using MegaCrit.Sts2.Core.GameActions;
+using MegaCrit.Sts2.Core.GameActions.Multiplayer;
+using MegaCrit.Sts2.Core.Models;
 
 namespace CombatSolver;
 
 internal sealed partial class UnattendedTestRunner
 {
+    private async Task AssertHopperRecoveryBudgetAsync(CombatState live, Player player)
+    {
+        var hopper = live.Enemies.Single(e => e.Monster is ThievingHopper);
+        var card = (await InjectCardAsync(live, player, new() { CardId = "BASH", Pile = "Draw", TreatAsDeckCard = true })).Single();
+        var swipe = (SwipePower)ModelDb.Power<SwipePower>().ToMutable();
+        await swipe.Steal(card);
+        await PowerCmd.Apply(new ThrowingPlayerChoiceContext(), swipe, hopper, 1, hopper, null);
+        await ClearPlayerPilesAsync(player);
+        await CreatureCmd.SetCurrentHp(hopper, 6);
+        var flee = (MoveState)hopper.Monster!.MoveStateMachine!.States["ESCAPE_MOVE"];
+        hopper.Monster.SetMoveImmediate(flee, true);
+        await InjectCardAsync(live, player, new() { CardId = "BLOODLETTING" });
+        await InjectCardAsync(live, player, new() { CardId = "STRIKE_IRONCLAD" });
+        SetEnergy(player, 0);
+        var root = CombatRootSnapshot.Capture(live);
+        var names = SolverDisplayNames.Capture(live);
+        var original = SolverController.CaptureSearchPolicy(SolverSettings.Capture(), live, false, SolverTheftPolicy.PreserveResources);
+        var damage = new BattleDamageSnapshot(8, 0, 0, []);
+        foreach (int allowance in new[] { 2, 3, 4 })
+        {
+            var policy = original with { HopperRecoveryHpAllowance = allowance, FixedBudget = true,
+                BudgetOverrideMilliseconds = 4000, Profile = original.Profile with { MaxExpandedNodes = 2000, SoftTimeBudgetMilliseconds = 4000 } };
+            var solved = await Task.Run(() => CombatSearchCoordinator.Solve(root, names, damage, policy, CancellationToken.None, null));
+            if (solved.CompleteVictoryCost is not { } winner || solved.HopperRecoveryLoss != 11 || solved.HopperEscapeLoss != 8
+                || winner.Loss != (allowance < 3 ? 8 : 11) || winner.LostCardPenalty.HasValue != (allowance < 3))
+                throw new InvalidOperationException($"Hopper budget {allowance}: keep={solved.HopperRecoveryLoss} escape={solved.HopperEscapeLoss} selected={solved.CompleteVictoryCost}");
+            solved.ComparisonRootState = root.ContinuationStamp.StateText;
+            if (allowance == 3)
+            {
+                SolverOverlay.ShowResult(_host, SolverOverlaySnapshot.Capture(solved, false));
+                if (_host.FindChild("HopperRecoveryCosts", owned: false) is not Godot.Label { Visible: true } costs ||
+                    costs.Text != HopperCostText.Format(11, 8))
+                    throw new InvalidOperationException("The combat overlay did not render both verified prices.");
+            }
+            var replay = await Task.Run(() => WorkerPortfolio.ReplayVictory(root, names, damage, policy,
+                SolvedRouteCache.SerializeRoute(solved), CancellationToken.None));
+            if (replay.CompleteVictoryCost != winner || replay.HopperRecoveryLoss != 11 || replay.HopperEscapeLoss != 8
+                || replay.HopperAlternative?.CompleteVictoryCost?.LostCardPenalty.HasValue == winner.LostCardPenalty.HasValue)
+                throw new InvalidOperationException("Worker failed to revalidate both Hopper routes.");
+            if (replay.HopperAlternative is not { } opposite)
+                throw new InvalidOperationException("The worker omitted the other legal action sequence.");
+            var single = replay.ForNewRequest(SolverResultScope.RouteAdoption);
+            single.HopperAlternative = null;
+            single.RecordSelectedHopperLoss();
+            var combined = SolverResult.SelectVictory(opposite, single);
+            if (!ReferenceEquals(combined.BestNode, single.BestNode) || combined.HopperRecoveryLoss != 11
+                || combined.HopperEscapeLoss != 8 || combined.HopperAlternative?.CompleteVictoryCost != opposite.CompleteVictoryCost)
+                throw new InvalidOperationException("A later alternative must enrich the published route without replacing its actions.");
+            var changed = policy with { HopperRecoveryHpAllowance = allowance + 1 };
+            if (SolvedRouteCache.CaptureVictoryScope("hopper", policy, damage) == SolvedRouteCache.CaptureVictoryScope("hopper", changed, damage))
+                throw new InvalidOperationException("Two different recovery allowances share a combat cache.");
+            byte[] previousRoute = SolvedRouteCache.SerializeRoute(solved);
+            try
+            {
+                WorkerPortfolio.ReplayVictory(root, names, damage, changed, previousRoute, CancellationToken.None);
+                throw new InvalidOperationException("Accepted a victory computed for a different Hopper allowance.");
+            }
+            catch (InvalidDataException) { }
+            _completedChecks.Add($"Hopper:allowance={allowance}:keep=11:escape=8:selected={winner.Loss}:replay=both:merge=same-actions:stale-policy=rejected");
+        }
+    }
+
     private async Task AssertGremlinEscapeGoldAsync(CombatState live, Player player)
     {
         foreach (var relic in player.Relics.ToArray())

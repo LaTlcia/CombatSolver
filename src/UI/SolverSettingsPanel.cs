@@ -8,10 +8,10 @@ internal sealed partial class SolverSettingsPanel : PanelContainer
     private readonly Label _status;
     private readonly Button _generalTab;
     private readonly Button _performanceTab;
-    private readonly Button _bugReportsTab;
+    private readonly Button? _bugReportsTab;
     private readonly Control _generalPage;
     private readonly Control _performancePage;
-    private readonly Control _bugReportsPage;
+    private readonly Control? _bugReportsPage;
     private readonly List<Action<SolverSettingsData>> _reloadInputs = [];
     private readonly List<Func<bool>> _commitInputs = [];
     private SettingsPage _activePage = SettingsPage.General;
@@ -67,10 +67,13 @@ internal sealed partial class SolverSettingsPanel : PanelContainer
         tabs.AddThemeConstantOverride("separation", SolverUiTokens.Spacing.Xs);
         _generalTab = CreateTabButton(SolverText.Get("常规"), SettingsPage.General);
         _performanceTab = CreateTabButton(SolverText.Get("性能"), SettingsPage.Performance);
-        _bugReportsTab = CreateTabButton(SolverText.Get("反馈"), SettingsPage.BugReports);
         tabs.AddChild(_generalTab);
         tabs.AddChild(_performanceTab);
-        tabs.AddChild(_bugReportsTab);
+        if (SolverSettings.OnlineFeaturesEnabled)
+        {
+            _bugReportsTab = CreateTabButton(SolverText.Get("反馈"), SettingsPage.BugReports);
+            tabs.AddChild(_bugReportsTab);
+        }
         root.AddChild(tabs);
 
         _status = SolverUiTokens.CreateLabel(
@@ -89,10 +92,13 @@ internal sealed partial class SolverSettingsPanel : PanelContainer
         };
         _generalPage = CreateGeneralPage();
         _performancePage = CreatePerformancePage();
-        _bugReportsPage = CreateBugReportsPage();
         pageHost.AddChild(_generalPage);
         pageHost.AddChild(_performancePage);
-        pageHost.AddChild(_bugReportsPage);
+        if (SolverSettings.OnlineFeaturesEnabled)
+        {
+            _bugReportsPage = CreateBugReportsPage();
+            pageHost.AddChild(_bugReportsPage);
+        }
         root.AddChild(pageHost);
         root.AddChild(_status);
         AddChild(root);
@@ -107,7 +113,7 @@ internal sealed partial class SolverSettingsPanel : PanelContainer
         _loading = true;
         SolverSettingsData data = SolverSettings.Current;
         ReloadGeneralPage(data);
-        ReloadBugReportsPage(data);
+        ReloadDiagnosticSettings(data);
         foreach (Action<SolverSettingsData> reload in _reloadInputs)
             reload(data);
         ReloadPerformancePage(data);
@@ -138,18 +144,19 @@ internal sealed partial class SolverSettingsPanel : PanelContainer
     internal bool SettingsTabsConfiguredForTesting
         => _generalTab.Text == SolverText.Get("常规")
            && _performanceTab.Text == SolverText.Get("性能")
-           && _bugReportsTab.Text == SolverText.Get("反馈")
+           && (_bugReportsTab != null) == SolverSettings.OnlineFeaturesEnabled
+           && (_bugReportsPage != null) == SolverSettings.OnlineFeaturesEnabled
            && _generalPage.Visible
            && !_performancePage.Visible
-           && !_bugReportsPage.Visible;
+           && _bugReportsPage?.Visible != true;
 
     internal bool ExerciseSettingsTabSwitchingForTesting()
     {
         SettingsPage original = _activePage;
         bool switched = TrySelectPage(SettingsPage.Performance)
                         && _performancePage.Visible
-                        && TrySelectPage(SettingsPage.BugReports)
-                        && _bugReportsPage.Visible
+                        && TrySelectPage(SettingsPage.BugReports) == SolverSettings.OnlineFeaturesEnabled
+                        && (_bugReportsPage?.Visible == true) == SolverSettings.OnlineFeaturesEnabled
                         && TrySelectPage(SettingsPage.General)
                         && _generalPage.Visible;
         if (_activePage != original)
@@ -183,6 +190,8 @@ internal sealed partial class SolverSettingsPanel : PanelContainer
 
     private bool TrySelectPage(SettingsPage page)
     {
+        if (page == SettingsPage.BugReports && _bugReportsPage == null)
+            return false;
         if (page == _activePage)
             return true;
         if (!_loading && !CommitPending())
@@ -196,16 +205,18 @@ internal sealed partial class SolverSettingsPanel : PanelContainer
     {
         _generalPage.Visible = _activePage == SettingsPage.General;
         _performancePage.Visible = _activePage == SettingsPage.Performance;
-        _bugReportsPage.Visible = _activePage == SettingsPage.BugReports;
+        if (_bugReportsPage != null)
+            _bugReportsPage.Visible = _activePage == SettingsPage.BugReports;
         SolverUiTokens.ApplyButtonStyle(
             _generalTab,
             _activePage == SettingsPage.General ? SolverButtonStyle.Primary : SolverButtonStyle.Secondary);
         SolverUiTokens.ApplyButtonStyle(
             _performanceTab,
             _activePage == SettingsPage.Performance ? SolverButtonStyle.Primary : SolverButtonStyle.Secondary);
-        SolverUiTokens.ApplyButtonStyle(
-            _bugReportsTab,
-            _activePage == SettingsPage.BugReports ? SolverButtonStyle.Primary : SolverButtonStyle.Secondary);
+        if (_bugReportsTab != null)
+            SolverUiTokens.ApplyButtonStyle(
+                _bugReportsTab,
+                _activePage == SettingsPage.BugReports ? SolverButtonStyle.Primary : SolverButtonStyle.Secondary);
     }
 
     private void SetStatus(string text, Color color)

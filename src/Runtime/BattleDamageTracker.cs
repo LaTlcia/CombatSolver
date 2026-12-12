@@ -17,6 +17,7 @@ internal static class BattleDamageTracker
     private static int? _lastObservedHp;
     private static int? _combatStartHp;
     private static int _hpLostSoFar;
+    private static int _lastObservedDirectLoss;
     private static int _soldHpCommitted;
     private static int _potionHistoryCountAtStart;
     private static int _historyEntryCountAtLastObservation;
@@ -30,6 +31,7 @@ internal static class BattleDamageTracker
         _combat = combat;
         _lastObservedHp = GetSinglePlayer(combat)?.Creature.CurrentHp;
         _combatStartHp = _lastObservedHp;
+        _lastObservedDirectLoss = DirectKillCostPatch.Read(GetSinglePlayer(combat)?.Creature);
         _potionHistoryCountAtStart = CountPotionHistoryEntries();
         _historyEntryCountAtLastObservation = CombatManager.Instance.History.Entries.Count();
         Entry.Logger.Info($"[CombatSolver/Test] BATTLE_DAMAGE_RESET start_hp={_lastObservedHp?.ToString() ?? "-"}");
@@ -68,7 +70,9 @@ internal static class BattleDamageTracker
         int observedHpDrop = _lastObservedHp is int previousHp
             ? Math.Max(0, previousHp - currentHp)
             : 0;
-        _hpLostSoFar += Math.Max(observedHpDrop, historyHpLost);
+        int directLoss = DirectKillCostPatch.Read(player.Creature);
+        _hpLostSoFar += Math.Max(observedHpDrop, historyHpLost + directLoss - _lastObservedDirectLoss);
+        _lastObservedDirectLoss = directLoss;
         _lastObservedHp = currentHp;
         _historyEntryCountAtLastObservation = historyEntries.Count();
         string[] potionIds = PotionIdsUsedSoFar();

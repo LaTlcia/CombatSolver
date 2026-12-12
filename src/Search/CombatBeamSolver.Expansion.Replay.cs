@@ -319,7 +319,7 @@ internal sealed partial class CombatBeamSolver
         TurnStartRelicSupport.TriggerAfterEnergyResetLate(simulator, simulatedCombat, _player);
         if (simulatedCombat.HasPendingChoice)
             return SearchBoundaryReason.PendingChoice;
-        var progress = new PlayerStartProgress(_player, _startTurnNumber, rootSetup: true,
+        var progress = new PlayerStartProgress(_player, simulatedCombat.Allies.ToArray(), _startTurnNumber, rootSetup: true,
             takingExtraTurn: false, processedEnemyDeaths, 0, simulator.ShuffleEventCount);
         return ContinuePlayerStart(simulator, simulatedCombat, progress, PlayerStartStage.BeforeHand);
     }
@@ -411,6 +411,7 @@ internal sealed partial class CombatBeamSolver
             PlanAction action = actions[actionOffset];
             triggerRecorder?.BeginAction(priorActionCount + actionOffset);
             ReplayCancellationToken.ThrowIfCancellationRequested();
+            _simulatedActionWork?.RecordAction(parentSnapshot == null);
             if (action.Kind == PlanActionKind.EndTurn)
             {
                 SearchMeasurement roundMeasurement = _run.Performance.Begin();
@@ -962,6 +963,11 @@ internal sealed partial class CombatBeamSolver
         return null;
     }
 
+    // Knowledge Demon consumes its enemy-turn selection directly by source ID.
+    internal static IReadOnlyList<PlanCardChoice>? RoundChoicesForReplay(IReadOnlyList<PlanCardChoice>? choices)
+        => choices?.Where(choice => choice.Effect != PlanChoiceEffect.ApplyKnowledgeCurse
+            || choice.Timing != PlanChoiceTiming.EnemyTurn).ToArray();
+
     private SearchBoundaryReason AdvanceRound(
         CombatPredictionSimulator simulator,
         SimulatedCombatState simulatedCombat,
@@ -974,10 +980,7 @@ internal sealed partial class CombatBeamSolver
         if (!simulator.IsInProgress)
             return SearchBoundaryReason.None;
         SimPlayerCombatState playerState = simulator.State.GetPlayerCombatState(_player);
-        IReadOnlyList<PlanCardChoice>? roundChoicePlans = turnStartChoices?
-            .Where(choice => choice.Effect != PlanChoiceEffect.ApplyKnowledgeCurse || choice.Timing != PlanChoiceTiming.EnemyTurn)
-            .ToArray();
-        TurnStartChoiceCursor roundChoices = new(roundChoicePlans);
+        TurnStartChoiceCursor roundChoices = new(RoundChoicesForReplay(turnStartChoices));
         simulatedCombat.BeginActionChoices(roundChoices);
         simulatedCombat.SetActionChoiceTiming(PlanChoiceTiming.PlayerTurnEnd);
         try
@@ -1037,7 +1040,6 @@ internal sealed partial class CombatBeamSolver
 
         bool takingExtraTurn = Engine.InCombat.Mirrors.HookMirrors.ShouldTakeExtraTurn(simulator, simulatedCombat, _player, out var extraTurnSource);
         bool hasActiveEmotionChip = simulatedCombat.RelicsOf(_player).Any(relic => relic is MegaCrit.Sts2.Core.Models.Relics.EmotionChip && !relic.IsMelted);
-        SimCreatureState simulatedPlayer = simulator.State.GetCreature(_player.Creature);
         if (!takingExtraTurn)
         {
             simulatedCombat.SetActionChoiceTiming(PlanChoiceTiming.EnemyTurn);
@@ -1124,41 +1126,6 @@ internal sealed partial class CombatBeamSolver
                             return SearchBoundaryReason.None;
                         continue;
                     }
-                    if (simulatedCombat.TryConsumeForcedMonsterMove(actingEnemy, out string forcedMove, out int forcedDamage))
-                    {
-                        performedMoves[actingEnemy] = move.Move;
-                        if (forcedMove == "EXPLODE_MOVE")
-                        {
-                            MonsterMoveSemantics.DamagePlayer(
-                                simulator,
-                                simulatedCombat,
-                                move.Owner,
-                                _player.Creature,
-                                forcedDamage);
-                            if (simulatedCombat.HasPendingChoice)
-                                return SearchBoundaryReason.PendingChoice;
-                            using (simulator.PushDamageSource(
-                                CombatDamageSource.For(
-                                    CombatDamageSourceKind.MonsterMove,
-                                    move.Owner.Monster?.Id.Entry)))
-                            {
-                                simulator.Kill(move.Owner, force: true);
-                            }
-                            if (simulatedCombat.HasPendingChoice)
-                                return SearchBoundaryReason.PendingChoice;
-                            if (!CorePowerSupport.ApplyEnemyDeathPowers(
-                                    simulator,
-                                    simulatedCombat,
-                                    simulatedCombat.KnownEnemies,
-                                    processedEnemyDeaths))
-                            {
-                                return SearchBoundaryReason.PendingChoice;
-                            }
-                        }
-                        if (simulator.CheckWinCondition(simulatedCombat.GetPlayerTurnNumber(_player)))
-                            return SearchBoundaryReason.None;
-                        continue;
-                    }
                     bool playerDied = MonsterMoveSemantics.ApplyForecastMove(
                             simulator,
                             simulatedCombat,
@@ -1231,8 +1198,8 @@ internal sealed partial class CombatBeamSolver
                 return SearchBoundaryReason.PendingChoice;
         }
 
-        return AdvanceRoundPlayerStart(simulator, simulatedCombat, playerState, simulatedPlayer,
-            roundIndex, processedEnemyDeaths, ref shufflesCrossed, roundChoices, takingExtraTurn,
+        return AdvanceRoundPlayerStart(simulator, simulatedCombat, playerState,
+            roundIndex, processedEnemyDeaths, ref shufflesCrossed, takingExtraTurn,
             turnStartChoices is not { Count: > 0 } ? roundCheckpointCapture : null);
         }
         finally

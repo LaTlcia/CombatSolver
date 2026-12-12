@@ -22,7 +22,20 @@ internal readonly record struct SearchablePotionSlotSnapshot(
 
 internal sealed class CombatRootSnapshot
 {
-    private readonly CombatPredictionSimulator _rootSimulator;
+    private CombatPredictionSimulator _rootSimulator;
+
+    internal bool SupportsLocalLanes => PlayerCount == 1 && CapturedRunModSubscriberCount == 0 &&
+        CapturedCombatModSubscriberCount == 0 && !CapturedBaseLibCardModifiers &&
+        ((SimulatedCombatState)_rootSimulator.State.CombatState).AdaptedOnPlay == null;
+
+    // Only the caller forks this source during admission. Each lane subsequently
+    // owns a different simulator including its lazy caches and COW wrappers.
+    internal CombatRootSnapshot ForkForLane()
+    {
+        var lane = (CombatRootSnapshot)MemberwiseClone();
+        lane._rootSimulator = ForkSimulator();
+        return lane;
+    }
 
     public Player PlayerIdentity { get; }
     public IReadOnlyList<Creature> Enemies { get; }
@@ -34,6 +47,7 @@ internal sealed class CombatRootSnapshot
     public int TotalFloor { get; }
     public int InitialPlayerHp { get; }
     public int InitialPlayerMaxHp { get; }
+    internal bool RootMaxHpIsCeiling { get; private init; }
     public int InitialBrightestFlameMaxHpSpent
         => ((SimulatedCombatState)_rootSimulator.State.CombatState).BrightestFlameMaxHpSpent;
     public int PotionSlotCount { get; }
@@ -71,6 +85,7 @@ internal sealed class CombatRootSnapshot
     public int InitialRemainingHealingUpperBound { get; }
     public CombatHistoryDependencies HistoryDependencies { get; }
     internal CombatRulesSnapshot Rules => ((SimulatedCombatState)_rootSimulator.State.CombatState).Rules;
+    internal bool ExactEndgameCallbacksReviewed { get; private init; }
     public int CapturedPowerCount { get; }
     public int CapturedHookListenerCount { get; }
     public int CapturedRunModSubscriberCount { get; }
@@ -185,6 +200,12 @@ internal sealed class CombatRootSnapshot
     }
 
     public static CombatRootSnapshot Capture(CombatState state, bool predictPotionReward = false)
+        => CaptureCore(state, predictPotionReward, SolverWeights.SetupValueHorizonTurns);
+
+    // Team search rolls future intents from the actual successor state, including deaths and stuns.
+    internal static CombatRootSnapshot CaptureTeam(CombatState state) => CaptureCore(state, false, 1);
+
+    private static CombatRootSnapshot CaptureCore(CombatState state, bool predictPotionReward, int forecastRounds)
     {
         if (!NGame.IsMainThread())
             throw new InvalidOperationException("Combat root snapshot must be captured on the main thread.");
@@ -219,7 +240,7 @@ internal sealed class CombatRootSnapshot
                     .Where(candidate => candidate.PlayerCombatState != null)
                     .SelectMany(candidate => candidate.PlayerCombatState!.AllCards));
         }
-        IntentForecast forecast = IntentForecaster.Build(state, SolverWeights.SetupValueHorizonTurns);
+        IntentForecast forecast = IntentForecaster.Build(state, forecastRounds);
 
         SimulatedCombatState simulatedCombat = new(state, liveCombatHookListeners);
         CombatPredictionSimulator simulator = new(simulatedCombat);
@@ -302,6 +323,12 @@ internal sealed class CombatRootSnapshot
                     || simulatedCombat.RootCombatModSubscriberCount != 0
                     || simulatedCombat.RootHasBaseLibCardModifiers
                     || simulatedCombat.AdaptedOnPlay is not null);
+        bool exactEndgameCallbacksReviewed = state.Players.Count == 1 && state.Enemies.Count is 1 or 2
+            && cardCount is > 0 and <= 128 && powerCount == 0 && player.PotionSlots.All(p => p == null)
+            && playerState.AllCards.All(c => c is MegaCrit.Sts2.Core.Models.Cards.Burn
+                or MegaCrit.Sts2.Core.Models.Cards.StrikeIronclad or MegaCrit.Sts2.Core.Models.Cards.DefendIronclad
+                or MegaCrit.Sts2.Core.Models.Cards.PommelStrike)
+            && ExactEndgameHost.IsReviewed(state, playerState.AllCards);
         stopwatch.Stop();
 
         return new CombatRootSnapshot(
@@ -337,7 +364,23 @@ internal sealed class CombatRootSnapshot
             hasUnusedCardReplayAllocator,
             hasRenewablePotionShapedRock,
             postCombatRelicHeal,
-            potionRewardOutlook);
+            potionRewardOutlook)
+        {
+            ExactEndgameCallbacksReviewed = exactEndgameCallbacksReviewed,
+            // Feed and Fruit Juice cannot be generated in combat on this native build.
+            // Scan every pile, including stolen/returning cards and the permanent deck.
+            RootMaxHpIsCeiling = typeof(CombatState).Module.ModuleVersionId == ExactEndgameHost.Game
+                && simulatedCombat.RootRunModSubscriberCount == 0 && simulatedCombat.RootCombatModSubscriberCount == 0
+                && simulatedCombat.AdaptedOnPlay == null && !simulatedCombat.RootHasBaseLibCardModifiers
+                && liveCombatHookListeners.All(m => m.GetType().Assembly == typeof(CardModel).Assembly)
+                && playerState.AllCards.Concat(player.Deck.Cards).All(c => c is not MegaCrit.Sts2.Core.Models.Cards.Feed
+                    && c.GetType().Assembly == typeof(CardModel).Assembly)
+                && !simulatedCombat.HasPendingReturningCards
+                && !simulatedCombat.EffectivePowers().OfType<SwipePower>().Any(p => p.StolenCard != null)
+                && player.PotionSlots.All(p => p == null || p is not MegaCrit.Sts2.Core.Models.Potions.FruitJuice
+                    && p.GetType().Assembly == typeof(CardModel).Assembly)
+                && !simulatedCombat.RelicsOf(player).Any(r => !r.IsMelted && r is DragonFruit or DarkstonePeriapt),
+        };
     }
 
     private static bool HasHealingVariables(DynamicVarSet variables)

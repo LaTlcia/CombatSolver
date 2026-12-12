@@ -69,7 +69,8 @@ internal sealed class PredictedCard
 
     private PreviewStorage _previewStorage;
     private SimCardPile? _ownerPile;
-    private Action? _mutationObserver;
+    private CardMutationObserver? _mutationObserver;
+    private int _registrationSlot;
     private bool _observeEveryPreviewMutation;
     private bool _isolateAttachedModelsOnFork;
     internal PredictedCard? DupeSource { get; set; }
@@ -111,6 +112,8 @@ internal sealed class PredictedCard
     public CardModel Preview => _previewStorage.Preview ?? _previewStorage.Original;
 
     internal SimCardPile? OwnerPile => _ownerPile;
+
+    internal Action? MutationObserver => _mutationObserver?.Changed;
 
     internal bool HasExternallyMutableAttachedModels => _isolateAttachedModelsOnFork;
 
@@ -211,6 +214,8 @@ internal sealed class PredictedCard
             HasCheckedPowerAfflictionEntry = HasCheckedPowerAfflictionEntry,
         };
         context.Register(this, fork);
+        if (_mutationObserver is CombatCardRegistration cards)
+            context.ForkCardRegistration(cards).FillSlot(_registrationSlot, fork, _observeEveryPreviewMutation);
         fork.DupeSource = DupeSource?.Fork(context);
         return fork;
     }
@@ -268,15 +273,22 @@ internal sealed class PredictedCard
         if (_isolateAttachedModelsOnFork || DupeSource is not null)
             pile?.DisableFingerprintCache();
         if (ReferenceEquals(pile, membershipChangedPile))
-            _mutationObserver?.Invoke();
+            MutationObserver?.Invoke();
         else
             NotifyHookListenerStructureChanged();
     }
 
     internal void SetMutationObserver(Action? observer, bool observeEveryPreviewMutation = false)
     {
-        _mutationObserver = observer;
+        _mutationObserver = observer is null ? null : new CardMutationObserver(observer);
         _observeEveryPreviewMutation = observer is not null && observeEveryPreviewMutation;
+    }
+
+    internal void BindRegistration(CombatCardRegistration cards, int slot, bool observeEveryPreviewMutation)
+    {
+        _mutationObserver = cards;
+        _registrationSlot = slot;
+        _observeEveryPreviewMutation = observeEveryPreviewMutation;
     }
 
     internal void EnableAttachedModelForkIsolation()
@@ -297,7 +309,106 @@ internal sealed class PredictedCard
         // A nested query can refill an empty projection before attachment writes
         // finish. Mark this card again so the completed structure is rechecked.
         _ownerPile?.InvalidateHookCardProjection(this);
-        _mutationObserver?.Invoke();
+        MutationObserver?.Invoke();
     }
 
+}
+
+internal class CardMutationObserver(Action? changed)
+{
+    internal Action? Changed { get; private protected set; } = changed;
+}
+
+// Registration order is independent of pile order. Copying each wrapper fills its
+// own slot, even if a continuation or a dupe source reaches it before the pile.
+internal sealed class CombatCardRegistration : CardMutationObserver, IReadOnlyList<PredictedCard>
+{
+    private PredictedCard[] _cards;
+    private int _missing;
+
+    public int Count { get; private set; }
+    public PredictedCard this[int index] => (uint)index < (uint)Count
+        ? _cards[index] : throw new ArgumentOutOfRangeException(nameof(index));
+
+    internal CombatCardRegistration(PredictedCard[] cards, Action changed, bool observeEveryMutation)
+        : base(changed)
+    {
+        _cards = cards;
+        Count = cards.Length;
+        for (int index = 0; index < Count; index++)
+            cards[index].BindRegistration(this, index, observeEveryMutation);
+    }
+
+    // A generated card enters before a transformed card leaves. Keep one spare slot.
+    internal CombatCardRegistration(int count) : base(null)
+    {
+        _cards = count == 0 ? [] : new PredictedCard[count + 1];
+        Count = _missing = count;
+    }
+
+    internal void FillSlot(int slot, PredictedCard card, bool observeEveryMutation)
+    {
+        if ((uint)slot >= (uint)Count || _cards[slot] is not null)
+            throw new InvalidOperationException("Combat card has an invalid or duplicate fork slot.");
+        _cards[slot] = card;
+        _missing--;
+        card.BindRegistration(this, slot, observeEveryMutation);
+    }
+
+    internal CombatCardRegistration Fork(PredictionForkContext context, Action changed, bool observeEveryMutation)
+    {
+        var fork = context.ForkCardRegistration(this);
+        // Only orphaned registrations, repeated references and pre-mapped cards
+        // need a pass. A recursive dupe can fill another slot during this loop.
+        for (int index = 0; fork._missing != 0 && index < Count; index++)
+        {
+            if (fork._cards[index] is not null)
+                continue;
+            PredictedCard copy = _cards[index].Fork(context);
+            if (fork._cards[index] is null)
+                fork.FillSlot(index, copy, observeEveryMutation);
+            else if (!ReferenceEquals(fork._cards[index], copy))
+                throw new InvalidOperationException("Combat-card registration disagrees with the fork mapping.");
+        }
+        if (fork._missing != 0 || fork.Changed is not null)
+            throw new InvalidOperationException("Combat-card registration is incomplete or was forked twice.");
+        // Pile attachment during Fork must not invalidate either branch's caches.
+        fork.Changed = changed;
+        return fork;
+    }
+
+    internal int IndexOf(PredictedCard card) => Array.IndexOf(_cards, card, 0, Count);
+
+    internal void Register(PredictedCard card, bool observeEveryMutation)
+    {
+        if (IndexOf(card) >= 0)
+            return;
+        if (Count == _cards.Length)
+            Array.Resize(ref _cards, Math.Max(4, Count * 2));
+        card.BindRegistration(this, Count, observeEveryMutation);
+        _cards[Count++] = card;
+    }
+
+    internal void Remove(PredictedCard card, bool observeEveryMutation)
+    {
+        int index = IndexOf(card);
+        if (index < 0)
+            return;
+        card.SetMutationObserver(null);
+        Count--;
+        for (; index < Count; index++)
+        {
+            _cards[index] = _cards[index + 1];
+            _cards[index].BindRegistration(this, index, observeEveryMutation);
+        }
+        _cards[Count] = null!;
+    }
+
+    public IEnumerator<PredictedCard> GetEnumerator()
+    {
+        for (int index = 0; index < Count; index++)
+            yield return _cards[index];
+    }
+
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
 }

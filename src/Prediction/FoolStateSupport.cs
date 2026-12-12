@@ -22,7 +22,7 @@ internal static class FoolStateSupport
     {
         text.Append(";arrows=");
         foreach (ArrowSlot arrow in arrows)
-            text.Append((int)arrow.Status).Append(':').Append(arrow.DestroyAfterImpaled ? 1 : 0).Append(',');
+            text.Append((int)arrow.Status).Append(',');
         text.Append(";impaled=");
         foreach (ImpaledPower power in powers.OfType<ImpaledPower>().Where(power => power.Amount > 0 && power.Applier == player.Creature))
         {
@@ -36,10 +36,8 @@ internal static class FoolStateSupport
             if (power is AimPower aim) text.Append("Aim:").Append(AimPowerMirrors.Describe(aim, simulator)).Append('/');
             if (power is EncorePower encore)
                 text.Append("Encore:").Append(encore.GetInternalData<EncorePower.Data>().numberOfCardsPlayedSinceApplied).Append('/');
-            if (power is YahPower yah)
-                text.Append("Yah:").Append(yah.GetInternalData<YahPower.Data>().triggeredThisTurn ? 1 : 0).Append('/');
             if (power is LullabyPower lullaby)
-                text.Append("Lullaby:").Append(lullaby._proccdThisTurn ? 1 : 0).Append('/');
+                text.Append("Lullaby:").AppendJoin(',', lullaby.GetInternalData<LullabyPower.Data>().paidCompletions.Order()).Append('/');
         }
     }
 
@@ -48,10 +46,7 @@ internal static class FoolStateSupport
     {
         key.Add(arrows.Count);
         foreach (ArrowSlot arrow in arrows)
-        {
             key.Add((int)arrow.Status);
-            key.Add(arrow.DestroyAfterImpaled);
-        }
         foreach (PowerModel model in powers)
         {
             if (model is AimPower aim && aim.Owner == player.Creature && aim.Amount > 0)
@@ -65,10 +60,12 @@ internal static class FoolStateSupport
                 key.Add(power.Arrows.Count);
                 foreach (ArrowSlot arrow in power.Arrows) key.Add(SlotIndex(arrows, arrow));
             }
-            if (model is YahPower yah && yah.Owner == player.Creature && yah.Amount > 0)
-                key.Add(yah.GetInternalData<YahPower.Data>().triggeredThisTurn);
             if (model is LullabyPower lullaby && lullaby.Owner == player.Creature && lullaby.Amount > 0)
-                key.Add(lullaby._proccdThisTurn);
+            {
+                var paid = lullaby.GetInternalData<LullabyPower.Data>().paidCompletions;
+                key.Add(paid.Count);
+                foreach (int completion in paid.Order()) key.Add(completion);
+            }
         }
     }
 }

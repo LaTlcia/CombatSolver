@@ -41,7 +41,10 @@ internal enum NativeChoiceSurfaceState
 internal readonly record struct NativeChoiceObservedOption(
     string CardId,
     int UpgradeLevel,
-    string StateKey);
+    string StateKey)
+{
+    internal TeamChoiceLocation? Source { get; init; }
+}
 
 internal sealed record NativeChoiceRequest(
     long Sequence,
@@ -88,6 +91,7 @@ internal static class NativeChoiceRuntime
         "CancelHandSelectionIfNecessary")
         ?? throw new MissingMethodException(typeof(NPlayerHand).FullName, "CancelHandSelectionIfNecessary");
     private static readonly List<NativeChoiceSession> Sessions = [];
+    internal static TeamNativeChoicePlayback? TeamObserver { get; set; }
     private static readonly List<NativeChoiceTrace> Traces = [];
     private static readonly object TraceSync = new();
     private static long _nextSequence;
@@ -138,23 +142,26 @@ internal static class NativeChoiceRuntime
         string sourceId = "")
     {
         CombatReplayRecording.ObserveChoiceCandidates(surface, player, options, minSelect, maxSelect, sourceId);
-        if (MegaCrit.Sts2.Core.Runs.RunManager.Instance.CardSelectorStack.GetSelector(player) != null || Sessions.Count == 0)
+        if (MegaCrit.Sts2.Core.Runs.RunManager.Instance.CardSelectorStack.GetSelector(player) != null)
             return null;
-        NativeChoiceSession session = Sessions[^1];
-        if (!ReferenceEquals(session.Player, player)
-            || !ReferenceEquals(session.Combat, CombatManager.Instance.DebugOnlyGetState()))
+        var team = TeamObserver;
+        bool observeTeam = team?.Observes(player) == true;
+        var session = Sessions.Count > 0 ? Sessions[^1] : null;
+        if (!observeTeam && (session == null || !ReferenceEquals(session.Player, player)
+            || !ReferenceEquals(session.Combat, CombatManager.Instance.DebugOnlyGetState())))
         {
             return null;
         }
 
         CardModel[] observedOptions = options.ToArray();
-        NativeChoiceObservedOption[]? observedIdentities = requiresSurface
+        NativeChoiceObservedOption[]? observedIdentities = requiresSurface && !observeTeam
             ? null
             : observedOptions
                 .Select(option => new NativeChoiceObservedOption(
                     option.Id.Entry,
                     option.CurrentUpgradeLevel,
-                    CardChoiceSupport.ChoiceCardKey(option)))
+                    CardChoiceSupport.ChoiceCardKey(option))
+                { Source = observeTeam ? TeamChoiceLocation.Capture(option) : null })
                 .ToArray();
         int optionCount = observedOptions.Length;
         NativeChoiceRequest request = new(
@@ -169,7 +176,8 @@ internal static class NativeChoiceRuntime
             canSkip,
             requireManualConfirmation,
             sourceId);
-        session.Enqueue(request);
+        if (observeTeam) team!.Enqueue(request);
+        else session!.Enqueue(request);
         return request;
     }
 

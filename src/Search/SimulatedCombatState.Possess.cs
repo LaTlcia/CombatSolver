@@ -9,9 +9,9 @@ internal sealed partial class SimulatedCombatState
     private ForkableDictionary<(Creature Possessor, Creature Target), int>? _stolenStrength;
     private ForkableDictionary<(Creature Possessor, Creature Target), int>? _stolenDexterity;
 
-    private void RecordPossessedStatChange(PowerModel power, int applied, Creature? applier)
+    private void RecordPossessedStatChange(PowerModel power, Creature owner, int applied, Creature? applier)
     {
-        if (applied >= 0 || applier == null || power.Owner.Player == null)
+        if (applied >= 0 || applier == null || owner.Player == null)
             return;
         ForkableDictionary<(Creature, Creature), int>? ledger = power switch
         {
@@ -23,7 +23,7 @@ internal sealed partial class SimulatedCombatState
         };
         if (ledger == null)
             return;
-        (Creature, Creature) key = (applier, power.Owner);
+        (Creature, Creature) key = (applier, owner);
         ledger[key] = ledger.GetValueOrDefault(key) + applied;
     }
 

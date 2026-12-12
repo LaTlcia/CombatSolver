@@ -154,6 +154,131 @@ internal sealed partial class UnattendedTestRunner
 
         internal IReadOnlyList<string> CompletedChecks => _runner._completedChecks;
 
+        internal async Task<CombatState> BuildTeamAsync(bool recordReplay)
+        {
+            var character = ResolveUnique(MegaCrit.Sts2.Core.Models.ModelDb.AllCharacters, Request.CharacterId, "角色");
+            var encounter = ResolveUnique(MegaCrit.Sts2.Core.Models.ModelDb.AllEncounters, Request.EncounterId, "遭遇");
+            return (await _runner._scenarioBuilder.BuildTeamAdviceAsync(character, encounter, recordReplay)).CombatState;
+        }
+
+        internal static Type GoldSubscriberType => typeof(UnknownGoldSubscriber);
+
+        internal async Task AssertContractAsync(CombatState combat)
+        {
+            switch (Request.ScenarioId)
+            {
+                case "NATIVE-HEALING-CAPABILITY-BOUNDARY":
+                    RegisterNativeHealingCapability();
+                    await _runner.AssertNativeHealingCapabilityBoundaryAsync(combat, combat.Players.Single());
+                    break;
+                case "NATIVE-HEALING-CALLBACK-BOUNDARY":
+                    await _runner.AssertNativeHealingCallbackBoundaryAsync(combat, combat.Players.Single());
+                    break;
+                case "COMPONENT-HEALING-BOUND": await _runner.AssertComponentHealingAsync(combat, combat.Players.Single(), offline: true); break;
+                case "REMAINING-HEALING-BOUND": await _runner.AssertOfflineRemainingHealingAsync(combat, combat.Players.Single()); break;
+                case "HEAL-BOUND-SAFE-ROOT":
+                case "HEAL-BOUND-UNKNOWN-ROOT":
+                    bool safe = Request.ScenarioId == "HEAL-BOUND-SAFE-ROOT";
+                    if (!safe) InjectPotionForTest(combat.Players.Single(), "BLOOD_POTION");
+                    await AssertCombatRootSnapshotAsync(combat, combat.Players.Single(), expectOnlyPostCombatHealing: safe);
+                    _runner._completedChecks.Add("CombatRootSnapshot:PostCombatOnly=" + safe);
+                    break;
+                case "LONG-TERM-RESOURCE-STAGING":
+                    AssertLongTermResourceStaging(combat, combat.Players.Single());
+                    _runner._completedChecks.Add("LongTermResourceStaging:Uniform:Mixed:AncestorRanks:LiveIsolation");
+                    break;
+                case "LONG-TERM-RESOURCE-BEAM-CAP":
+                    AssertLongTermResourceBeamCap(combat, combat.Players.Single());
+                    _runner._completedChecks.Add("LongTermResourceBeamCap");
+                    break;
+                case "REMAINING-HEALING-DEFECT-PLAYER-PRISM":
+                    var defect = combat.Players.Single();
+                    await ClearPlayerPilesAsync(defect);
+                    await InjectRelicAsync(defect, new() { RelicId = "BOOK_OF_FIVE_RINGS", AddWithoutObtainedEffects = true });
+                    foreach (var id in new[] { "TURBO", "SPORE_MIND", "COMPACT" })
+                        await InjectCardAsync(combat, defect, new() { CardId = id, Pile = "Hand" });
+                    InjectPotionForTest(defect, "FOUL_POTION");
+                    await _runner.RunDefectPrismHealingProbeAsync(combat, defect);
+                    break;
+                case "REMAINING-HEALING-LOUSE": await _runner.AssertRemainingHealingLouseAsync(combat, combat.Players.Single()); break;
+                case "REMAINING-HEALING-POISON": await _runner.AssertRemainingHealingPoisonAsync(combat, combat.Players.Single()); break;
+                case "REMAINING-HEALING-SILENT":
+                    var silent = combat.Players.Single();
+                    await ClearPlayerPilesAsync(silent);
+                    await InjectCardAsync(combat, silent, new() { CardId = "THRUMMING_HATCHET", Pile = "Hand" });
+                    InjectPotionForTest(silent, "STABLE_SERUM");
+                    InjectPotionForTest(silent, "BLESSING_OF_THE_FORGE");
+                    await _runner.AssertRemainingHealingSilentAsync(combat, silent);
+                    break;
+                case "IRON-GENERATION-HEALING": await _runner.AssertIronRemainingHealingAsync(combat, combat.Players.Single()); break;
+                case "REGENT-POTION-CAP-BOUND": await _runner.AssertRegentPotionCapBoundAsync(combat, combat.Players.Single()); break;
+                case "REGENT-REMAINING-HEALING": await _runner.AssertRegentRemainingHealingAsync(combat, combat.Players.Single()); break;
+#if OFFLINE_SEARCH_EXPERIMENTS
+                case "NATIVE-HEALING-ALL-ENCOUNTERS":
+                    await _runner.AssertRefinementIncumbentAsync(combat, combat.Players.Single());
+                    await _runner.AssertKnownHealingPolicyAsync(combat, combat.Players.Single());
+                    break;
+                case "REMAINING-HEALING-TAINTED":
+                    var tainted = combat.Players.Single();
+                    foreach (var extra in combat.Enemies.Skip(1).ToArray())
+                        await MegaCrit.Sts2.Core.Commands.CreatureCmd.Escape(extra);
+                    await ClearPlayerPilesAsync(tainted);
+                    await InjectCardAsync(combat, tainted, new() { CardId = "DEFEND_SILENT", Pile = "Hand", AfflictionId = "TAINTED" });
+                    await _runner.AssertRemainingHealingTaintedAsync(combat, tainted);
+                    break;
+                case "COMPONENT-SMART-BOUND": await _runner.AssertComponentSmartBoundAsync(combat, combat.Players.Single()); break;
+                case "POTION-COST-INCUMBENT": await _runner.AssertPotionCostIncumbentAsync(combat, combat.Players.Single()); break;
+                case "ZERO-ALLOWANCE-RELIC-INCUMBENT": await _runner.AssertZeroAllowanceRelicIncumbentAsync(combat, combat.Players.Single()); break;
+                case "PRIMARY-INCUMBENT-REUSE": await _runner.AssertPrimaryIncumbentReuseAsync(combat, combat.Players.Single()); break;
+                case "KNOWN-HEALING-MEMBERS": await _runner.AssertRefinementIncumbentAsync(combat, combat.Players.Single()); break;
+                case "KNOWN-HEALING-OPENING": await _runner.AssertOpeningPlanIncumbentAsync(combat, combat.Players.Single()); break;
+#endif
+                case "KNOWN-HEALING-POLICY": await _runner.AssertKnownHealingPolicyAsync(combat, combat.Players.Single()); break;
+                case "CARD-NOTIFICATION-BOUND": await _runner.AssertCardNotificationBoundAsync(combat, combat.Players.Single()); break;
+                case "HP-LOSS-CLAMP": _runner.AssertHpLossClamping(combat, combat.Players.Single()); break;
+                case "ZERO-CREDIT-GROWTH-PROOF":
+                case "ZERO-CREDIT-GROWTH-PROOF-REGEN":
+                    await _runner.AssertZeroCreditGrowthProofAsync(combat, combat.Players.Single(),
+                        Request.ScenarioId.EndsWith("-REGEN", StringComparison.Ordinal));
+                    break;
+                case "GOLD-HEALING-CALLBACK":
+                    await InjectRelicAsync(combat.Players.Single(), new() { RelicId = "DRAGON_FRUIT" });
+                    await _runner.AssertGoldHealingCallbackAsync(combat, combat.Players.Single());
+                    break;
+                case "GOLD-HEALING-MECHANISMS": await _runner.AssertGoldHealingMechanismsAsync(combat, combat.Players.Single()); break;
+                case "MAX-HP-HEALING-CALLBACKS": await _runner.AssertMaxHpHealingCallbacksAsync(combat, combat.Players.Single()); break;
+                case "RELIC-MAX-HP-HEALING-BOUNDS": await _runner.AssertRelicMaxHpHealingBoundsAsync(combat, combat.Players.Single()); break;
+                case "BATH-TOWEL-HEALING": await _runner.AssertBathTowelHealingAsync(combat, combat.Players.Single()); break;
+                case "FEED-MAX-HP-CAP": await _runner.AssertFeedMaxHpCapAsync(combat, combat.Players.Single()); break;
+                case "HP-MODIFIER-COLLECTIONS":
+                    var player = combat.Players.Single();
+                    await InjectRelicAsync(player, new() { RelicId = "LIZARD_TAIL" });
+                    var before = ContinuationStamp.CaptureLive(combat);
+                    _runner._completedChecks.Add(AssertHpModifierCollections(combat, player));
+                    _runner._completedChecks.Add(AssertProjectedTailLookup(combat, player));
+                    _runner._completedChecks.Add(AssertProjectedSandpitBoundary(combat, player));
+                    if (ContinuationStamp.CaptureLive(combat) != before)
+                        throw new InvalidOperationException("HP modifier contract changed live combat.");
+                    break;
+                case "TURN-POWER-ORDERING": await _runner.AssertTurnPowerOrderingAsync(combat, combat.Players.Single()); break;
+                case "AUTOMATION-CAPTURED-ROOT": await _runner.AssertAutomationRootAsync(combat, combat.Players.Single()); break;
+                case "MELANCHOLY-OSTY-DEATH": await _runner.AssertMelancholyOstyDeathAsync(combat, combat.Players.Single()); break;
+                case "CONSTRUCT-OSTY-RISK": await _runner.AssertConstructOstyRiskAsync(combat, combat.Players.Single()); break;
+                case "SOLO-FORMS-RECAPTURE": await _runner.AssertSoloFormsAsync(combat); break;
+                case "SOLO-SANDPIT-COST": await _runner.AssertSoloSandpitAsync(combat); break;
+                case "SOLO-STEAM-RECAPTURE": await _runner.AssertSoloSteamAsync(combat); break;
+                case "TEAM-POTION-JOINT-EXACT-4":
+                    using (var stop = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+                        await _runner.AssertTeamClosedLossAsync(combat, SolverSearchProfile.Default, stop.Token);
+                    break;
+                default:
+                    if (!Request.ScenarioId.StartsWith("TEAM-POTION-JOINT-", StringComparison.Ordinal))
+                        throw new InvalidOperationException($"Unknown offline contract: {Request.ScenarioId}");
+                    await _runner.AssertTeamPotionSearchAsync(combat);
+                    break;
+            }
+        }
+
         internal string[][] SetupChoices
             => _runner._scenarioBuilder.OfflineGeneratedScenario?.Options.SetupChoices ?? [];
 

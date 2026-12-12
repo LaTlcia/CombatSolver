@@ -74,7 +74,7 @@ internal static partial class CardChoiceSupport
     }
 
     // Inspect native choice shape before playing. Execution-time specs may sample
-    // RNG (Seeker Strike) or consume history produced by OnPlay (Recall).
+    // RNG (Seeker Strike) or consume generated options recorded during OnPlay.
     public static PlanChoiceEffect? GetPotentialEffect(CombatPredictionSimulator simulator, PredictedCard card)
     {
         if (CardChoiceMirrors.TryGetSpec(simulator, card, out CardChoiceSpec registered))
@@ -82,14 +82,14 @@ internal static partial class CardChoiceSupport
         return card.Preview switch
         {
             Abundance or Discovery or Quasar or Splash => PlanChoiceEffect.GenerateToHand,
-            SeekerStrike or KiChant or LockedIn or ArrowStab or Hologram or Graveblast
+            SeekerStrike or KiChant or LockedIn or Hologram or Graveblast
                 or SecretWeapon or SecretTechnique or Wish or Dredge or NeowsFury => PlanChoiceEffect.MoveToHand,
-            Recall or Headbutt or CosmicIndifference or ThinkingAhead or Glimmer or PhotonCut => PlanChoiceEffect.MoveToDrawTop,
+            WahKi or Headbutt or CosmicIndifference or ThinkingAhead or Glimmer or PhotonCut => PlanChoiceEffect.MoveToDrawTop,
             TheHermit or Survivor or Acrobatics or DaggerThrow or Prepared or HiddenDaggers => PlanChoiceEffect.Discard,
             TrueGrit when card.Preview.IsUpgraded => PlanChoiceEffect.Exhaust,
             BurningPact or Scavenge or Purity or Brand or Cleanse => PlanChoiceEffect.Exhaust,
             Armaments when !card.Preview.IsUpgraded => PlanChoiceEffect.Upgrade,
-            Begone or Charge or Guards or Seance => PlanChoiceEffect.Transform,
+            Begone or Charge or Florescence or Guards or Seance => PlanChoiceEffect.Transform,
             DualWield or HeirloomHammer => PlanChoiceEffect.Duplicate,
             Transfigure => PlanChoiceEffect.Modify,
             Nightmare => PlanChoiceEffect.Nightmare,
@@ -130,19 +130,14 @@ internal static partial class CardChoiceSupport
             SeekerStrike => BuildSeekerSpec(simulator, playedCard, owner),
             KiChant => Spec(owner, PlanChoiceEffect.MoveToHand, PileType.Draw, 1,
                 owner.DrawPile.Cards.Take(card.DynamicVars.Cards.IntValue)),
-            Recall => Spec(owner, PlanChoiceEffect.MoveToDrawTop, PileType.Discard, 1,
-                simulator.History.OfType<CombatPredictionCardsSelectedEntry>()
-                    .Last(entry => playedCard.References(entry.Trace?.Source)).Cards.Count > 0 ? discardBeforeResolution : []),
             TheHermit => Spec(owner, PlanChoiceEffect.Discard, PileType.Hand, 1, owner.Hand.Cards),
             LockedIn => Spec(owner, PlanChoiceEffect.MoveToHand, PileType.Draw, 1,
                 owner.DrawPile.Cards.Where(item => item.Preview.Tags.Contains(CardTag.Shoot))),
-            ArrowStab when simulator.AvailableArrows(card.Owner) > 0 && owner.Hand.Cards.Count < simulator.GetMaxHandSize(card.Owner)
-                => Spec(owner, PlanChoiceEffect.MoveToHand, PileType.Discard, 1,
-                    discardBeforeResolution.Where(item => item.Preview.Tags.Contains(CardTag.Shoot))),
             TrueGrit when card.IsUpgraded => Spec(owner, PlanChoiceEffect.Exhaust, PileType.Hand, 1, owner.Hand.Cards),
             Hologram => Spec(owner, PlanChoiceEffect.MoveToHand, PileType.Discard, 1, discardBeforeResolution),
             Graveblast => Spec(owner, PlanChoiceEffect.MoveToHand, PileType.Discard, 1, discardBeforeResolution),
-            Headbutt => Spec(owner, PlanChoiceEffect.MoveToDrawTop, PileType.Discard, 1, discardBeforeResolution),
+            WahKi when simulator.IsEnding || simulator.State.GetCreature(card.Owner.Creature).IsDead => null,
+            Headbutt or WahKi => Spec(owner, PlanChoiceEffect.MoveToDrawTop, PileType.Discard, 1, discardBeforeResolution),
             CosmicIndifference => Spec(owner, PlanChoiceEffect.MoveToDrawTop, PileType.Discard, 1, discardBeforeResolution),
             SecretWeapon => Spec(owner, PlanChoiceEffect.MoveToHand, PileType.Draw, 1,
                 owner.DrawPile.Cards.Where(item => item.Preview.Type == CardType.Attack)),
@@ -168,7 +163,7 @@ internal static partial class CardChoiceSupport
                 owner.Hand.Cards.Where(item => !ReferenceEquals(item, playedCard))),
             Armaments when !card.IsUpgraded => Spec(owner, PlanChoiceEffect.Upgrade, PileType.Hand, 1,
                 owner.Hand.Cards.Where(item => item.Preview.IsUpgradable)),
-            Begone => Spec(owner, PlanChoiceEffect.Transform, PileType.Hand, 1, owner.Hand.Cards),
+            Begone or Florescence => Spec(owner, PlanChoiceEffect.Transform, PileType.Hand, 1, owner.Hand.Cards),
             Charge => Spec(owner, PlanChoiceEffect.Transform, PileType.Draw,
                 card.DynamicVars.Cards.IntValue, owner.DrawPile.Cards),
             Guards => RangeSpec(owner, PlanChoiceEffect.Transform, PileType.Hand,
@@ -1030,7 +1025,7 @@ internal static partial class CardChoiceSupport
         }
     }
 
-    private static IReadOnlyList<PlanCardToken> ToTokens(
+    internal static IReadOnlyList<PlanCardToken> ToTokens(
         IReadOnlyList<PredictedCard> selected,
         IReadOnlyList<PredictedCard> options,
         IReadOnlyList<PredictedCard> source,

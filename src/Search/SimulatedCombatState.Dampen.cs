@@ -32,11 +32,11 @@ internal sealed partial class SimulatedCombatState
             if (!card.Preview.IsUpgraded)
                 continue;
             _dampenOriginalUpgrades.Add(card, card.Preview.CurrentUpgradeLevel);
-            card.MutablePreview.DowngradeInternal();
+            card.MutablePreview.RemoveAllUpgradesInternal();
         }
     }
 
-    public void RemoveDampenCaster(Creature caster)
+    public void RemoveDampenCaster(CombatPredictionSimulator simulator, Creature caster)
     {
         if (_dampenCasters == null)
             return;
@@ -56,11 +56,11 @@ internal sealed partial class SimulatedCombatState
             if (_dampenCasters.Any(entry => entry.Target == target))
                 continue;
             SetAmount<DampenPower>(target, 0);
-            RestoreDampenedCards(target);
+            RestoreDampenedCards(simulator, target);
         }
     }
 
-    private void RestoreDampenedCards(Creature target)
+    private void RestoreDampenedCards(CombatPredictionSimulator simulator, Creature target)
     {
         if (_dampenOriginalUpgrades == null)
             return;
@@ -68,11 +68,9 @@ internal sealed partial class SimulatedCombatState
                      .Where(entry => entry.Key.Preview.Owner.Creature == target)
                      .ToArray())
         {
-            while (card.Preview.CurrentUpgradeLevel < level)
-            {
-                card.MutablePreview.UpgradeInternal();
-                card.MutablePreview.FinalizeUpgradeInternal();
-            }
+            for (int restored = 0; restored < level && card.Preview.IsUpgradable; restored++)
+                if (!simulator.Upgrade(card))
+                    break;
             _dampenOriginalUpgrades.Remove(card);
         }
     }

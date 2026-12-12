@@ -1,4 +1,5 @@
 using MegaCrit.Sts2.Core.Entities.Creatures;
+using MegaCrit.Sts2.Core.Localization.DynamicVars;
 using MegaCrit.Sts2.Core.Entities.Powers;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Cards;
@@ -7,9 +8,6 @@ using MegaCrit.Sts2.Core.ValueProps;
 using CombatSolver.Engine.InCombat.Simulation;
 using CombatSolver.Engine.Common;
 using MegaCrit.Sts2.Core.Entities.Cards;
-using MegaCrit.Sts2.Core.Localization.DynamicVars;
-using MegaCrit.Sts2.Core.Platform;
-using MegaCrit.Sts2.Core.Runs;
 using CombatSolver.Engine.InCombat.Mirrors;
 
 namespace CombatSolver;
@@ -156,13 +154,6 @@ internal static class CardEffectSpecRegistry
                             effectTarget,
                             amount,
                             owner);
-                        if (effect.PowerType == typeof(KnockdownPower)
-                            && combat.GetPower<KnockdownPower>(effectTarget) is { } knockdown)
-                        {
-                            ((StringVar)knockdown.DynamicVars["Applier"]).StringValue = PlatformUtil.GetPlayerName(
-                                RunManager.Instance.NetService.Platform,
-                                playedCard.Preview.Owner.NetId);
-                        }
                         break;
                     }
                     case CardEffectTarget.AllEnemies:

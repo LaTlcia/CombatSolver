@@ -149,152 +149,120 @@ internal sealed partial class CombatPredictionSimulator
         if (HasPendingChoice)
             return false;
 
-        HookMirrors.BeforeDamageReceived(
-            this,
-            originalTarget,
-            modifiedAmount,
-            props,
-            dealer,
-            cardSource);
-        if (HasPendingChoice)
-            return false;
+        HookMirrors.BeforeDamageReceived(this, originalTarget, modifiedAmount, props, dealer, cardSource);
+        if (HasPendingChoice) return false;
 
-        var blockTarget = originalTarget.PetOwner?.Creature ?? originalTarget;
-        var blockTargetState = State.GetCreature(blockTarget);
-        var preBlockTarget = ModifyPreBlockDamageTargetMirrors.Resolve(this, originalTarget, amount, props, dealer);
-        decimal damageRemaining = modifiedAmount;
-        DamageResult? preBlockResult = null;
-        if (preBlockTarget is not null)
+        var (original, preBlock, blockRedirect, redirected, beforeModifiers, firstModifiers, secondModifiers) =
+            CalculateDamageResults(originalTarget, modifiedAmount, props, dealer, cardSource, DamagePreviewTiming.None);
+        if (HasPendingChoice) return false;
+        if (originalTarget.IsPlayer && dealer?.Side == CombatSide.Enemy && props.IsPoweredAttack()
+            && !props.HasFlag(ValueProp.Unblockable) && State.CombatState is ICombatPredictionCardEventSink attacks)
+            attacks.RecordIncomingAttack(originalTarget, preBlock?.OverkillDamage ?? (int)modifiedAmount);
+        if (preBlock != null) ApplyLoss(preBlock, "pre_block_damage");
+        if (blockRedirect != null) State.GetCreature(blockRedirect.Receiver).DamageBlock(blockRedirect.BlockedDamage, props);
+        originalTargetState.DamageBlock(original.BlockedDamage, props);
+        HookMirrors.AfterModifyingHpLostBeforeOsty(this, beforeModifiers);
+        if (HasPendingChoice) return false;
+        if (redirected != null) ApplyLoss(redirected, "damage");
+        HookMirrors.AfterModifyingHpLostAfterOsty(this, firstModifiers);
+        if (HasPendingChoice) return false;
+        ApplyLoss(original, redirected is null ? "damage" : "redirected_damage");
+        HookMirrors.AfterModifyingHpLostAfterOsty(this, secondModifiers);
+        if (HasPendingChoice) return false;
+
+        // DamageResults.AllResults enumerates the original receiver first.
+        if (blockRedirect == null && preBlock == null && redirected == null)
+            results = [original];
+        else
         {
-            decimal hpLoss = HookMirrors.ModifyHpLost(this, originalTarget, damageRemaining, props,
-                dealer, cardSource, HpLossHookPhase.BeforeWuppy, out _);
-            var petState = State.GetCreature(preBlockTarget);
-            int petHpBefore = petState.CurrentHp;
-            preBlockResult = petState.LoseHp(hpLoss, props);
-            preBlockResult.IntendedHpLoss = (int)damageRemaining;
-            preBlockResult.OriginalTarget = originalTarget;
-            damageRemaining = preBlockResult.OverkillDamage;
-            ActionRelicTriggers?.RecordHealth("pre_block_damage", preBlockTarget.CombatId, source,
-                amount, hpLoss, petHpBefore, petState.CurrentHp);
+            List<DamageResult> all = [original];
+            if (blockRedirect != null) all.Add(blockRedirect);
+            if (preBlock != null) all.Add(preBlock);
+            if (redirected != null) all.Add(redirected);
+            results = all;
         }
-        var blockedDamage = blockTargetState.DamageBlock(damageRemaining, props);
-        damageRemaining = Math.Max(damageRemaining - blockedDamage, 0m);
-
-        var unblockedDamage = HookMirrors.ModifyHpLost(
-            this,
-            originalTarget,
-            damageRemaining,
-            props,
-            dealer,
-            cardSource,
-            HpLossHookPhase.BeforeOsty,
-            out _);
-        if (HasPendingChoice)
-            return false;
-
-        var unblockedDamageTarget = Hook.ModifyUnblockedDamageTarget(
-            State.CombatState,
-            originalTarget,
-            unblockedDamage,
-            props,
-            dealer);
-        if (HasPendingChoice)
-            return false;
-
-        unblockedDamage = HookMirrors.ModifyHpLost(
-            this,
-            unblockedDamageTarget,
-            unblockedDamage,
-            props,
-            dealer,
-            cardSource,
-            HpLossHookPhase.AfterOsty,
-            out var afterOstyModifiers);
-        HookMirrors.AfterModifyingHpLostAfterOsty(this, afterOstyModifiers);
-        if (HasPendingChoice)
-            return false;
-
-        var unblockedDamageTargetState = State.GetCreature(unblockedDamageTarget);
-        int hpBefore = unblockedDamageTargetState.CurrentHp;
-        var unblockedDamageResult = unblockedDamageTargetState.LoseHp(unblockedDamage, props);
-        unblockedDamageResult.IntendedHpLoss = (int)damageRemaining;
-        unblockedDamageResult.OriginalTarget = originalTarget;
-        ActionRelicTriggers?.RecordHealth("damage", unblockedDamageTarget.CombatId, source,
-            amount, unblockedDamage, hpBefore, unblockedDamageTargetState.CurrentHp);
-        var wasBlockBroken = originalTargetState.Block <= 0 && blockedDamage > 0m;
-        var wasFullyBlocked = !props.HasFlag(ValueProp.Unblockable) &&
-            (blockedDamage > 0m || originalTargetState.Block > 0) &&
-            (int)unblockedDamage == 0;
-
-        if (originalTarget == unblockedDamageTarget)
+        foreach (var result in results)
         {
-            unblockedDamageResult.BlockedDamage = (int)blockedDamage;
-            unblockedDamageResult.WasBlockBroken = wasBlockBroken;
-            unblockedDamageResult.WasFullyBlocked = wasFullyBlocked;
-            RecordPreBlockDamage();
-            History.DamageReceived(
-                unblockedDamageResult.Receiver,
-                dealer,
-                unblockedDamageResult,
-                cardSource,
-                source);
-            if (State.CombatState is ICombatPredictionCardEventSink directEventSink)
-                directEventSink.RecordDamageReceived(unblockedDamageResult.Receiver, dealer, unblockedDamageResult);
-            results = preBlockResult is null ? [unblockedDamageResult] : [preBlockResult, unblockedDamageResult];
-            return true;
+            History.DamageReceived(result.Receiver, dealer, result, cardSource, source);
+            if (State.CombatState is ICombatPredictionCardEventSink sink)
+                sink.RecordDamageReceived(result.Receiver, dealer, result);
         }
-
-        var originalTargetDamage = HookMirrors.ModifyHpLost(
-            this,
-            originalTarget,
-            unblockedDamageResult.OverkillDamage,
-            props,
-            dealer,
-            cardSource,
-            HpLossHookPhase.AfterOsty,
-            out var redirectedAfterOstyModifiers);
-        HookMirrors.AfterModifyingHpLostAfterOsty(this, redirectedAfterOstyModifiers);
-        if (HasPendingChoice)
-            return false;
-
-        int redirectedHpBefore = originalTargetState.CurrentHp;
-        var damageResult = originalTargetDamage > 0m
-            ? originalTargetState.LoseHp(originalTargetDamage, props)
-            : new DamageResult(originalTarget, props);
-        ActionRelicTriggers?.RecordHealth("redirected_damage", originalTarget.CombatId, source,
-            unblockedDamageResult.OverkillDamage, originalTargetDamage, redirectedHpBefore, originalTargetState.CurrentHp);
-        damageResult.BlockedDamage = (int)blockedDamage;
-        damageResult.WasBlockBroken = wasBlockBroken;
-        damageResult.WasFullyBlocked = wasFullyBlocked;
-        damageResult.IntendedHpLoss = unblockedDamageResult.OverkillDamage;
-        RecordPreBlockDamage();
-        History.DamageReceived(
-            unblockedDamageResult.Receiver,
-            dealer,
-            unblockedDamageResult,
-            cardSource,
-            source);
-        if (State.CombatState is ICombatPredictionCardEventSink eventSink)
-            eventSink.RecordDamageReceived(unblockedDamageResult.Receiver, dealer, unblockedDamageResult);
-        History.DamageReceived(
-            damageResult.Receiver,
-            dealer,
-            damageResult,
-            cardSource,
-            source);
-        if (State.CombatState is ICombatPredictionCardEventSink redirectedEventSink)
-            redirectedEventSink.RecordDamageReceived(damageResult.Receiver, dealer, damageResult);
-        results = preBlockResult is null ? [unblockedDamageResult, damageResult]
-            : [preBlockResult, unblockedDamageResult, damageResult];
         return true;
 
-        void RecordPreBlockDamage()
+        void ApplyLoss(DamageResult result, string kind)
         {
-            if (preBlockResult is null) return;
-            History.DamageReceived(preBlockResult.Receiver, dealer, preBlockResult, cardSource, source);
-            if (State.CombatState is ICombatPredictionCardEventSink sink)
-                sink.RecordDamageReceived(preBlockResult.Receiver, dealer, preBlockResult);
+            var state = State.GetCreature(result.Receiver);
+            int before = state.CurrentHp;
+            state.CurrentHp = Math.Max(0, before - result.UnblockedDamage);
+            ActionRelicTriggers?.RecordHealth(kind, result.Receiver.CombatId, source,
+                amount, result.UnblockedDamage, before, state.CurrentHp);
         }
+    }
+
+    internal readonly record struct HitResults(DamageResult Original, DamageResult? PreBlock,
+        DamageResult? BlockRedirect, DamageResult? Redirected, IReadOnlyList<AbstractModel> BeforeModifiers,
+        IReadOnlyList<AbstractModel> FirstModifiers, IReadOnlyList<AbstractModel> SecondModifiers);
+
+    // CreatureCmd.GetDamageResults. Forecast overrides only affect this hit, never branch HP or block.
+    internal HitResults CalculateDamageResults(Creature originalTarget, decimal modifiedAmount, ValueProp props,
+        Creature? dealer, PredictedCard? cardSource, DamagePreviewTiming timing,
+        int? hp = null, int? block = null, int? wuppyHp = null, int? ostyHp = null,
+        Func<AbstractModel, bool>? filter = null)
+    {
+        var originalTargetState = State.GetCreature(originalTarget);
+        var blockTarget = originalTarget.PetOwner?.Creature ?? originalTarget;
+        var blockState = State.GetCreature(blockTarget);
+        var preBlockTarget = ModifyPreBlockDamageTargetMirrors.Resolve(this, originalTarget, modifiedAmount, props, dealer, wuppyHp == 0);
+        decimal remaining = modifiedAmount;
+        DamageResult? preBlock = null;
+        if (preBlockTarget is not null)
+        {
+            decimal petLoss = HookMirrors.ModifyHpLost(this, originalTarget, remaining, props,
+                dealer, cardSource, timing, HpLossHookPhase.BeforeWuppy, out _, filter);
+            var pet = State.GetCreature(preBlockTarget);
+            preBlock = pet.CalculateLoss(petLoss, props, wuppyHp ?? pet.CurrentHp);
+            preBlock.IntendedHpLoss = (int)remaining;
+            preBlock.OriginalTarget = originalTarget;
+            remaining = preBlock.OverkillDamage;
+        }
+        decimal blocked = props.HasFlag(ValueProp.Unblockable) ? 0m : Math.Min(block ?? blockState.Block, remaining);
+        remaining = Math.Max(0m, remaining - blocked);
+        decimal loss = HookMirrors.ModifyHpLost(this, originalTarget, remaining, props,
+            dealer, cardSource, timing, HpLossHookPhase.BeforeOsty, out var beforeModifiers, filter);
+        var receiver = ModifyUnblockedDamageTargetMirrors.Resolve(this, originalTarget, loss, props, dealer, ostyHp == 0);
+        loss = HookMirrors.ModifyHpLost(this, receiver, loss, props,
+            dealer, cardSource, timing, HpLossHookPhase.AfterOsty, out var firstModifiers, filter);
+
+        var receivingState = State.GetCreature(receiver);
+        DamageResult first = receivingState.CalculateLoss(loss, props,
+            (receiver == originalTarget ? hp : ostyHp) ?? receivingState.CurrentHp);
+        first.OriginalTarget = originalTarget;
+        first.IntendedHpLoss = (int)remaining;
+        DamageResult original = first;
+        DamageResult? redirected = null;
+        DamageResult? blockRedirect = null;
+        IReadOnlyList<AbstractModel> secondModifiers = [];
+        if (receiver != originalTarget)
+        {
+            redirected = first;
+            decimal overflow = HookMirrors.ModifyHpLost(this, originalTarget, first.OverkillDamage, props,
+                dealer, cardSource, timing, HpLossHookPhase.AfterOsty, out secondModifiers, filter);
+            original = originalTargetState.CalculateLoss(overflow, props, hp ?? originalTargetState.CurrentHp);
+            original.IntendedHpLoss = first.OverkillDamage;
+        }
+        original.BlockedDamage = (int)blocked;
+        original.WasBlockBroken = blocked > 0 && (block ?? originalTargetState.Block) <= blocked;
+        original.WasFullyBlocked = !props.HasFlag(ValueProp.Unblockable)
+            && (blocked > 0 || (block ?? originalTargetState.Block) > 0) && (int)loss == 0;
+        if (redirected is null && blockTarget != originalTarget)
+        {
+            blockRedirect = new DamageResult(blockTarget, props)
+            {
+                BlockedDamage = (int)blocked, IntendedHpLoss = first.OverkillDamage,
+                WasBlockBroken = original.WasBlockBroken, WasFullyBlocked = original.WasFullyBlocked,
+            };
+        }
+        return new(original, preBlock, blockRedirect, redirected, beforeModifiers, firstModifiers, secondModifiers);
     }
 
     // Mirrors the post-target DamageResult processing in CreatureCmd.Damage.
@@ -404,7 +372,9 @@ internal sealed partial class CombatPredictionSimulator
         bool wasAlive = creatureState.IsAlive;
         if (currentHp > 0)
         {
-            creatureState.LoseHp(currentHp, ValueProp.Unblockable | ValueProp.Unpowered);
+            var removed = creatureState.LoseHp(currentHp, ValueProp.Unblockable | ValueProp.Unpowered);
+            if (creature.Side == CombatSide.Player && State.CombatState is ICombatPredictionCardEventSink costs)
+                costs.RecordDirectKillHpLost(creature, removed.UnblockedDamage);
             HookMirrors.AfterCurrentHpChanged(this, creature, -currentHp);
             if (HasPendingChoice)
                 return false;
@@ -441,7 +411,7 @@ internal sealed partial class CombatPredictionSimulator
                 return false;
 
             // AfterDeath can revive a retained enemy before the attack's remaining effects.
-            if (creature.Side == CombatSide.Enemy && creatureState.IsAlive
+            if (!creatureState.DefersDeathCleanup && creature.Side == CombatSide.Enemy && creatureState.IsAlive
                 && State.CombatState is SimulatedCombatState revivedCombat)
                 revivedCombat.RemovePowersAfterDeath(creature);
 
@@ -449,12 +419,9 @@ internal sealed partial class CombatPredictionSimulator
                 .Where(c => State.GetCreature(c).IsAlive)
                 .ToArray();
 
-            if (shouldRemoveFromCombat && creature.Side == CombatSide.Enemy && State.Enemies.Contains(creature))
-            {
-                // Vanilla also checks creature.Monster.IsPerformingMove here, which is omitted in the simulator
-                // because we do not simulate monster moves.
+            if (!creatureState.DefersDeathCleanup && shouldRemoveFromCombat
+                && creature.Side == CombatSide.Enemy && State.Enemies.Contains(creature))
                 State.RemoveCreature(creature);
-            }
 
             bool isPrimaryEnemy = State.CombatState is ICombatPredictionCreatureSemantics primarySemantics
                 ? primarySemantics.IsPrimaryEnemy(creature)
@@ -508,7 +475,8 @@ internal sealed partial class CombatPredictionSimulator
     // Mirrors the player-death flow in CreatureCmd.KillWithoutCheckingWinCondition.
     private bool HandlePlayerDeath(Player player)
     {
-        if (State.CombatState is SimulatedCombatState combat)
+        var creatureState = State.GetCreature(player.Creature);
+        if (!creatureState.DefersDeathCleanup && State.CombatState is SimulatedCombatState combat)
             combat.RemovePowersAfterDeath(player.Creature);
 
         var playerState = State.GetPlayerCombatState(player);
@@ -520,7 +488,7 @@ internal sealed partial class CombatPredictionSimulator
                 return false;
         }
 
-        playerState.HooksActive = false;
+        if (!creatureState.IsAttacking) DeactivatePlayerHooks(player);
 
         // Mirrors CombatManager.HandlePlayerDeath, which is only called when not all players are dead.
         if (!State.Players.All(p => State.GetCreature(p.Creature).IsDead))

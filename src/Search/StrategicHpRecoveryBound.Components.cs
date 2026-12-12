@@ -22,9 +22,13 @@ internal static partial class StrategicHpRecoveryBound
     // component below has an explicit review; assembly membership is never sufficient.
     private static readonly Guid ComponentAuditMvid = new("ad562b4e-7352-4ca2-ae45-0ff44cd284bc");
     private static readonly Guid ComponentAuditHotfixMvid = new("101ed96a-a88b-482f-9ea5-9b8f1ad4f4fe");
+    // v0.115.0 retains the 81 native health sources. All 616 eligible types in the
+    // nine checked pools remain covered, including the conservative Basic superset.
+    private static readonly Guid ComponentAudit115Mvid = new("28a8de2d-31d6-4d10-8f3c-1ca84787b1b3");
 
     internal static bool IsAuditedComponentNativeMvid(Guid mvid)
-        => mvid == ComponentAuditMvid || mvid == ComponentAuditHotfixMvid;
+        => mvid == ComponentAuditMvid || mvid == ComponentAuditHotfixMvid || mvid == ComponentAudit115Mvid;
+
     // Audited in sts2-0.113-healing-audit.json: these sources add enemy attributes,
     // player debuffs and harmful statuses. Generated sources still pass ComponentPower/Card.
     private static readonly FrozenSet<Type> ComponentModeSources = new Type[]
@@ -102,7 +106,9 @@ internal static partial class StrategicHpRecoveryBound
     }.ToFrozenSet();
 
     private static bool ComponentEnemy(Type type, bool useReviewedSources)
-        => ComponentEnemies.Contains(type) || useReviewedSources && type == typeof(TheInsatiable);
+        => ComponentEnemies.Contains(type) || useReviewedSources && (type == typeof(TheInsatiable)
+            // v0.115.0 Oil Spray, Slam and Rage only attack, apply Weak or grant self Strength.
+            || type == typeof(SludgeSpinner) && type.Module.ModuleVersionId == ComponentAudit115Mvid);
 
     private static bool ComponentRelic(Type type, bool useReviewedSources)
         => ComponentRelics.Contains(type) || useReviewedSources && ReviewedComponentRelics.Contains(type);
@@ -162,8 +168,7 @@ internal static partial class StrategicHpRecoveryBound
         SimulatedCombatState combat = (SimulatedCombatState)simulator.State.CombatState;
         if (combat.RootHealingCallbackRejection is { } callbackRejection)
             return callbackRejection;
-        if (typeof(CardModel).Module.ModuleVersionId != ComponentAuditMvid
-            && typeof(CardModel).Module.ModuleVersionId != ComponentAuditHotfixMvid)
+        if (!IsAuditedComponentNativeMvid(typeof(CardModel).Module.ModuleVersionId))
             return "native-version";
         if (combat.Players.Count != 1)
             return "player-count";

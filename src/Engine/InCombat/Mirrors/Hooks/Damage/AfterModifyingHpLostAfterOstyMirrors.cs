@@ -49,3 +49,19 @@ internal static class AfterModifyingHpLostAfterOstyMirrors
 internal sealed class AfterModifyingHpLostMirrorContext : CombatMirrorContext
 {
 }
+
+internal static class AfterModifyingHpLostBeforeOstyMirrors
+{
+    private static readonly Registry Registry = new(
+        MirrorMethodSpec.Hook(nameof(AbstractModel.AfterModifyingHpLostBeforeOsty), []));
+
+    static AfterModifyingHpLostBeforeOstyMirrors()
+    {
+        // Both native callbacks only flash their power.
+        Registry.RegisterIgnored<HardToKillPower>();
+        Registry.RegisterIgnored<HardenedShellPower>();
+    }
+
+    internal static void Invoke(AbstractModel modifier, AfterModifyingHpLostMirrorContext context)
+        => Registry.Invoke(modifier, context);
+}

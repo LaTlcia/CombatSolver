@@ -27,7 +27,7 @@ internal sealed partial class UnattendedTestRunner
             var initial = CaptureSimulated(parent, (SimulatedCombatState)parent.State.CombatState, player, enemy);
             var child = parent.Fork();
             var shadow = (SimulatedCombatState)child.State.CombatState;
-            var move = shadow.CurrentMonsterMoves().Single(candidate => candidate.Owner == enemy);
+            var move = shadow.CurrentMonsterMove(enemy);
             var request = new KnowledgeDemonChoiceRequest(enemy, counter,
                 $"KNOWLEDGE_DEMON:{enemy.CombatId}:{counter}", ["DISINTEGRATION"]);
             var choice = KnowledgeDemonChoiceSupport.BuildChoices(request, SolverDisplayNames.Capture(combat)).Single();

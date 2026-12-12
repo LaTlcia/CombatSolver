@@ -1,5 +1,6 @@
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Monsters;
 using MegaCrit.Sts2.Core.MonsterMoves.MonsterMoveStateMachine;
 using MegaCrit.Sts2.Core.MonsterMoves.Intents;
 using CombatSolver.Engine.InCombat.Simulation;
@@ -11,17 +12,12 @@ internal sealed partial class SimulatedCombatState
 {
     private ForkableDictionary<Creature, BranchMonsterAiState>? _monsterAiStates;
 
-    public IReadOnlyList<ForecastMove> CurrentMonsterMoves()
-    {
-        List<ForecastMove> moves = new(Enemies.Count);
-        foreach (Creature enemy in Enemies)
-        {
-            if (enemy.Monster == null)
-                continue;
-            moves.Add(CurrentMonsterMove(enemy));
-        }
-        return moves;
-    }
+    // Slots can be reordered after a summon. Preserve the old tie-break only on exact ties.
+    internal bool PrecedesInKnownRoster(Creature first, Creature second)
+        => _knownEnemies.IndexOf(first) < _knownEnemies.IndexOf(second);
+
+    internal MonsterAttackView CurrentAttacks(Creature creature)
+        => BranchMonsterAi.Attacks(GetMonsterAiState(creature), this);
 
     public ForecastMove CurrentMonsterMove(Creature creature)
     {
@@ -191,6 +187,8 @@ internal sealed partial class SimulatedCombatState
             fingerprint.Add('M');
             fingerprint.Add(enemy.CombatId ?? uint.MaxValue);
             fingerprint.Add(state.Current.Id);
+            fingerprint.Add(FollowUp(state.Current));
+            fingerprint.Add(state.Current.MustPerformOnceBeforeTransitioning);
             fingerprint.Add(state.KnowledgeDemonCurseCounter);
             fingerprint.Add(state.NeedsInitialRoll);
             fingerprint.Add(state.StateLog.Count);
@@ -199,13 +197,25 @@ internal sealed partial class SimulatedCombatState
         }
     }
 
+    private static string FollowUp(MoveState move) => move.FollowUpState?.Id ?? move.FollowUpStateId ?? "";
+
+    internal static void AppendMove(StringBuilder text, MoveState move, int? pressure)
+    {
+        text.Append('|').Append(move.Id).Append('>').Append(FollowUp(move))
+            .Append('/').Append(move.MustPerformOnceBeforeTransitioning ? 1 : 0);
+        if (pressure.HasValue) text.Append("/gun=").Append(pressure.Value);
+    }
+
     public void AppendPredictedMonsterAiContinuation(StringBuilder text)
     {
         for (int index = 0; index < Enemies.Count; index++)
         {
-            BranchMonsterAiState state = GetMonsterAiState(Enemies[index]);
-            text.Append(";AI").Append(index).Append('=')
-                .Append(string.Join(',', state.StateLog));
+            Creature enemy = Enemies[index];
+            BranchMonsterAiState state = GetMonsterAiState(enemy);
+            text.Append(";AI").Append(index).Append('=').AppendJoin(',', state.StateLog);
+            AppendMove(text, state.Current, enemy.Monster is WaterfallGiant
+                ? GetMonsterStaticInt(enemy, "_currentPressureGunDamage") + (_pressureGunBonus?.GetValueOrDefault(enemy) ?? 0)
+                : null);
         }
     }
 
@@ -214,8 +224,10 @@ internal sealed partial class SimulatedCombatState
         for (int index = 0; index < enemies.Count; index++)
         {
             text.Append(";AI").Append(index).Append('=');
-            if (enemies[index].Monster?.MoveStateMachine is { } machine)
-                text.Append(string.Join(',', machine.StateLog.Select(state => state.Id)));
+            if (enemies[index].Monster is not { MoveStateMachine: { } machine } monster) continue;
+            text.AppendJoin(',', machine.StateLog.Select(state => state.Id));
+            if (monster.NextMove is { } move)
+                AppendMove(text, move, monster is WaterfallGiant giant ? giant._currentPressureGunDamage : null);
         }
     }
 }

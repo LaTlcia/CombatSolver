@@ -20,6 +20,19 @@ internal sealed partial class SimulatedCombatState
         (_lastAttackThisTurn ??= [])[card.Preview.Owner] = card;
     }
 
+    private void CaptureHistoryCourseAttack(CombatPredictionSimulator simulator, Player player)
+    {
+        if (!RelicsOf(player).OfType<HistoryCourse>().Any(relic => !relic.IsMelted))
+            return;
+        var latest = _rootHistory.CardPlaysFinished.LastOrDefault(entry =>
+            entry.CardPlay.Player == player && entry.HappenedThisTurn(this)
+            && entry.CardPlay.Card.Type == CardType.Attack && !entry.CardPlay.Card.IsDupe);
+        if (latest == null) return;
+        var card = latest.CardPlay.Card;
+        (_lastAttackThisTurn ??= [])[player] = simulator.State.FindCard(card)
+            ?? PredictedCard.FromGenerated(PredictionUtils.CloneCardStateForSimulation(card));
+    }
+
     public void CommitHistoryCourseTurn(Player player)
     {
         _lastAttackPreviousTurn ??= [];

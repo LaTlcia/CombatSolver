@@ -867,26 +867,29 @@ internal sealed partial class CombatBeamSolver
             throw new InvalidOperationException("已签发的循环出口票据无法继续推进。");
     }
 
+    private int TranspositionEntryCount => _run.Transpositions.Count + _run.ExpandedTranspositions.Count
+#if OFFLINE_SEARCH_EXPERIMENTS
+        + (_run.BossTempo?.Expanded.Count ?? 0)
+#endif
+        ;
+
     /// <summary>两张转置表共用条目预算；已有状态的支配标签继续更新。</summary>
     private bool AtTranspositionEntryLimit()
-        => policy.TranspositionEntryLimit > 0
-            && _run.Transpositions.Count + _run.ExpandedTranspositions.Count
-                + (_run.BossTempo?.Expanded.Count ?? 0)
-                >= policy.TranspositionEntryLimit;
+        => policy.TranspositionEntryLimit > 0 && TranspositionEntryCount >= policy.TranspositionEntryLimit;
 
     private void ObserveTranspositionEntries()
-        => _run.TranspositionDiagnostics.ObserveEntries(
-            _run.Transpositions.Count + _run.ExpandedTranspositions.Count + (_run.BossTempo?.Expanded.Count ?? 0),
-            policy.TranspositionEntryLimit, _run.Expanded);
+        => _run.TranspositionDiagnostics.ObserveEntries(TranspositionEntryCount, policy.TranspositionEntryLimit, _run.Expanded);
 
     private bool TryAcceptTransposition(SearchNode candidate)
     {
+#if OFFLINE_SEARCH_EXPERIMENTS
         if (policy.BossTempoSearch != null)
         {
             ObserveSearchPath(candidate, SearchPathObservationStage.AdmissionTransposition,
                 "tempo_deferred_until_discrepancy_assignment");
             return true;
         }
+#endif
         // Scheduling obligations are deliberately bounded elsewhere. A normal route at the
         // same simulator state cannot inherit their exact pattern/envelope history, so it must
         // not erase the probe before the obligation reaches the frontier.
@@ -943,8 +946,10 @@ internal sealed partial class CombatBeamSolver
 
     private bool TryMarkExpandedState(SearchNode node)
     {
+#if OFFLINE_SEARCH_EXPERIMENTS
         if (policy.BossTempoSearch != null)
             return TryMarkTempoExpanded(node);
+#endif
         if (node.PendingCycleExitObservation != null)
         {
             SearchReplayEvidence.PublishCandidateFailure(policy.Diagnostics, node, "expansion_admission_frontier");
@@ -1038,9 +1043,9 @@ internal sealed partial class CombatBeamSolver
             yield return (-1, null);
     }
 
-    private static IReadOnlyList<PlanCardChoice>? ActionChoicesForReplay(PlanAction action)
+    internal static IReadOnlyList<PlanCardChoice>? ActionChoicesForReplay(PlanAction action)
     {
-        List<PlanCardChoice> choices = [.. action.GetActionChoicesInExecutionOrder()];
+        IReadOnlyList<PlanCardChoice> choices = action.GetActionChoicesInExecutionOrder();
         // AdvanceRound owns the choices after a card requests the end of the turn.
         // This cursor ends at the card boundary, before that round transition starts.
         return choices.Count == 0 ? null : choices;

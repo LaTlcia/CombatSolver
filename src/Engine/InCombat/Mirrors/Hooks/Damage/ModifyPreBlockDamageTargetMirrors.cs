@@ -19,8 +19,9 @@ internal static class ModifyPreBlockDamageTargetMirrors
                 && c.Props.IsPoweredAttack() ? power.Owner : c.Target);
 
     internal static Creature? Resolve(CombatPredictionSimulator simulator, Creature originalTarget,
-        decimal amount, ValueProp props, Creature? dealer)
+        decimal amount, ValueProp props, Creature? dealer, bool exhausted = false)
     {
+        if (exhausted) return null;
         var context = new Context { Simulator = simulator, OriginalTarget = originalTarget,
             Amount = amount, Props = props, Dealer = dealer };
         foreach (var listener in simulator.State.IterateHookListeners())

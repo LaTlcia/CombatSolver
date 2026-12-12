@@ -45,6 +45,9 @@ internal static class TheftEncounterStrategy
             && combat.Encounter is GremlinMercNormal
             && combat.EscapedCreatures.Any(static creature => creature.Monster is FatGremlin);
 
+    internal static bool IsHopper(CombatState state) => state.Encounter is ThievingHopperWeak
+        || state.Creatures.Any(c => c.Monster is ThievingHopper);
+
     public static bool IsApplicable(CombatState state)
         => state.Encounter?.Id.Entry is "GREMLIN_MERC_NORMAL" or "THIEVING_HOPPER_WEAK"
             || state.Creatures.Any(creature => creature.Monster is GremlinMerc or ThievingHopper or FatGremlin);

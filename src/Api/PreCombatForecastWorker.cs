@@ -174,6 +174,8 @@ internal static partial class PreCombatForecastWorker
         string requestId = Guid.NewGuid().ToString("N");
         string? diagnosticLogPath = null;
         bool gateEntered = false;
+        SearchWorkLease? cpu = null;
+        CancellationTokenRegistration preemption = default;
         CancellationToken callerToken = cancellationToken;
         using CancellationTokenSource requestCancellation = CancellationTokenSource.CreateLinkedTokenSource(callerToken);
         using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(requestCancellation.Token);
@@ -187,6 +189,11 @@ internal static partial class PreCombatForecastWorker
                 _activeRequestCancellation = requestCancellation;
             Interlocked.Exchange(ref _workerBusy, 1);
             CancelIdleShutdown();
+            cpu = await SearchWorkScheduler.AcquireAsync(SearchWorkKind.PreviewNextCombat, cancellationToken).ConfigureAwait(false);
+            preemption = cpu.Token.Register(() =>
+            {
+                if (cpu.Retiring) requestCancellation.Cancel();
+            });
             SetIdleWorkerLifetime(options.WorkerIdleTimeoutMilliseconds);
 
             string runtimeRoot = RuntimeRoot(snapshot.GameRoot);
@@ -380,6 +387,8 @@ internal static partial class PreCombatForecastWorker
         }
         finally
         {
+            preemption.Dispose();
+            cpu?.Dispose();
             if (gateEntered)
             {
                 lock (RequestCancellationSync)
@@ -400,6 +409,8 @@ internal static partial class PreCombatForecastWorker
         {
             Interlocked.Exchange(ref _workerBusy, 1);
             CancelIdleShutdown();
+            using var cpu = await SearchWorkScheduler.AcquireAsync(SearchWorkKind.PreviewNextCombat, cancellationToken).ConfigureAwait(false);
+            cancellationToken = cpu.Token;
             SetIdleWorkerLifetime(idleTimeoutMilliseconds);
             StopCurrentSession();
             string runtimeRoot = RuntimeRoot(snapshot.GameRoot);
@@ -506,9 +517,21 @@ internal static partial class PreCombatForecastWorker
             cancellationToken.ThrowIfCancellationRequested();
             if (_shuttingDown)
                 throw new OperationCanceledException("The main game is exiting.");
+            Process? process = null;
+            var memory = WorkerProcess.Budget.TryReserve(() => WorkerProcess.SampleResidentBytes(Volatile.Read(ref process)))
+                ?? throw new InvalidOperationException("No shared memory capacity for the pre-combat worker.");
+            try
+            {
+                Volatile.Write(ref process, StartWorker(workerExe, workerGameRoot, roamingRoot, localRoot, logPath));
+            }
+            catch
+            {
+                memory.Dispose();
+                throw;
+            }
+            _ = MonitorMemoryAsync(process, memory);
             WorkerSession session = new(
-                sessionSignature,
-                StartWorker(workerExe, workerGameRoot, roamingRoot, localRoot, logPath),
+                sessionSignature, process,
                 Path.Combine(workerDataRoot, "combat_solver_test_request.json"),
                 Path.Combine(workerDataRoot, "combat_solver_test_result.json"),
                 Path.Combine(workerDataRoot, "combat_solver_test_ready.json"),
@@ -517,6 +540,26 @@ internal static partial class PreCombatForecastWorker
             Volatile.Write(ref _session, session);
             Interlocked.Increment(ref _workerStartCount);
             return session;
+        }
+    }
+
+    // An idle, reusable Godot worker still owns its resident memory. Release only on confirmed exit.
+    private static async Task MonitorMemoryAsync(Process process, WorkerMemoryBudget.Lease memory)
+    {
+        using (memory)
+        {
+            while (!process.HasExited)
+            {
+                await Task.Delay(100).ConfigureAwait(false);
+                if (!memory.CanContinue() && !process.HasExited)
+                {
+                    try { StopOwnedProcess(process); }
+                    catch (Win32Exception error)
+                    {
+                        Entry.Logger.Warn($"[CombatSolver/PreCombatApi] memory_retirement pid={process.Id} error={error.NativeErrorCode}");
+                    }
+                }
+            }
         }
     }
 

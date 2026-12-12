@@ -37,7 +37,7 @@ internal static partial class EndTurnPowerSupport
                 case TemporaryThornsPower when owner.Side != side:
                     combat.RetireTemporaryStat(power);
                     break;
-                case KiVersePower or QuietusPower or EncorePower or ShowOffPower when ownerParticipates:
+                case KiVersePower or QuietusPower or EncorePower or ShowOffPower or KnockdownPower when ownerParticipates:
                     combat.SetPowerAmount(power, 0);
                     break;
                 case DislikeYouPower when side == CombatSide.Player:
@@ -50,9 +50,6 @@ internal static partial class EndTurnPowerSupport
                     combat.Apply<StrengthPower>(owner, -power.Amount);
                     combat.Apply<DexterityPower>(owner, -power.Amount);
                     combat.SetPowerAmount(power, 0);
-                    break;
-                case TunePower when side != CombatSide.Enemy && combat.PlayedMelody(owner.Player!, CardTag.Ki):
-                    combat.Apply<FreeCardPower>(owner, power.Amount, owner);
                     break;
                 // 原版按监听器顺序分发 AfterSideTurnEnd，临时属性回收排在该能力自己的位置：
                 // TemporaryFocusPower 的回收可能晚于同侧其它 Power（例如 ConsumingShadowPower 的末球激发）。
@@ -67,6 +64,9 @@ internal static partial class EndTurnPowerSupport
                     break;
                 case RitualPower when ownerParticipates:
                     PersistentPowerSupport.TriggerRitual(combat, owner);
+                    break;
+                case CoveredPower or InterceptPower when side == CombatSide.Enemy:
+                    combat.SetPowerAmount(power, 0);
                     break;
                 case ColossusPower when side == CombatSide.Enemy:
                     combat.SetAmount<ColossusPower>(owner, power.Amount - 1);
@@ -95,9 +95,6 @@ internal static partial class EndTurnPowerSupport
                     break;
                 case HighVoltagePower when ownerParticipates:
                     combat.Apply<StrengthPower>(owner, power.Amount, owner);
-                    break;
-                case TaintedPower when side == CombatSide.Enemy:
-                    combat.SetAmount<TaintedPower>(owner, 0);
                     break;
                 case TerritorialPower when ownerParticipates:
                     combat.Apply<StrengthPower>(owner, power.Amount, owner);

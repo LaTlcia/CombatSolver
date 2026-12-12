@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "scenarioId": "FLOWER-ENERGY-PHASES",
+  "characterId": "IRONCLAD",
+  "timeoutSeconds": 90,
+  "exitOnComplete": true,
+  "coveredRelicHooks": [
+    {
+      "relicId": "HAPPY_FLOWER",
+      "hook": "BeforeSideTurnStart"
+    },
+    {
+      "relicId": "HAPPY_FLOWER",
+      "hook": "AfterPlayerTurnStartEarly"
+    },
+    {
+      "relicId": "FAKE_HAPPY_FLOWER",
+      "hook": "BeforeSideTurnStart"
+    },
+    {
+      "relicId": "FAKE_HAPPY_FLOWER",
+      "hook": "AfterPlayerTurnStartEarly"
+    }
+  ]
+}

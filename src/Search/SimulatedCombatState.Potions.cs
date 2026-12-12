@@ -11,7 +11,7 @@ internal readonly record struct PredictedPotionUse(
     int Slot,
     string PotionId,
     int StrategicHpCost,
-    bool Automatic);
+    bool Automatic, ulong OwnerId = 0);
 
 internal sealed partial class SimulatedCombatState
 {
@@ -68,7 +68,7 @@ internal sealed partial class SimulatedCombatState
             slot,
             potion.Id.Entry,
             freeFromEntropic ? 0 : PotionUsePolicy.StrategicHpCost(potion, renewablePotionShapedRock),
-            automatic));
+            automatic, player.NetId));
         InvalidateBaseHookListeners();
     }
 

@@ -64,6 +64,14 @@ internal static class PotionUsePolicy
             strategicHpCost,
             bossHpRelief);
 
+    internal static bool IsExplicitAmbergris(PlanAction action)
+        => action.Kind == PlanActionKind.UsePotion && action.PotionId == "AMBERGRIS";
+
+    internal static int SmartRoutePrice(int optionalCost, int optionalCount, int replacementCredit,
+        int optionalAmbergris, int maximumHp, BossHpRelief relief)
+        => SmartRequiredHpSaved(EffectiveStrategicHpCost(
+            ApplyReplacementCredit(optionalCost, optionalCount, replacementCredit), optionalAmbergris, maximumHp), relief);
+
     public static int AmbergrisRequiredHpSaved(int maximumHp)
         => (int)Math.Ceiling(maximumHp * AmbergrisMinimumHpSavedFraction);
 

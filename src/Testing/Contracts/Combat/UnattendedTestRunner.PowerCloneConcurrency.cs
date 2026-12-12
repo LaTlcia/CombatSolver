@@ -40,9 +40,10 @@ internal sealed partial class UnattendedTestRunner
         PowerModel native = (PowerModel)source.MutableClone();
         if (NativeModelCloneConcurrency.CanCloneIndependently(source))
             throw new InvalidOperationException("Non-isolated Power clone bypassed the framework gate.");
-        using (SimulationNotificationIsolation.Enter())
+        using (SimulationNotificationIsolation.Enter(frozenLane: true))
         {
-            if (!NativeModelCloneConcurrency.CanCloneIndependently(source)
+            if (!NativeModelCloneConcurrency.CanProjectScalarPowers()
+                || !NativeModelCloneConcurrency.CanCloneIndependently(source)
                 || !NativeModelCloneConcurrency.CanCloneIndependently(emptyVariables))
                 throw new InvalidOperationException("Native Power with default initialization was not eligible.");
             if (NativeModelCloneConcurrency.CanCloneIndependently(customInitialization))
@@ -70,9 +71,12 @@ internal sealed partial class UnattendedTestRunner
         {
             try
             {
-                using IDisposable isolation = SimulationNotificationIsolation.Enter();
+                using IDisposable isolation = SimulationNotificationIsolation.Enter(frozenLane: true);
                 for (int count = 0; count < 32; count++)
+                {
                     clones[index].Add(PredictionUtils.CloneModelForSimulation(source));
+                    clones[index].Add(PredictionUtils.MaterializeScalarPower(source));
+                }
             }
             catch (Exception error) { errors[index] = error; }
             finally { done.Signal(); }
@@ -129,17 +133,19 @@ internal sealed partial class UnattendedTestRunner
             AccessTools.Method(typeof(PowerModel), "InitInternalData"),
             AccessTools.Method(typeof(AbstractModel), "DeepCloneFields"),
             AccessTools.PropertyGetter(typeof(PowerModel), nameof(PowerModel.DynamicVars)),
+            AccessTools.Method(typeof(DynamicVarSet), "Clone"),
             AccessTools.Method(typeof(DynamicVar), "Clone") })
         {
             try
             {
                 harmony.Patch(stage, prefix: new HarmonyMethod(prefix));
-                using IDisposable isolation = SimulationNotificationIsolation.Enter();
-                if (NativeModelCloneConcurrency.CanCloneIndependently(source))
+                using IDisposable isolation = SimulationNotificationIsolation.Enter(frozenLane: true);
+                if (NativeModelCloneConcurrency.CanCloneIndependently(source)
+                    || NativeModelCloneConcurrency.CanProjectScalarPowers())
                     throw new InvalidOperationException("Power clone retained evidence after a stage was patched.");
             }
             finally { harmony.Unpatch(stage, prefix); }
-            using (SimulationNotificationIsolation.Enter())
+            using (SimulationNotificationIsolation.Enter(frozenLane: true))
                 if (!NativeModelCloneConcurrency.CanCloneIndependently(source))
                     throw new InvalidOperationException("Power clone evidence was not refreshed after unpatching.");
         }

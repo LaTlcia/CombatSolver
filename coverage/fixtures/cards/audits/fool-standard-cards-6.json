@@ -387,7 +387,11 @@
     "cardPlayChecksAfterMove": [
       {
         "cardId": "WAH_KI",
-        "target": "Enemy"
+        "target": "Enemy",
+        "useChoice": true,
+        "choiceCardIds": [
+          "FOOLISH_SHOT"
+        ]
       }
     ]
   },

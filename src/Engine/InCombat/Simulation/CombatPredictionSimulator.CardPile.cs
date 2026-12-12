@@ -42,25 +42,16 @@ internal sealed partial class CombatPredictionSimulator
         _activeDrawDepth++;
         try
         {
-            return DrawCore(player, drawCount, fromHandDraw);
+            if (IsOverOrEnding || !HookMirrors.ShouldDraw(this, player, fromHandDraw, out _))
+                return [];
+            List<PredictedCard> drawnCards = [];
+            ContinueDrawExecution(player, drawCount, fromHandDraw, GetMaxHandSize(player), drawnCards, 0, null, null);
+            return drawnCards;
         }
         finally
         {
             _activeDrawDepth--;
         }
-    }
-
-    private IReadOnlyList<PredictedCard> DrawCore(Player player, int drawCount, bool fromHandDraw)
-    {
-        if (IsOverOrEnding || !HookMirrors.ShouldDraw(this, player, fromHandDraw, out _))
-        {
-            // Vanilla calls Hook.AfterPreventingDraw here, but all current listeners are cosmetic.
-            return [];
-        }
-
-        List<PredictedCard> drawnCards = [];
-        ContinueDrawExecution(player, drawCount, fromHandDraw, GetMaxHandSize(player), drawnCards, 0, null, null);
-        return drawnCards;
     }
 
     private bool ContinueDrawExecution(Player player, int drawCount, bool fromHandDraw, int maxHandSize,
@@ -129,10 +120,7 @@ internal sealed partial class CombatPredictionSimulator
         AddToPile(shuffledCards, state.DrawPile);
         ShuffleEventCount++;
 
-        if (!IsOverOrEnding)
-        {
-            HookMirrors.AfterShuffle(this, player);
-        }
+        if (!IsOverOrEnding) HookMirrors.AfterShuffle(this, player);
     }
 
     /// <summary>
@@ -301,8 +289,7 @@ internal sealed partial class CombatPredictionSimulator
             CardPilePosition.Random => Rng.Shuffle.NextInt(targetPile.Cards.Count + 1),
             _ => throw new ArgumentOutOfRangeException(nameof(position), position, null)
         };
-        targetPile.Insert(index, card);
-        EnsureArrowSlotForAddedCard(card, playerCombatState, targetPile);
+        InsertCombatCard(targetPile, index, card, playerCombatState);
 
         if (oldPileType == PileType.None && !isChangingOwners
             && State.CombatState is ICombatPredictionCardEventSink eventSink)
@@ -401,9 +388,7 @@ internal sealed partial class CombatPredictionSimulator
                 CardPilePosition.Random => Rng.Shuffle.NextInt(targetPile.Cards.Count + 1),
                 _ => throw new ArgumentOutOfRangeException(nameof(position), position, null)
             };
-            targetPile.Insert(index, card);
-
-            EnsureArrowSlotForAddedCard(card, playerCombatState, targetPile);
+            InsertCombatCard(targetPile, index, card, playerCombatState);
 
             // Vanilla CardPile.AddInternal updates CombatManager.StateTracker and raises pile UI events.
             // Prediction piles are plain model mirrors, and those UI-facing side effects are ignored.
@@ -422,8 +407,10 @@ internal sealed partial class CombatPredictionSimulator
         return results;
     }
 
-    private void EnsureArrowSlotForAddedCard(PredictedCard card, SimPlayerCombatState playerState, SimCardPile pile)
+    // Mirrors CardPile.AddInternal, also used by in-place transformations.
+    internal void InsertCombatCard(SimCardPile pile, int index, PredictedCard card, SimPlayerCombatState playerState)
     {
+        pile.Insert(index, card);
         if (IsInProgress && pile.Type.IsCombatPile() && card.Preview.Tags.Contains(CardTag.Shoot)
             && card.Preview.Owner.Character.BaseArrowSlotCount == 0 && playerState.Arrows.Count == 0)
             playerState.GainArrowSlot();

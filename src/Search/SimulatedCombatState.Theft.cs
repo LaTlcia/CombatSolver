@@ -1,11 +1,39 @@
 using CombatSolver.Engine.InCombat.Simulation;
 using MegaCrit.Sts2.Core.Entities.Creatures;
+using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Monsters;
 using MegaCrit.Sts2.Core.Models.Powers;
 
 namespace CombatSolver;
 
 internal sealed partial class SimulatedCombatState
 {
+    internal HopperTheftForecast? HopperForecast { get; private set; }
+    private Dictionary<CardModel, int>? _hopperDeckSlots;
+
+    private void CaptureHopper(CombatState state)
+    {
+        HopperForecast = HopperTheftForecast.Capture(state);
+        if (HopperForecast == null) return;
+        // Native PowerModel.DeepCloneFields reads the prototype's DynamicVars.
+        // Materialize them at root capture before a detached steal creates its first Swipe instance.
+        _ = ModelDb.Power<SwipePower>().DynamicVars;
+        _ = ModelDb.Power<FlutterPower>().DynamicVars;
+        _hopperDeckSlots = new(ReferenceEqualityComparer.Instance);
+        foreach (var player in state.Players)
+            for (int index = 0; index < player.Deck.Cards.Count; index++)
+                _hopperDeckSlots[player.Deck.Cards[index]] = index;
+    }
+
+    internal void FinishHopperTheft() => HopperForecast = (HopperForecast ?? HopperTheftForecast.Before) with { Attempted = true };
+    internal void RecordHopperCard(Creature hopper, CardModel card)
+    {
+        int? slot = card.DeckVersion != null && _hopperDeckSlots?.TryGetValue(card.DeckVersion, out var index) == true ? index : null;
+        var current = HopperForecast ?? HopperTheftForecast.Before;
+        HopperForecast = new(true, [..current.Cards, HopperTheftForecast.Describe(hopper, card, slot, TheftStage.Predicted)]);
+    }
+
     private int? _outstandingStolenGold;
     private int? _outstandingStolenCards;
 
@@ -52,6 +80,8 @@ internal sealed partial class SimulatedCombatState
     public void RecoverStolenResources(CombatPredictionSimulator simulator, Creature dead)
     {
         EnsureOutstandingStolenResourcesInitialized(simulator);
+        if (HopperForecast != null && dead.Monster is ThievingHopper)
+            HopperForecast = HopperForecast.Resolve(dead, TheftStage.AvailableAsReward);
         foreach (var power in EffectivePowers().Where(power => ReferenceEquals(power.Owner, dead)))
         {
             switch (power)

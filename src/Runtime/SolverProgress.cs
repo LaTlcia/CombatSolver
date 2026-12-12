@@ -32,6 +32,8 @@ internal sealed class SearchInteractionState
     private readonly object _gate = new();
     private int _acceptingTakeover = 1;
     private SearchTakeoverRequest? _takeoverRequest;
+    private SolverResult? _previousVictory;
+    private SolverProgress? _bestVictoryProgress;
 
     public SearchProgressDisplayState ProgressDisplay { get; } = new();
     public SolverProgress? Progress;
@@ -51,8 +53,69 @@ internal sealed class SearchInteractionState
     public bool StopRequested
         => CurrentTakeoverRequest?.StopAfterResult == true;
 
+    // All publications occur on the search worker (or before that worker is started).
+    public void OfferPreviousVictory(SolverResult? result, CombatRootSnapshot root, SearchPolicySnapshot policy)
+    {
+        if (result?.CompleteVictoryCost == null) return;
+        if (_previousVictory != null)
+        {
+            result = SolverResult.SelectVictory(result, _previousVictory);
+            if (ReferenceEquals(result, _previousVictory)) return;
+        }
+        _previousVictory = result;
+        const int version = -1; // A retained plan precedes this worker's candidate versions.
+        var seed = new SolverRouteAdoptionSeed(version, result.BestNode.Actions,
+            () => result.ForNewRequest(SolverResultScope.RouteAdoption));
+        PublishProgress(new SolverProgress(result.StartTurnNumber, result.StartTurnNumber,
+            0, 0, 0, 0, policy.Profile.MaxExpandedNodes, 0, 0, 0, "正在搜索",
+            CombatSearchCoordinator.CapturePortfolioQuality(root, policy, result),
+            SolverCurrentTurnPreview.FromResult(result, version),
+            SolverSpeculativeRoutePreview.FromResult(result, version), seed,
+            policy.BudgetOverrideMilliseconds ?? policy.Profile.SoftTimeBudgetMilliseconds));
+    }
+
     public void PublishProgress(SolverProgress progress)
-        => Volatile.Write(ref Progress, progress);
+    {
+        var incumbent = _bestVictoryProgress;
+        if (incumbent != null && incumbent.CompleteVictoryCost is { } a && progress.CompleteVictoryCost is { } b)
+        {
+            bool retain = a.CompareTo(b) <= 0;
+            var selected = retain ? incumbent : progress;
+            var other = retain ? progress : incumbent;
+            var preferred = selected.SpeculativeRoutePreview!;
+            var second = other.SpeculativeRoutePreview!;
+            if (SolverResult.ImprovesHopperLoss(second.HopperRecoveryLoss, preferred.HopperRecoveryLoss)
+                || SolverResult.ImprovesHopperLoss(second.HopperEscapeLoss, preferred.HopperEscapeLoss))
+            {
+                var best = selected.RouteAdoptionSeed!;
+                var extra = other.RouteAdoptionSeed!;
+                // Materialization is lazy, so retaining the union costs no action replay on the publication thread.
+                var preview = preferred with
+                {
+                    HopperRecoveryLoss = Lower(preferred.HopperRecoveryLoss, second.HopperRecoveryLoss),
+                    HopperEscapeLoss = Lower(preferred.HopperEscapeLoss, second.HopperEscapeLoss),
+                };
+                progress = progress with { CurrentBestResult = selected.CurrentBestResult,
+                    CurrentTurnPreview = selected.CurrentTurnPreview, SpeculativeRoutePreview = preview,
+                    RouteAdoptionSeed = new(best.CandidateVersion, best.Actions, () => best.Materialize().MergeHopperEvidence(extra.Materialize())) };
+                _bestVictoryProgress = progress;
+                Volatile.Write(ref Progress, progress);
+                return;
+            }
+        }
+        static int? Lower(int? a, int? b) => SolverResult.ImprovesHopperLoss(b, a) ? b : a;
+        if (incumbent != null && (progress.CompleteVictoryCost is not { } cost
+            || incumbent.CompleteVictoryCost!.Value.CompareTo(cost) <= 0))
+        {
+            progress = progress with { CurrentBestResult = incumbent.CurrentBestResult,
+                CurrentTurnPreview = incumbent.CurrentTurnPreview,
+                SpeculativeRoutePreview = incumbent.SpeculativeRoutePreview,
+                RouteAdoptionSeed = incumbent.RouteAdoptionSeed };
+        }
+        else if (progress.CompleteVictoryCost.HasValue)
+            _bestVictoryProgress = progress;
+        Volatile.Write(ref Progress, progress);
+    }
 
     public bool TryCreateDisplayProgress(long now, out SolverProgress displayProgress)
     {
@@ -74,6 +137,8 @@ internal sealed class SearchInteractionState
             Volatile.Write(ref _takeoverRequest, null);
             Volatile.Write(ref _acceptingTakeover, 1);
         }
+        _previousVictory = null;
+        _bestVictoryProgress = null;
         Progress = null;
         RenderedProgress = null;
         RenderedRouteAdoptionSeed = null;
@@ -81,6 +146,18 @@ internal sealed class SearchInteractionState
         StoppedStamp = null;
         ProgressDisplay.Restart(Environment.TickCount64);
     }
+
+    public SolverRouteAdoptionSeed? SeedForStop =>
+        RenderedRouteAdoptionSeed ?? (Volatile.Read(ref Progress) is { CompleteVictoryCost: not null } winning
+            ? winning.RouteAdoptionSeed : null);
+
+    public bool ShowingVictory => RenderedRouteAdoptionSeed != null && RenderedProgress?.CompleteVictoryCost != null;
+    public bool HasTurnToApply => ShowingVictory || Volatile.Read(ref Progress)?.CurrentTurnPreview != null;
+
+    public bool RequestDisplayedTurn()
+        => ShowingVictory && RenderedRouteAdoptionSeed is { } seed
+            ? RequestAdoptRoute(seed)
+            : RequestApplyCurrentTurn();
 
     public bool RequestApplyCurrentTurn()
         => RequestTakeover(new SearchTakeoverRequest(SearchTakeoverKind.ApplyCurrentTurn));
@@ -112,9 +189,13 @@ internal sealed class SearchInteractionState
                 && request.RouteAdoptionSeed != null
                 && result.ResultScope != SolverResultScope.RouteAdoption)
             {
-                return request.RouteAdoptionSeed.Materialize();
+                return request.RouteAdoptionSeed.Materialize().ForNewRequest(SolverResultScope.RouteAdoption, result);
             }
-            return result;
+            if (request == null && result.ResultScope == SolverResultScope.SearchCompletion
+                && _previousVictory?.CompleteVictoryCost is { } previous
+                && (result.CompleteVictoryCost is not { } fresh || previous.CompareTo(fresh) < 0))
+                return _previousVictory.MergeHopperEvidence(result).ForNewRequest(SolverResultScope.SearchCompletion, result);
+            return result.MergeHopperEvidence(_previousVictory);
         }
     }
 
@@ -256,6 +337,11 @@ internal sealed record SolverSpeculativeRoutePreview(
     bool HasRisk,
     IReadOnlyList<SolverFrontierTurn> Turns)
 {
+    internal VictoryResources? VictoryValue { get; init; }
+    internal int? LostCardPenalty { get; init; }
+    internal int? HopperRecoveryLoss { get; init; }
+    internal int? HopperEscapeLoss { get; init; }
+
     public static SolverSpeculativeRoutePreview FromResult(
         SolverResult result,
         int candidateVersion = 0)
@@ -267,7 +353,13 @@ internal sealed record SolverSpeculativeRoutePreview(
             result.CombatEndedTurn.HasValue,
             result.OnlyDeathRoutesFound,
             result.Snapshot.HasRisk,
-            SolverFrontierTurn.FromResult(result));
+            SolverFrontierTurn.FromResult(result))
+        {
+            VictoryValue = result.VictoryValue,
+            LostCardPenalty = result.CompleteVictoryCost?.LostCardPenalty,
+            HopperRecoveryLoss = result.HopperRecoveryLoss,
+            HopperEscapeLoss = result.HopperEscapeLoss,
+        };
 }
 
 internal sealed record SolverProgress(
@@ -286,4 +378,16 @@ internal sealed record SolverProgress(
     SolverCurrentTurnPreview? CurrentTurnPreview = null,
     SolverSpeculativeRoutePreview? SpeculativeRoutePreview = null,
     SolverRouteAdoptionSeed? RouteAdoptionSeed = null,
-    int RequestBudgetMilliseconds = 0);
+    int RequestBudgetMilliseconds = 0)
+{
+    internal bool ImprovesHopperEvidence(SolverResult? previous) =>
+        SolverResult.ImprovesHopperLoss(SpeculativeRoutePreview?.HopperRecoveryLoss, previous?.HopperRecoveryLoss)
+        || SolverResult.ImprovesHopperLoss(SpeculativeRoutePreview?.HopperEscapeLoss, previous?.HopperEscapeLoss);
+
+    internal WinCost? CompleteVictoryCost =>
+        RouteAdoptionSeed != null && CurrentBestResult is { Won: true, Survives: true, CombatEndedTurn: { } turn }
+        && SpeculativeRoutePreview is { CombatEnded: true, HasRisk: false, OnlyDeathRoutesFound: false } preview
+        && preview.CandidateVersion == RouteAdoptionSeed.CandidateVersion
+            ? new WinCost(preview.ProjectedBattleHpLost, turn, preview.ProjectedBattlePotionCount)
+                { Resources = preview.VictoryValue, LostCardPenalty = preview.LostCardPenalty } : null;
+}

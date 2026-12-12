@@ -2,6 +2,7 @@ using CombatSolver.Engine.Common;
 using CombatSolver.Engine.InCombat.Simulation;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 
 namespace CombatSolver;
@@ -12,10 +13,11 @@ internal sealed partial class CombatBeamSolver
 
     // One branch owns the progress object. All frames and the replay accounting refer to
     // the same forked copy; an early side-start callback is never stored in a frame.
-    private sealed class PlayerStartProgress(Player player, int turnNumber, bool rootSetup,
+    private sealed class PlayerStartProgress(Player player, Creature[] participants, int turnNumber, bool rootSetup,
         bool takingExtraTurn, ISet<uint> deaths, int shufflesCrossed, int beforeHandShuffles)
     {
         public Player Player { get; } = player;
+        public Creature[] Participants { get; } = participants;
         public int TurnNumber { get; } = turnNumber;
         public bool RootSetup { get; } = rootSetup;
         public bool TakingExtraTurn { get; } = takingExtraTurn;
@@ -66,7 +68,7 @@ internal sealed partial class CombatBeamSolver
             progress.SideStarted = true;
             // Side-start sources with additional work must qualify their own continuation.
             using var dispatch = simulator.BeginExecutionDispatch();
-            return combat.TriggerSideTurnStart(simulator, CombatSide.Player, [player.Creature],
+            return combat.TriggerSideTurnStart(simulator, CombatSide.Player, progress.Participants,
                 decrementPlating: combat.GetPlayerTurnNumber(player) != 1, progress.TakingExtraTurn);
         }
         bool Suspended(PlayerStartStage next)
@@ -103,8 +105,7 @@ internal sealed partial class CombatBeamSolver
             }
             int effectiveDraw = Math.Min(progress.DrawCount, combat.GetMaxHandSize(player) - playerState.Hand.Cards.Count);
             progress.WillShuffle = effectiveDraw > playerState.DrawPile.Cards.Count && !playerState.DiscardPile.IsEmpty;
-            capture?.CaptureBeforeHandDraw(captureOwner!, simulator, combat, choices, progress.Deaths,
-                progress.ShufflesCrossed, progress.TakingExtraTurn, progress.SideStarted, progress.DrawCount, progress.WillShuffle);
+            capture?.CaptureBeforeHandDraw(captureOwner!, simulator, combat, choices, progress);
         }
         if (stage <= PlayerStartStage.Draw)
         {
@@ -119,8 +120,7 @@ internal sealed partial class CombatBeamSolver
             using (simulator.BeginExecutionDispatch())
                 TriggeredPowerSupport.CompensateHistorySince(simulator, combat, progress.DrawHistoryStart);
             if (Suspended(PlayerStartStage.AfterPlayer)) return SearchBoundaryReason.PendingChoice;
-            capture?.Capture(captureOwner!, simulator, combat, choices, progress.Deaths,
-                progress.ShufflesCrossed, progress.TakingExtraTurn, progress.SideStarted);
+            capture?.Capture(captureOwner!, simulator, combat, choices, progress);
         }
         if (stage <= PlayerStartStage.AfterPlayer)
         {

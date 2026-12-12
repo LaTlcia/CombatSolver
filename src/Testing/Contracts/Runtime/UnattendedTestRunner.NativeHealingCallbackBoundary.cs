@@ -10,13 +10,18 @@ using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.Models.Cards;
 using MegaCrit.Sts2.Core.Models.Powers;
+using STS2RitsuLib;
+using STS2RitsuLib.Cards;
 using STS2RitsuLib.Combat.Healing;
+using STS2RitsuLib.Combat.PlayerResources;
+using STS2RitsuLib.Combat.SecondaryResources;
 
 namespace CombatSolver;
 
 internal sealed partial class UnattendedTestRunner
 {
-    private sealed class NativeHealingBoundaryListener : IHealHookListener
+    private sealed class NativeHealingBoundaryListener : IHealHookListener, ICardOnPlayHookListener,
+        IPlayerResourceHookListener, ISecondaryResourceHookListener
     {
         internal int Calls;
         public decimal ModifyHealMultiplicative(HealContext context, decimal amount)
@@ -35,6 +40,9 @@ internal sealed partial class UnattendedTestRunner
         foreach (var potion in player.PotionSlots.ToArray()) potion?.Discard();
         await CreatureCmd.SetCurrentHp(player.Creature, 35);
         await PowerCmd.Apply<RegenPower>(new ThrowingPlayerChoiceContext(), player.Creature, 5, player.Creature, null);
+        if (PredictionRitsuCapabilityAudit.CaptureHealingRejection(exactEndgame: false) is not null ||
+            PredictionRitsuHealingAudit.CaptureHealingRejection(exactEndgame: false) is not null)
+            throw new InvalidOperationException("Clean general Ritsu healing audit rejected.");
         var root = CombatRootSnapshot.Capture(live);
         var parent = root.ForkSimulator();
         if (!root.UsesComponentHealingCertificate
@@ -86,10 +94,37 @@ internal sealed partial class UnattendedTestRunner
                 throw new InvalidOperationException("Heal patch should revoke the healing certificate without blocking capture.");
         }
         finally { harmony.Unpatch(heal, HarmonyPatchType.All, harmony.Id); }
+        void CheckLifecycle<T>() where T : IFrameworkLifecycleEvent
+        {
+            using var subscription = RitsuLibFramework.SubscribeLifecycle<T>(
+                _ => throw new InvalidOperationException("Capture invoked lifecycle code."), replayCurrentState: false);
+            if (PredictionRitsuHealingAudit.CaptureHealingRejection() != "ritsu-lifecycle-listener"
+                || CombatRootSnapshot.Capture(live).UsesComponentHealingCertificate)
+                throw new InvalidOperationException("Unknown HP lifecycle observer admitted.");
+        }
+        CheckLifecycle<CurrentHpChangedEvent>();
+        CheckLifecycle<CreatureDiedEvent>();
+        CheckLifecycle<GoldGainedEvent>();
         var listener = new NativeHealingBoundaryListener();
+        void CheckRegistry(Type hook, Action register, string reason)
+        {
+            Action restore = RegisterBoundaryListener(hook, listener, register);
+            try
+            {
+                if (PredictionRitsuHealingAudit.CaptureHealingRejection(exactEndgame: false) != reason
+                    || PredictionRitsuHealingAudit.CaptureHealingRejection(exactEndgame: true) != reason)
+                    throw new InvalidOperationException("Missing global registry rejection " + reason);
+            }
+            finally { restore(); }
+        }
+        CheckRegistry(typeof(CardOnPlayHook), () => CardOnPlayHook.RegisterGlobalListener(listener), "ritsu-card-listener");
+        CheckRegistry(typeof(PlayerResourceHook), () => PlayerResourceHook.RegisterGlobalListener(listener), "ritsu-player-resource-listener");
+        CheckRegistry(typeof(SecondaryResourceHook), () => SecondaryResourceHook.RegisterGlobalListener(listener), "ritsu-secondary-resource-listener");
         Action unregister = RegisterNativeHealingBoundaryListener(listener);
         try
         {
+            if (PredictionRitsuHealingAudit.CaptureHealingRejection() != "ritsu-heal-listener")
+                throw new InvalidOperationException("Missing global healing listener rejection.");
             MustReject(() => CombatRootSnapshot.Capture(live), "Unsupported RitsuLib global healing listener");
             MustReject(() => ContinuationStamp.CaptureLive(live), "Unsupported RitsuLib global healing listener");
             var children = Enumerable.Range(0, 16).Select(_ => parent.Fork()).ToArray();
@@ -107,20 +142,26 @@ internal sealed partial class UnattendedTestRunner
             throw new InvalidOperationException("Native callback guard changed parent/live state or RNG.");
         if (!CombatRootSnapshot.Capture(live).UsesComponentHealingCertificate)
             throw new InvalidOperationException("Unpatch/unregister did not restore fresh-root qualification.");
-        _completedChecks.Add("NativeHealingCallbackBoundary:CleanBound15:GeneratedSecretWeaponAndFoolishShot:FeedNotYetAlchemizeExcluded:RitsuVersionRevokesCertificateOnly:UnknownOnPlayRejected:HealPatchRevokesCertificateOnly:GlobalHealRejected:LateLiveBoundaryRejected:16ParallelForks:FullStateHistoryRngParentLiveIsolation:ListenerNotInvoked:FreshRootRecovers");
+        _completedChecks.Add("NativeHealingCallbackBoundary:CleanBound15:GeneratedSecretWeaponAndFoolishShot:FeedNotYetAlchemizeExcluded:RitsuVersionRevokesCertificateOnly:UnknownOnPlayRejected:HealPatchRevokesCertificateOnly:GlobalHealCardAndResourcesRejected:HpDeathAndGoldObserversRejected:LateLiveBoundaryRejected:16ParallelForks:FullStateHistoryRngParentLiveIsolation:ListenerNotInvoked:FreshRootRecovers");
     }
 
     private static Action RegisterNativeHealingBoundaryListener(NativeHealingBoundaryListener listener)
+        => RegisterBoundaryListener(typeof(HealHook), listener, () => HealHook.RegisterGlobalListener(listener));
+
+    private static Action RegisterBoundaryListener(Type hook, object listener, Action register)
     {
-        object registry = typeof(HealHook).GetField("GlobalListeners", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+        object registry = hook.GetField("GlobalListeners", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
         FieldInfo values = registry.GetType().GetField("_snapshot", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        Array original = (Array)values.GetValue(registry)!;
         var listeners = (IList)registry.GetType().GetField("_listeners", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(registry)!;
-        HealHook.RegisterGlobalListener(listener);
+        var gate = (Lock)registry.GetType().GetField("_syncRoot", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(registry)!;
+        register();
         return () =>
         {
+            using var guard = gate.EnterScope();
             listeners.Remove(listener);
-            values.SetValue(registry, original);
+            Array remaining = Array.CreateInstance(values.FieldType.GetElementType()!, listeners.Count);
+            listeners.CopyTo(remaining, 0);
+            values.SetValue(registry, remaining);
         };
     }
 }

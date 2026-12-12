@@ -47,6 +47,11 @@ internal sealed partial class UnattendedTestRunner
         using JsonDocument document = JsonDocument.Parse(File.ReadAllText(request));
         if (!document.RootElement.TryGetProperty("scenarioId", out JsonElement scenario)
             || scenario.GetString() != "NATIVE-HEALING-CAPABILITY-BOUNDARY") return;
+        RegisterNativeHealingCapability();
+    }
+
+    private static void RegisterNativeHealingCapability()
+    {
         ModelCapabilities.EnsureInitialized();
         ModelCapabilityRegistry.Register<NativeHealingBoundaryCapability>(
             "combatsolver.testing.native-healing-boundary", () => new());
@@ -120,6 +125,8 @@ internal sealed partial class UnattendedTestRunner
         var values = (IList)modifiers.GetValue(null)!;
         if (values.Count != 0) throw new InvalidOperationException("Existing default modifiers in capability fixture.");
         object previousCache = cache.GetValue(null)!;
+        FieldInfo? fastFlag = defaults.GetField("_hasAnyModifiers", BindingFlags.NonPublic | BindingFlags.Static);
+        object? previousFlag = fastFlag?.GetValue(null);
         int builds = 0;
         Action<AbstractModel, ModelCapabilityList> factory = (_, list) => { builds++; list.Add(new NativeHealingBoundaryCapability()); };
         MethodInfo registration = defaults.GetMethod("Modify", BindingFlags.Public | BindingFlags.Static, null,
@@ -133,7 +140,12 @@ internal sealed partial class UnattendedTestRunner
         }
         finally
         {
-            using (sync.EnterScope()) { values.Remove(owned); cache.SetValue(null, previousCache); }
+            using (sync.EnterScope())
+            {
+                values.Remove(owned);
+                cache.SetValue(null, previousCache);
+                fastFlag?.SetValue(null, previousFlag);
+            }
             RitsuEmptyCapabilityFastPath.InvalidateDefaultCapabilitySources();
         }
         // Fork consumes the unchanged clean root after withdrawing the unknown

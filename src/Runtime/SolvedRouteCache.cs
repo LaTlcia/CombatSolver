@@ -16,6 +16,8 @@ internal sealed class SolvedRouteCache(string path)
 {
     private const int MaximumEntries = 64;
     public string Path { get; } = path;
+    internal string VictoryScope { get; private init; } = path;
+    private string? RootKey { get; init; }
 
     public static SolvedRouteCache Capture(
         CombatState state,
@@ -32,7 +34,7 @@ internal sealed class SolvedRouteCache(string path)
         foreach (var player in state.Players)
             NetFullCombatState.CombatPileState.From(player.Deck).Serialize(writer);
         writer.ZeroByteRemainder();
-        byte[] identity = JsonSerializer.SerializeToUtf8Bytes(new
+        byte[] rootIdentity = JsonSerializer.SerializeToUtf8Bytes(new
         {
             Schema = 1,
             Solver = typeof(SolvedRouteCache).Module.ModuleVersionId,
@@ -53,8 +55,21 @@ internal sealed class SolvedRouteCache(string path)
             Modifiers = state.Modifiers.Select(modifier => modifier.Id.Entry).ToArray(),
             Native = writer.Buffer.AsSpan(0, writer.BytePosition).ToArray(),
             root.ContinuationStamp.StateText,
-            damage,
-            policy.Profile,
+        });
+        string directory = ProjectSettings.GlobalizePath("user://combat-solver-routes");
+        return ForPolicy(directory, Convert.ToHexString(SHA256.HashData(rootIdentity)), policy, damage);
+    }
+
+    public SolvedRouteCache WithPolicy(SearchPolicySnapshot policy, BattleDamageSnapshot damage)
+        => ForPolicy(System.IO.Path.GetDirectoryName(Path)!,
+            RootKey ?? throw new InvalidOperationException("Route cache has no captured native root."), policy, damage);
+
+    internal static string CaptureVictoryScope(string rootKey, SearchPolicySnapshot policy, BattleDamageSnapshot damage)
+    {
+        // Completed plans remain executable if only the search effort changes.
+        byte[] scope = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            rootKey, damage,
             policy.PotionPolicy,
             policy.PotionStrategy.Directives,
             policy.GrowthBudgets,
@@ -64,11 +79,24 @@ internal sealed class SolvedRouteCache(string path)
             policy.GrowthOpportunityTargets,
             policy.IgnoreLongTermRewards,
             policy.IncludeTurnSetup,
-            policy.TheftPolicy,
+            policy.TheftPolicy, policy.HopperRecoveryHpAllowance,
             policy.ActTransitionBossHpStrategy,
             policy.FinalBossHpStrategy,
             policy.AcceptableBattleHpLoss,
             policy.StopAtAcceptableBattleHpLoss,
+            policy.PredictPotionReward,
+        });
+        return Convert.ToHexString(SHA256.HashData(scope));
+    }
+
+    internal static SolvedRouteCache ForPolicy(string directory, string rootKey,
+        SearchPolicySnapshot policy, BattleDamageSnapshot damage)
+    {
+        string victoryScope = CaptureVictoryScope(rootKey, policy, damage);
+        byte[] identity = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            victoryScope, policy.Profile,
+            Ils = policy.Ils is { } ils ? ils with { Seed = 0 } : null,
             policy.UseBeamWidthPortfolio,
             policy.UseNoveltyPortfolio,
             policy.EarlyTurnExplorationDepth,
@@ -86,13 +114,16 @@ internal sealed class SolvedRouteCache(string path)
             policy.BudgetOverrideMilliseconds,
         });
         string key = Convert.ToHexString(SHA256.HashData(identity));
-        return new SolvedRouteCache(System.IO.Path.Combine(
-            ProjectSettings.GlobalizePath("user://combat-solver-routes"), key + ".json"));
+        return new SolvedRouteCache(System.IO.Path.Combine(directory, key + ".json")) { RootKey = rootKey, VictoryScope = victoryScope };
     }
 
     // 缓存是可选功能：读不出来按未命中处理，坏文件改名留作诊断，搜索照常进行。
     public SolverResult? Read(IntentForecast currentForecast)
         => AncillaryWork.Try("READ_FAILED", () => ReadCore(currentForecast), Log);
+
+    // A failed bounded search is a candidate, not a reusable proof of death.
+    public SolverResult? ReadReusable(IntentForecast forecast)
+        => Read(forecast) is { OnlyDeathRoutesFound: false } result ? result : null;
 
     private SolverResult? ReadCore(IntentForecast currentForecast)
     {
@@ -134,24 +165,50 @@ internal sealed class SolvedRouteCache(string path)
         return result;
     }
 
-    // 写入或清理失败只损失这条缓存，已经算出的路线照常交付。
-    public void StoreFirst(SolverResult result)
-        => AncillaryWork.Run("STORE_FAILED", () => StoreFirstCore(result), Log);
+    // Writes are optional; a cache failure must not hide the outcome of a fresh solve.
+    public void StoreIfBetter(SolverResult result, CombatRootSnapshot root, SearchPolicySnapshot policy)
+        => AncillaryWork.Run("STORE_FAILED", () =>
+        {
+            if (result.WasRestoredFromCache || result.ResultScope != SolverResultScope.SearchCompletion)
+                return;
+            // Independent game processes can share a profile. Keep compare-and-replace
+            // atomic across them; readers see either complete file via the rename below.
+            using var writer = new System.Threading.Mutex(false, "CombatSolver.Route." + System.IO.Path.GetFileNameWithoutExtension(Path));
+            try { if (!writer.WaitOne(0)) return; }
+            catch (AbandonedMutexException) { /* The previous process exited. We own the mutex. */ }
+            try
+            {
+                SolverResult? existing = Read(root.Forecast);
+                if (existing == null && File.Exists(Path)) return; // Locked or otherwise unreadable.
+                if (existing != null)
+                {
+                    var candidate = CombatSearchCoordinator.CapturePortfolioQuality(root, policy, result);
+                    var incumbent = CombatSearchCoordinator.CapturePortfolioQuality(root, policy, existing);
+                    bool better = result.CompleteVictoryCost is { } win
+                        ? existing.CompleteVictoryCost is not { } old || win.CompareTo(old) < 0
+                        : existing.CompleteVictoryCost == null && SolverInterimResultOrdering.IsBetter(candidate, incumbent);
+                    if (result.CompleteVictoryCost != null && existing.CompleteVictoryCost != null)
+                    {
+                        result = SolverResult.SelectVictory(result, existing);
+                        if (ReferenceEquals(result, existing)) return;
+                    }
+                    else if (!better) return;
+                }
+                Write(result);
+            }
+            finally { writer.ReleaseMutex(); }
+        }, Log);
 
-    private void StoreFirstCore(SolverResult result)
+    private void Write(SolverResult result)
     {
-        if (result.WasRestoredFromCache
-            || result.ResultScope == SolverResultScope.CurrentTurnAdoption
-            || File.Exists(Path))
-            return;
         string directory = System.IO.Path.GetDirectoryName(Path)!;
         Directory.CreateDirectory(directory);
         byte[] bytes = SerializeRoute(result);
-        string temporary = Path + ".tmp";
+        string temporary = Path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             File.WriteAllBytes(temporary, bytes);
-            File.Move(temporary, Path);
+            File.Move(temporary, Path, overwrite: true);
         }
         finally
         {

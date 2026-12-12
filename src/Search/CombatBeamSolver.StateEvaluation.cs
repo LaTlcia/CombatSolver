@@ -136,22 +136,11 @@ internal sealed partial class CombatBeamSolver
 
         int roundIndex = turn - _startTurnNumber;
         SearchMeasurement threatMeasurement = _run.Performance.Begin();
-        ThreatProjection threat;
-        if (won)
-        {
-            // A lethal player action ends combat immediately. Enemy intent from that round must
-            // never lower the route's projected HP or leak into battle-loss reporting.
-            threat = new ThreatProjection(player.CurrentHp, 0, 0);
-        }
-        else if (boundary != SearchBoundaryReason.None)
-        {
-            threat = new ThreatProjection(player.CurrentHp, 0, 0);
-        }
-        else if (!_run.ThreatProjectionCache.TryGetValue((key, roundIndex), out threat))
-        {
-            threat = ProjectHpAfterThreat(simulator, player);
-            _run.ThreatProjectionCache.Add((key, roundIndex), threat);
-        }
+        bool forecast = !won && boundary == SearchBoundaryReason.None;
+        ThreatProjection threat = new(player.CurrentHp, 0, 0);
+        bool miss = forecast && !_run.ThreatProjectionCache.TryGetValue((key, roundIndex), out threat);
+        ThreatFocus focus = EvaluateIntents(simulator, combat, player, miss, ref threat);
+        if (miss) _run.ThreatProjectionCache.Add((key, roundIndex), threat);
         int projectedHp = threat.Hp;
         _run.Performance.End(SearchMetricPhase.ThreatProjection, threatMeasurement);
         int cumulativePlayerHpLost = combat.GetCumulativeHpLost(_player.Creature);
@@ -238,7 +227,6 @@ internal sealed partial class CombatBeamSolver
                 1,
                 (int)Math.Round(BranchCardValue(simulator, combat, liveCard)));
         }
-        ThreatFocus focus = BuildThreatFocus(simulator, combat);
         IReadOnlyList<PowerModel> effectivePowers = combat.EffectivePowers();
         // Requirements and evaluation inspect the same immutable snapshot. Native
         // GetTypeForAmount boxes its enum comparisons, so keep this one-pass decision
@@ -1257,80 +1245,6 @@ internal sealed partial class CombatBeamSolver
             _ => PersistentSetupTraits.None,
         };
 
-    private static ThreatFocus BuildThreatFocus(
-        CombatPredictionSimulator simulator,
-        SimulatedCombatState combat)
-    {
-        IReadOnlyList<ForecastMove> moves = combat.CurrentMonsterMoves();
-        uint? bestCombatId = null;
-        int bestPressure = 0;
-        int bestRemainingHp = int.MaxValue;
-        int bestThreat = 0;
-        int totalThreat = 0;
-        int incomingHitCount = 0;
-        IReadOnlyList<Creature> knownEnemies = combat.KnownEnemies;
-        for (int enemyIndex = 0; enemyIndex < knownEnemies.Count; enemyIndex++)
-        {
-            Creature enemy = knownEnemies[enemyIndex];
-            SimCreatureState enemyState = simulator.State.GetCreature(enemy);
-            if (!combat.ContainsCreature(enemy)
-                || !enemyState.IsAlive
-                || enemy.CombatId is not uint combatId)
-            {
-                continue;
-            }
-
-            int remainingHp = Math.Max(0, enemyState.CurrentHp);
-            int maxHp = Math.Max(1, enemyState.MaxHp);
-            int currentThreat = 0;
-            if (!combat.WillSkipNextMove(enemy))
-            {
-                for (int moveIndex = 0; moveIndex < moves.Count; moveIndex++)
-                {
-                    ForecastMove move = moves[moveIndex];
-                    if (!ReferenceEquals(move.Owner, enemy))
-                        continue;
-                    IReadOnlyList<ForecastAttackHit> attackHits = move.AttackHits;
-                    for (int hitIndex = 0; hitIndex < attackHits.Count; hitIndex++)
-                    {
-                        incomingHitCount++;
-                        currentThreat += Math.Max(
-                            0,
-                            combat.AdjustMonsterMoveDamage(
-                                enemy,
-                                move.Move.Id,
-                                attackHits[hitIndex].BaseDamage));
-                    }
-                }
-            }
-            totalThreat += currentThreat;
-            int progress = Math.Max(0, maxHp - remainingHp);
-            if (progress == 0)
-                continue;
-
-            int pressure = (int)Math.Min(
-                int.MaxValue,
-                (long)progress * (16 + Math.Min(64, currentThreat)) * 1024 / maxHp);
-            if (pressure < bestPressure
-                || pressure == bestPressure && currentThreat < bestThreat
-                || pressure == bestPressure && currentThreat == bestThreat && remainingHp >= bestRemainingHp)
-            {
-                continue;
-            }
-            bestCombatId = combatId;
-            bestPressure = pressure;
-            bestRemainingHp = remainingHp;
-            bestThreat = currentThreat;
-        }
-        return new ThreatFocus(
-            bestCombatId,
-            bestPressure,
-            bestRemainingHp,
-            bestThreat,
-            totalThreat,
-            incomingHitCount);
-    }
-
     private CoverageSummary GetCoverageSummary(CombatPredictionSimulator simulator)
     {
         if (!simulator.HasRisk)
@@ -1350,85 +1264,77 @@ internal sealed partial class CombatBeamSolver
     /// </summary>
     private readonly record struct ThreatProjection(int Hp, int DeathSaveHpRestored, int DeathSaveUseCount, int BlockConsumed = 0);
 
-    private ThreatProjection ProjectHpAfterThreat(
-        CombatPredictionSimulator simulator,
-        SimCreatureState player)
+    // Walk the active roster in attack order, including zero-threat wounded focus targets.
+    // A projection cache hit skips HP hooks but still uses the same compact attack groups.
+    private ThreatFocus EvaluateIntents(CombatPredictionSimulator simulator, SimulatedCombatState combat,
+        SimCreatureState player, bool project, ref ThreatProjection threat)
     {
-        int hp = player.CurrentHp;
-        int block = player.Block;
-        SimulatedCombatState simulatedCombat = (SimulatedCombatState)simulator.State.CombatState;
-        // Sandpit expires after enemy turn start and forces death before the attack intent.
-        // Block and one-shot death saves cannot make standing pat survive that boundary.
-        foreach (PowerModel power in simulatedCombat.EffectivePowers())
+        int hp = player.CurrentHp, block = player.Block, ostyHp = 0;
+        int? wuppyHp = null;
+        bool gambitActive = false;
+        ProjectedHpLossModifiers? modifiers = null;
+        ProjectedDeathPrevention prevention = default;
+        if (project)
         {
-            if (power is SandpitPower { Amount: 1 } sandpit
-                && ReferenceEquals(sandpit.Target, _player.Creature)
-                && simulator.State.GetCreature(sandpit.Owner).IsAlive)
-                return new ThreatProjection(0, 0, 0);
-        }
-        Creature? osty = simulatedCombat.GetOsty(_player);
-        int ostyHp = osty == null ? 0 : simulator.State.GetCreature(osty).CurrentHp;
-        ProjectedHpLossModifiers? projectedModifiers =
-            simulatedCombat.GetAmount<BufferPower>(_player.Creature) > 0
-            || osty != null && simulatedCombat.GetAmount<BufferPower>(osty) > 0
-                ? new ProjectedHpLossModifiers() : null;
-        ProjectedDeathPrevention deathPrevention = BuildProjectedDeathPrevention(
-            simulator,
-            simulatedCombat,
-            player.MaxHp);
-        bool gambitActive = simulatedCombat.GetAmount<TheGambitPower>(_player.Creature) > 0;
-        IReadOnlyList<ForecastMove> moves = simulatedCombat.CurrentMonsterMoves();
-        for (int moveIndex = 0; moveIndex < moves.Count; moveIndex++)
-        {
-            ForecastMove move = moves[moveIndex];
-            if (!simulator.State.GetCreature(move.Owner).IsAlive)
-                continue;
-            if (simulatedCombat.WillSkipNextMove(move.Owner))
-                continue;
-            if (simulatedCombat.TryGetForcedMoveId(move.Owner, out string forcedMove))
+            foreach (PowerModel power in combat.EffectivePowers())
             {
-                if (forcedMove != "EXPLODE_MOVE"
-                    || !simulatedCombat.TryGetForcedAttackDamage(move.Owner, out int forcedDamage))
+                if (power is SandpitPower { Amount: 1 } sandpit && sandpit.Target == _player.Creature &&
+                    simulator.State.GetCreature(sandpit.Owner).IsAlive)
                 {
-                    continue;
+                    threat = new(0, 0, 0);
+                    project = false;
+                    break;
                 }
-                ProjectThreatHit(
-                    simulator,
-                    simulatedCombat,
-                    move.Owner,
-                    forcedDamage,
-                    osty,
-                    ref ostyHp,
-                    ref block,
-                    ref hp,
-                    ref gambitActive,
-                    ref deathPrevention,
-                    projectedModifiers);
-                continue;
-            }
-            IReadOnlyList<ForecastAttackHit> attackHits = move.AttackHits;
-            for (int hitIndex = 0; hitIndex < attackHits.Count; hitIndex++)
-            {
-                int baseDamage = simulatedCombat.AdjustMonsterMoveDamage(
-                    move.Owner,
-                    move.Move.Id,
-                    attackHits[hitIndex].BaseDamage);
-                ProjectThreatHit(
-                    simulator,
-                    simulatedCombat,
-                    move.Owner,
-                    baseDamage,
-                    osty,
-                    ref ostyHp,
-                    ref block,
-                    ref hp,
-                    ref gambitActive,
-                    ref deathPrevention,
-                    projectedModifiers);
             }
         }
-        return new ThreatProjection(hp, deathPrevention.DeathSaveHpRestored, deathPrevention.UseCount,
-            Math.Max(0, player.Block - block));
+        if (project)
+        {
+            Creature? osty = combat.GetOsty(_player);
+            if (osty != null) ostyHp = simulator.State.GetCreature(osty).CurrentHp;
+            if (combat.GetAmount<BufferPower>(_player.Creature) > 0 ||
+                osty != null && combat.GetAmount<BufferPower>(osty) > 0) modifiers = new();
+            prevention = BuildProjectedDeathPrevention(simulator, combat, player.MaxHp);
+            gambitActive = combat.GetAmount<TheGambitPower>(_player.Creature) > 0;
+        }
+
+        Creature? best = null;
+        int bestPressure = 0, bestRemainingHp = int.MaxValue, bestThreat = 0, total = 0, hits = 0;
+        var enemies = combat.Enemies;
+        for (int i = 0; i < enemies.Count; i++)
+        {
+            Creature enemy = enemies[i];
+            var state = simulator.State.GetCreature(enemy);
+            if (!state.IsAlive) continue;
+            int current = 0;
+            if (enemy.Monster != null && !combat.WillSkipNextMove(enemy))
+            {
+                var attacks = combat.CurrentAttacks(enemy);
+                for (int j = 0; j < attacks.Count; ++j)
+                {
+                    var group = attacks[j];
+                    int damage = combat.AdjustMonsterMoveDamage(enemy, attacks.MoveId, group.BaseDamage);
+                    if (enemy.CombatId.HasValue)
+                    {
+                        hits += group.Repeats;
+                        current += Math.Max(0, damage) * group.Repeats;
+                    }
+                    if (!project) continue;
+                    for (int k = 0; k < group.Repeats; ++k)
+                        ProjectThreatHit(simulator, combat, enemy, damage, ref wuppyHp, ref ostyHp,
+                            ref block, ref hp, ref gambitActive, ref prevention, modifiers);
+                }
+            }
+            total += current;
+            int max = Math.Max(1, state.MaxHp), remaining = state.CurrentHp;
+            if (remaining >= max || !enemy.CombatId.HasValue) continue;
+            int pressure = (int)Math.Min(int.MaxValue, (long)(max - remaining) * (16 + Math.Min(64, current)) * 1024 / max);
+            if (pressure < bestPressure || pressure == bestPressure && (current < bestThreat ||
+                current == bestThreat && (remaining > bestRemainingHp ||
+                remaining == bestRemainingHp && best != null && !combat.PrecedesInKnownRoster(enemy, best)))) continue;
+            (best, bestPressure, bestRemainingHp, bestThreat) = (enemy, pressure, remaining, current);
+        }
+        if (project) threat = new(hp, prevention.DeathSaveHpRestored, prevention.UseCount, Math.Max(0, player.Block - block));
+        return new(best?.CombatId, bestPressure, bestRemainingHp, bestThreat, total, hits);
     }
 
     internal int ProjectDiagnosticHits(SimulationSnapshot snapshot, Creature attacker, params int[] hits)
@@ -1436,8 +1342,9 @@ internal sealed partial class CombatBeamSolver
 
     internal (int Hp, int DeathSaveUseCount, int DeathSaveHpRestored) ProjectDiagnosticEnemyTurn(SimulationSnapshot snapshot)
     {
-        ThreatProjection threat = ProjectHpAfterThreat((CombatPredictionSimulator)snapshot.Simulator,
-            snapshot.Simulator.State.GetCreature(_player.Creature));
+        ThreatProjection threat = default;
+        EvaluateIntents(snapshot.Simulator, (SimulatedCombatState)snapshot.Simulator.State.CombatState,
+            snapshot.Simulator.State.GetCreature(_player.Creature), true, ref threat);
         return (threat.Hp, threat.DeathSaveUseCount, threat.DeathSaveHpRestored);
     }
 
@@ -1451,12 +1358,13 @@ internal sealed partial class CombatBeamSolver
         var player = simulator.State.GetCreature(_player.Creature);
         int hp = player.CurrentHp, block = player.Block;
         Creature? osty = combat.GetOsty(_player);
+        int? wuppyHp = null;
         int ostyHp = osty == null ? 0 : simulator.State.GetCreature(osty).CurrentHp;
         var prevention = BuildProjectedDeathPrevention(simulator, combat, player.MaxHp);
         var modifiers = new ProjectedHpLossModifiers();
         bool gambitActive = combat.GetAmount<TheGambitPower>(_player.Creature) > 0;
         foreach (int hit in hits)
-            ProjectThreatHit(simulator, combat, attacker, hit, osty,
+            ProjectThreatHit(simulator, combat, attacker, hit, ref wuppyHp,
                 ref ostyHp, ref block, ref hp, ref gambitActive, ref prevention, modifiers);
         return (hp, prevention.UseCount, prevention.DeathSaveHpRestored);
     }
@@ -1466,7 +1374,7 @@ internal sealed partial class CombatBeamSolver
         SimulatedCombatState combat,
         Creature attacker,
         int baseDamage,
-        Creature? osty,
+        ref int? wuppyHp,
         ref int ostyHp,
         ref int block,
         ref int playerHp,
@@ -1480,64 +1388,15 @@ internal sealed partial class CombatBeamSolver
             attacker,
             _player.Creature,
             baseDamage);
-        int blocked = Math.Min(block, adjustedHit);
-        block -= blocked;
-        decimal hpLoss = HookMirrors.ModifyHpLost(
-            simulator,
-            _player.Creature,
-            adjustedHit - blocked,
-            ValueProp.Move,
-            attacker,
-            null,
-            HpLossHookPhase.BeforeOsty,
-            out _, projectedModifiers?.Filter);
-        Creature target = Hook.ModifyUnblockedDamageTarget(
-            combat,
-            _player.Creature,
-            hpLoss,
-            ValueProp.Move,
-            attacker);
-        if (ReferenceEquals(target, _player.Creature)
-            && osty is not null
-            && ostyHp > 0
-            && combat.GetAmount<DieForYouPower>(osty) > 0)
-        {
-            target = osty;
-        }
-        if (ReferenceEquals(target, osty) && ostyHp <= 0)
-            target = _player.Creature;
-        hpLoss = HookMirrors.ModifyHpLost(
-            simulator,
-            target,
-            hpLoss,
-            ValueProp.Move,
-            attacker,
-            null,
-            HpLossHookPhase.AfterOsty,
-            out var appliedModifiers, projectedModifiers?.Filter);
-        projectedModifiers?.Consume(appliedModifiers);
-        int loss = Math.Max(0, (int)Math.Floor(hpLoss));
-        if (ReferenceEquals(target, osty))
-        {
-            int absorbed = Math.Min(ostyHp, loss);
-            ostyHp -= absorbed;
-            // Native redirected damage applies the original target's AfterOsty hooks
-            // to overkill as a separate loss. Player Buffer must also protect spillover.
-            decimal overflow = HookMirrors.ModifyHpLost(
-                simulator, _player.Creature, loss - absorbed, ValueProp.Move,
-                attacker, null, HpLossHookPhase.AfterOsty, out var overflowModifiers,
-                projectedModifiers?.Filter);
-            projectedModifiers?.Consume(overflowModifiers);
-            int playerLoss = Math.Max(0, (int)Math.Floor(overflow));
-            playerHp -= playerLoss;
-            if (playerLoss > 0 && gambitActive)
-            {
-                gambitActive = false;
-                playerHp = 0;
-            }
-            deathPrevention.TryRevive(ref playerHp);
-            return;
-        }
+        var hit = simulator.CalculateDamageResults(_player.Creature, adjustedHit, ValueProp.Move,
+            attacker, null, DamagePreviewTiming.Immediate, playerHp, block, wuppyHp, ostyHp, projectedModifiers?.Filter);
+        if (hit.PreBlock is { } pet)
+            wuppyHp = (wuppyHp ?? simulator.State.GetCreature(pet.Receiver).CurrentHp) - pet.UnblockedDamage;
+        block -= hit.Original.BlockedDamage;
+        if (hit.Redirected is { } redirected) ostyHp -= redirected.UnblockedDamage;
+        projectedModifiers?.Consume(hit.FirstModifiers);
+        projectedModifiers?.Consume(hit.SecondModifiers);
+        int loss = hit.Original.UnblockedDamage;
         playerHp -= loss;
         if (loss > 0 && gambitActive)
         {
@@ -1799,9 +1658,11 @@ internal sealed partial class CombatBeamSolver
         key.Add(preview.ExtraReplayThisTurn);
         key.Add(preview.IsDupe);
         if (preview.IsDupe) key.Add(CardChoiceSupport.ChoiceCardKey(card.GameplayCloneSource));
-        foreach (var keyword in preview._keywordsAddedFromOutside.Order()) key.Add((int)keyword);
+        if (preview._keywordsAddedFromOutside.Count != 0)
+            foreach (var keyword in preview._keywordsAddedFromOutside.Order()) key.Add((int)keyword);
         key.Add(-1);
-        foreach (var keyword in preview._keywordsRemovedFromOutside.Order()) key.Add((int)keyword);
+        if (preview._keywordsRemovedFromOutside.Count != 0)
+            foreach (var keyword in preview._keywordsRemovedFromOutside.Order()) key.Add((int)keyword);
         key.Add(-1);
         key.Add(preview.ExhaustOnNextPlay);
         key.Add(preview.IsSlyThisTurn);
@@ -1815,9 +1676,6 @@ internal sealed partial class CombatBeamSolver
         AppendDynamicVars(ref key, preview, preview.DynamicVars);
         switch (preview)
         {
-            case TheShot shot:
-                key.Add(shot._cardsExhaustedByFlorescence);
-                break;
             case ShowOff showOff:
                 key.Add(showOff.CurrentAim);
                 key.Add(showOff.IncreasedAim);

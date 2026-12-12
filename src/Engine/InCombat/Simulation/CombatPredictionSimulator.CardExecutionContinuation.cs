@@ -143,6 +143,7 @@ internal sealed partial class CombatPredictionSimulator
         int NextIndex, CardExecutionStage Stage, CardPlay? Play, int OwnerBlockBefore, int PlayHistoryStart)
         : ICombatPredictionExecutionFrame
     {
+        public int? NextListener => NextIndex;
         public IEnumerable<CardPlay> ActiveCardPlays => Play is null ? [] : [Play];
         public void PrepareFork(PredictionForkContext context)
         {

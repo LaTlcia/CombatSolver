@@ -52,6 +52,6 @@ internal sealed partial class UnattendedTestRunner
             AssertSnapshotEqual(CaptureSimulated(simulator, shadow, player, enemy), CaptureActual(combat, player, enemy),
                 _request.ScenarioId, "RepeatedBlockEvents");
         }
-        _completedChecks.Add("Unmovable:UnpoweredExcluded:SamePlayExcluded:EachPoweredEventCounted:FullStateAndRng");
+        _completedChecks.Add("Unmovable:UnpoweredExcluded:SamePlayExcluded:DistinctPoweredPlays:FullStateAndRng");
     }
 }

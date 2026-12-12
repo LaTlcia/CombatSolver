@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "combatSolverVersion": "0.51.4",
-  "gameVersion": "0.113.0",
+  "combatSolverVersion": "0.51.10",
+  "gameVersion": "0.114.0",
   "unclassifiedCount": 0,
   "entries": [
     {
@@ -217,6 +217,15 @@
       "category": "Card",
       "fieldName": "Block",
       "dynamicVarType": "MegaCrit.Sts2.Core.Localization.DynamicVars.BlockVar",
+      "role": "Behavior",
+      "notes": null
+    },
+    {
+      "entityType": "MegaCrit.Sts2.Core.Models.Cards.ArrowStab",
+      "entityId": "ARROW_STAB",
+      "category": "Card",
+      "fieldName": "AimPower",
+      "dynamicVarType": "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar\u00601[[MegaCrit.Sts2.Core.Models.Powers.AimPower, sts2, Version=0.1.0.0, Culture=neutral, PublicKeyToken=null]]",
       "role": "Behavior",
       "notes": null
     },
@@ -3464,26 +3473,8 @@
       "entityType": "MegaCrit.Sts2.Core.Models.Cards.Growth",
       "entityId": "GROWTH",
       "category": "Card",
-      "fieldName": "CalculatedStretch",
-      "dynamicVarType": "MegaCrit.Sts2.Core.Localization.DynamicVars.CalculatedVar",
-      "role": "Derived",
-      "notes": null
-    },
-    {
-      "entityType": "MegaCrit.Sts2.Core.Models.Cards.Growth",
-      "entityId": "GROWTH",
-      "category": "Card",
-      "fieldName": "CalculationBase",
-      "dynamicVarType": "MegaCrit.Sts2.Core.Localization.DynamicVars.CalculationBaseVar",
-      "role": "Behavior",
-      "notes": null
-    },
-    {
-      "entityType": "MegaCrit.Sts2.Core.Models.Cards.Growth",
-      "entityId": "GROWTH",
-      "category": "Card",
-      "fieldName": "CalculationExtra",
-      "dynamicVarType": "MegaCrit.Sts2.Core.Localization.DynamicVars.CalculationExtraVar",
+      "fieldName": "Block",
+      "dynamicVarType": "MegaCrit.Sts2.Core.Localization.DynamicVars.BlockVar",
       "role": "Behavior",
       "notes": null
     },
@@ -6020,6 +6011,15 @@
       "entityType": "MegaCrit.Sts2.Core.Models.Cards.PunchOfJoy",
       "entityId": "PUNCH_OF_JOY",
       "category": "Card",
+      "fieldName": "Cards",
+      "dynamicVarType": "MegaCrit.Sts2.Core.Localization.DynamicVars.CardsVar",
+      "role": "Behavior",
+      "notes": null
+    },
+    {
+      "entityType": "MegaCrit.Sts2.Core.Models.Cards.PunchOfJoy",
+      "entityId": "PUNCH_OF_JOY",
+      "category": "Card",
       "fieldName": "Damage",
       "dynamicVarType": "MegaCrit.Sts2.Core.Localization.DynamicVars.DamageVar",
       "role": "Behavior",
@@ -6175,24 +6175,6 @@
       "category": "Card",
       "fieldName": "Increase",
       "dynamicVarType": "MegaCrit.Sts2.Core.Localization.DynamicVars.DynamicVar",
-      "role": "Behavior",
-      "notes": null
-    },
-    {
-      "entityType": "MegaCrit.Sts2.Core.Models.Cards.RapidShot",
-      "entityId": "RAPID_SHOT",
-      "category": "Card",
-      "fieldName": "Damage",
-      "dynamicVarType": "MegaCrit.Sts2.Core.Localization.DynamicVars.DamageVar",
-      "role": "Behavior",
-      "notes": null
-    },
-    {
-      "entityType": "MegaCrit.Sts2.Core.Models.Cards.RapidShot",
-      "entityId": "RAPID_SHOT",
-      "category": "Card",
-      "fieldName": "HitCount",
-      "dynamicVarType": "MegaCrit.Sts2.Core.Localization.DynamicVars.HitCountVar",
       "role": "Behavior",
       "notes": null
     },
@@ -8072,26 +8054,8 @@
       "entityType": "MegaCrit.Sts2.Core.Models.Cards.TheShot",
       "entityId": "THE_SHOT",
       "category": "Card",
-      "fieldName": "CalculatedDamage",
-      "dynamicVarType": "MegaCrit.Sts2.Core.Localization.DynamicVars.CalculatedDamageVar",
-      "role": "Derived",
-      "notes": null
-    },
-    {
-      "entityType": "MegaCrit.Sts2.Core.Models.Cards.TheShot",
-      "entityId": "THE_SHOT",
-      "category": "Card",
-      "fieldName": "CalculationBase",
-      "dynamicVarType": "MegaCrit.Sts2.Core.Localization.DynamicVars.CalculationBaseVar",
-      "role": "Behavior",
-      "notes": null
-    },
-    {
-      "entityType": "MegaCrit.Sts2.Core.Models.Cards.TheShot",
-      "entityId": "THE_SHOT",
-      "category": "Card",
-      "fieldName": "ExtraDamage",
-      "dynamicVarType": "MegaCrit.Sts2.Core.Localization.DynamicVars.ExtraDamageVar",
+      "fieldName": "Damage",
+      "dynamicVarType": "MegaCrit.Sts2.Core.Localization.DynamicVars.DamageVar",
       "role": "Behavior",
       "notes": null
     },
@@ -8333,6 +8297,15 @@
       "entityType": "MegaCrit.Sts2.Core.Models.Cards.TrickShot",
       "entityId": "TRICK_SHOT",
       "category": "Card",
+      "fieldName": "Cards",
+      "dynamicVarType": "MegaCrit.Sts2.Core.Localization.DynamicVars.CardsVar",
+      "role": "Behavior",
+      "notes": null
+    },
+    {
+      "entityType": "MegaCrit.Sts2.Core.Models.Cards.TrickShot",
+      "entityId": "TRICK_SHOT",
+      "category": "Card",
       "fieldName": "Damage",
       "dynamicVarType": "MegaCrit.Sts2.Core.Localization.DynamicVars.DamageVar",
       "role": "Behavior",
@@ -8351,8 +8324,8 @@
       "entityType": "MegaCrit.Sts2.Core.Models.Cards.Tune",
       "entityId": "TUNE",
       "category": "Card",
-      "fieldName": "Energy",
-      "dynamicVarType": "MegaCrit.Sts2.Core.Localization.DynamicVars.EnergyVar",
+      "fieldName": "Cards",
+      "dynamicVarType": "MegaCrit.Sts2.Core.Localization.DynamicVars.CardsVar",
       "role": "Behavior",
       "notes": null
     },
@@ -8362,6 +8335,24 @@
       "category": "Card",
       "fieldName": "Energy",
       "dynamicVarType": "MegaCrit.Sts2.Core.Localization.DynamicVars.EnergyVar",
+      "role": "Behavior",
+      "notes": null
+    },
+    {
+      "entityType": "MegaCrit.Sts2.Core.Models.Cards.TwinShot",
+      "entityId": "TWIN_SHOT",
+      "category": "Card",
+      "fieldName": "Damage",
+      "dynamicVarType": "MegaCrit.Sts2.Core.Localization.DynamicVars.DamageVar",
+      "role": "Behavior",
+      "notes": null
+    },
+    {
+      "entityType": "MegaCrit.Sts2.Core.Models.Cards.TwinShot",
+      "entityId": "TWIN_SHOT",
+      "category": "Card",
+      "fieldName": "HitCount",
+      "dynamicVarType": "MegaCrit.Sts2.Core.Localization.DynamicVars.HitCountVar",
       "role": "Behavior",
       "notes": null
     },
@@ -8549,6 +8540,15 @@
       "entityType": "MegaCrit.Sts2.Core.Models.Cards.Vitriol",
       "entityId": "VITRIOL",
       "category": "Card",
+      "fieldName": "Cards",
+      "dynamicVarType": "MegaCrit.Sts2.Core.Localization.DynamicVars.CardsVar",
+      "role": "Behavior",
+      "notes": null
+    },
+    {
+      "entityType": "MegaCrit.Sts2.Core.Models.Cards.Vitriol",
+      "entityId": "VITRIOL",
+      "category": "Card",
       "fieldName": "WeakPower",
       "dynamicVarType": "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar\u00601[[MegaCrit.Sts2.Core.Models.Powers.WeakPower, sts2, Version=0.1.0.0, Culture=neutral, PublicKeyToken=null]]",
       "role": "Behavior",
@@ -8675,26 +8675,8 @@
       "entityType": "MegaCrit.Sts2.Core.Models.Cards.WahKi",
       "entityId": "WAH_KI",
       "category": "Card",
-      "fieldName": "Cards",
-      "dynamicVarType": "MegaCrit.Sts2.Core.Localization.DynamicVars.CardsVar",
-      "role": "Behavior",
-      "notes": null
-    },
-    {
-      "entityType": "MegaCrit.Sts2.Core.Models.Cards.WahKi",
-      "entityId": "WAH_KI",
-      "category": "Card",
       "fieldName": "Damage",
       "dynamicVarType": "MegaCrit.Sts2.Core.Localization.DynamicVars.DamageVar",
-      "role": "Behavior",
-      "notes": null
-    },
-    {
-      "entityType": "MegaCrit.Sts2.Core.Models.Cards.WahKi",
-      "entityId": "WAH_KI",
-      "category": "Card",
-      "fieldName": "Energy",
-      "dynamicVarType": "MegaCrit.Sts2.Core.Localization.DynamicVars.EnergyVar",
       "role": "Behavior",
       "notes": null
     },
@@ -9145,15 +9127,6 @@
       "category": "Power",
       "fieldName": "StrengthPower",
       "dynamicVarType": "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar\u00601[[MegaCrit.Sts2.Core.Models.Powers.StrengthPower, sts2, Version=0.1.0.0, Culture=neutral, PublicKeyToken=null]]",
-      "role": "Behavior",
-      "notes": null
-    },
-    {
-      "entityType": "MegaCrit.Sts2.Core.Models.Powers.MythicFormPower",
-      "entityId": "MYTHIC_FORM_POWER",
-      "category": "Power",
-      "fieldName": "Upgraded",
-      "dynamicVarType": "MegaCrit.Sts2.Core.Localization.DynamicVars.DynamicVar",
       "role": "Behavior",
       "notes": null
     },

@@ -39,6 +39,56 @@ internal sealed partial class UnattendedTestRunner
             bool expectedCardPlayed = request.ExpectedPlayedCardId == null;
             bool expectedPotionUsed = request.ExpectedUsedPotionId == null;
             bool expectedPlayerPowerObserved = request.ExpectedObservedPlayerPowerId == null;
+            if (request.ScenarioId.StartsWith("TEAM-CARD-", StringComparison.Ordinal))
+            {
+                await runner.CheckTeamCard(scenario, request.ScenarioId["TEAM-CARD-".Length..]);
+                return Observation(combatEnded: combatState.Enemies.All(e => !e.IsAlive));
+            }
+            if (request.ScenarioId.StartsWith("TEAM-ROUND-MATRIX-", StringComparison.Ordinal))
+            {
+                await runner.AssertTeamEnemyMoveMatrixAsync(scenario);
+                return Observation(combatEnded: false);
+            }
+            if (request.ScenarioId.StartsWith("TEAM-POTION-EFFECT-", StringComparison.Ordinal))
+            {
+                await runner.AssertTeamPotionEffectsAsync(scenario, request.ScenarioId["TEAM-POTION-EFFECT-".Length..]);
+                return Observation(combatEnded: false);
+            }
+            if (request.ScenarioId == "SOLO-FORMS-RECAPTURE")
+            {
+                await runner.AssertSoloFormsAsync(combatState);
+                return Observation(combatEnded: false);
+            }
+            if (request.ScenarioId == "SOLO-SANDPIT-COST")
+            {
+                await runner.AssertSoloSandpitAsync(combatState);
+                return Observation(combatEnded: true);
+            }
+            if (request.ScenarioId == "SOLO-STEAM-RECAPTURE")
+            {
+                await runner.AssertSoloSteamAsync(combatState);
+                return Observation(combatEnded: true);
+            }
+            if (request.ScenarioId == "TEAM-POTION-JOINT-HOPPER-BUDGET")
+            {
+                await runner.AssertTeamHopperBudgetAsync(combatState);
+                return Observation(combatEnded: false);
+            }
+            if (request.ScenarioId.StartsWith("TEAM-POTION-JOINT-", StringComparison.Ordinal))
+            {
+                await runner.AssertTeamPotionSearchAsync(combatState);
+                return Observation(combatEnded: combatState.Enemies.All(e => !e.IsAlive));
+            }
+            if (request.ScenarioId == "TEAM-POTION-CATALOG")
+            {
+                runner.AssertTeamPotionCatalog(combatState);
+                return Observation(combatEnded: false);
+            }
+            if (request.ScenarioId is "TEAM-ADVICE-ATTACK" or "TEAM-ADVICE-GUARD")
+            {
+                bool killed = await runner.AssertTeamAdviceAsync(combatState);
+                return Observation(combatEnded: killed);
+            }
             if (request.ScenarioId is "ZERO-CREDIT-GROWTH-PROOF" or "ZERO-CREDIT-GROWTH-PROOF-REGEN")
             {
                 await runner.AssertZeroCreditGrowthProofAsync(combatState, player,
@@ -180,6 +230,11 @@ internal sealed partial class UnattendedTestRunner
             {
                 await runner.ProbeRecurringEnergyQualityAsync(combatState, player);
                 return Observation(combatEnded: request.ScenarioId.EndsWith("-DEPLOY", StringComparison.Ordinal));
+            }
+            if (request.ScenarioId == "FOOL-UPGRADE-KEYWORDS-114")
+            {
+                await runner.AssertFoolUpgradeKeywordsAsync(combatState, player);
+                return Observation(combatEnded: false);
             }
             if (request.ScenarioId == "GHOST-SEED-KEYWORD-LIFECYCLE")
             {
@@ -398,6 +453,11 @@ internal sealed partial class UnattendedTestRunner
                 await runner.AssertBathTowelHealingAsync(combatState, player);
                 return Observation(combatEnded: false);
             }
+            if (request.ScenarioId == "FLOWER-ENERGY-PHASES")
+            {
+                await runner.AssertFlowerEnergyPhasesAsync(combatState, player);
+                return Observation(combatEnded: false);
+            }
             if (request.ScenarioId == "BETA-RELIC-PREPARATION")
             {
                 await runner.AssertBetaRelicPreparationAsync(combatState, player,
@@ -572,6 +632,11 @@ internal sealed partial class UnattendedTestRunner
                 await AssertTheftRecoveryPolicyAsync(combatState);
                 return Observation(combatEnded: false);
             }
+            if (request.ScenarioId == "HOPPER-RECOVERY-BUDGET")
+            {
+                await runner.AssertHopperRecoveryBudgetAsync(combatState, player);
+                return Observation(combatEnded: false);
+            }
             if (request.ScenarioId is "GREMLIN-ESCAPE-GOLD" or "GREMLIN-ESCAPE-GOLD-STATE" or "GREMLIN-ESCAPE-GOLD-STOLEN")
             {
                 await runner.AssertGremlinEscapeGoldAsync(combatState, player);
@@ -695,6 +760,32 @@ internal sealed partial class UnattendedTestRunner
                 runner.AssertSearchPortfolioSettings(combatState);
                 return Observation(combatEnded: false);
             }
+            if (request.ScenarioId.StartsWith("HOPPER-FORECAST-", StringComparison.Ordinal) ||
+                request.ScenarioId.StartsWith("TEAM-HOPPER-FORECAST-", StringComparison.Ordinal))
+            {
+                await runner.AssertHopperForecastAsync(combatState);
+                return Observation(combatEnded: !CombatManager.Instance.IsInProgress);
+            }
+            if (request.ScenarioId == "UI-NEXT-BATTLE")
+            {
+                await runner.AssertNextBattlePreviewAsync();
+                return Observation(combatEnded: false);
+            }
+            if (request.ScenarioId == "UI-TEAM-SEARCH-SETTINGS")
+            {
+                runner.AssertTeamSearchSettings();
+                return Observation(combatEnded: false);
+            }
+            if (request.ScenarioId == "STEAM-HOST-CONNECTION-SCOPE")
+            {
+                runner.AssertSteamHostConnectionScope();
+                return Observation(combatEnded: false);
+            }
+            if (request.ScenarioId == "UI-TEAM-ROUTE-LOOPS")
+            {
+                await runner.AssertLoopDisplayAsync(SolverText.IsEnglish);
+                return Observation(combatEnded: false);
+            }
             if (request.ScenarioId == "UI-LOCALIZATION")
             {
                 RunStatistics.Start(MegaCrit.Sts2.Core.Nodes.NGame.Instance!);
@@ -718,6 +809,7 @@ internal sealed partial class UnattendedTestRunner
                 await runner.AssertBugReportUploadBoundariesAsync();
                 string reportId = Guid.NewGuid().ToString("N");
                 string archivePath = await CombatBugReportExporter.ExportCurrentAsync(
+                    outputDirectory: ProjectSettings.GlobalizePath("user://combat-solver-test-reports"),
                     playerDescription: "结构化问题包验证", submissionId: reportId);
                 using (ZipArchive archive = ZipFile.OpenRead(archivePath))
                     AssertBugReportArchive(archive, "current", "solver_only");
@@ -740,11 +832,7 @@ internal sealed partial class UnattendedTestRunner
                         || compared.RootElement.GetProperty("hpLoss").GetProperty("potionAdjustedHpReduction").GetInt32() != 1 - after)
                         throw new InvalidDataException("问题包未保存新增用药与折算战损。");
                 }
-                runner._completedChecks.Add($"ReportV2UploadAndArchive:{archivePath}");
-                CombatBugReportUploadReceipt receipt = await CombatBugReportUploader.UploadAsync(
-                    archivePath, "结构化问题包验证", string.Empty, reportId);
-                if (receipt.ReportId != reportId) throw new InvalidDataException("V2 服务端未确认问题包身份。");
-                runner._completedChecks.Add($"ReportV2ProductionTlsUpload:{reportId}");
+                runner._completedChecks.Add($"ReportV2LocalArchive:{archivePath}");
                 return Observation(combatEnded: false);
             }
             if (request.ScenarioId == "SUMMON-DEATH-POWER-ORDER")
@@ -796,9 +884,10 @@ internal sealed partial class UnattendedTestRunner
             if (request.ScenarioId == "ONLINE-PRESENCE-CONTRACT")
             {
                 if (!OnlinePresence.IsHeadless()) throw new InvalidOperationException("Presence fixture requires headless isolation.");
-                if (!new SolverSettingsData().OnlineStatisticsEnabled
-                    || SolverSettings.RoundTripForTesting(new SolverSettingsData { OnlineStatisticsEnabled = false }).OnlineStatisticsEnabled)
-                    throw new InvalidOperationException("Presence opt-out did not persist.");
+                if (new SolverSettingsData().OnlineStatisticsEnabled
+                    || SolverSettings.DeserializeForTesting("""{"onlineStatisticsEnabled":true}""").OnlineStatisticsEnabled
+                    || OnlinePresence.CreateStatisticsClient() != null || ShowcaseTransport.TryCreate() != null)
+                    throw new InvalidOperationException("Local build activated an online setting or transport.");
                 OnlinePresencePayload payload = OnlinePresence.Capture("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "test");
                 if (payload.Floor != combatState.RunState.TotalFloor || payload.Character.Length == 0 || payload.Encounter.Length == 0 || payload.HpLoss != null)
                     throw new InvalidOperationException("Presence scalar snapshot differs from the current combat.");
@@ -812,8 +901,7 @@ internal sealed partial class UnattendedTestRunner
                     || OnlinePresence.RetainLatestBattle(next with { HpLoss = 3 }, cached) != next with { HpLoss = 3 }
                     || OnlinePresence.RetainLatestBattle(next, null).Encounter.Length != 0)
                     throw new InvalidOperationException("Presence mixed battles or fabricated an initial result.");
-                await OnlinePresence.VerifyTransportForTestingAsync();
-                runner._completedChecks.Add("PresenceDefaultOptOutSnapshotTlsAndInvalidPinRejection");
+                runner._completedChecks.Add("LocalBuild:LegacyOptInIgnored:NoStatisticsOrShowcaseTransport:Snapshot");
                 return Observation(combatEnded: false);
             }
             if (request.ScenarioId == "PR60-65-CONTRACT")
@@ -1105,6 +1193,11 @@ internal sealed partial class UnattendedTestRunner
                 await runner.AssertNativeChooseOpenGateAsync(combatState, player);
                 return Observation(combatEnded: false);
             }
+            if (request.ScenarioId == "SMART-POTION-CONSERVATION")
+            {
+                await runner.AssertPotionConservationAsync(combatState, player);
+                return Observation(combatEnded: false);
+            }
             if (request.ScenarioId == "SMART-POTION-AUDIT-BUDGET")
             {
                 await runner.AssertSmartPotionAuditBudgetAsync(combatState, player);
@@ -1205,6 +1298,13 @@ internal sealed partial class UnattendedTestRunner
                 await runner.AssertDeathEffectsOnceAsync(combatState, player);
                 runner._completedChecks.Add("DeathEffectsOnce");
                 return Observation(combatEnded: false);
+            }
+            if (request.ScenarioId == "WAH-KI-LETHAL-114")
+            {
+                runner.SetStage("wah_ki_lethal_no_choice");
+                await runner.AssertLethalWahKiWithoutChoiceAsync(combatState, player);
+                runner._completedChecks.Add("LethalWahKiWithoutChoice");
+                return Observation(combatEnded: true);
             }
             if (request.ScenarioId == "FEED-THORNS-TERMINAL-DIFFERENTIAL")
             {
@@ -1932,7 +2032,7 @@ internal sealed partial class UnattendedTestRunner
                     && maximumUnexpectedReplans >= minimumUnexpectedReplans)
                 {
                     if (request.ExpectedUnexpectedReplanWarning
-                        && !SolverOverlay.UnexpectedReplanWarningVisibleForTesting)
+                        && SolverOverlay.UnexpectedReplanWarningVisibleForTesting != SolverSettings.OnlineFeaturesEnabled)
                     {
                         throw new InvalidOperationException("已发生计划外重算，但标题右侧没有显示反馈告警。");
                     }
@@ -2082,7 +2182,7 @@ internal sealed partial class UnattendedTestRunner
             if (request.ExpectedUnexpectedReplanWarning
                 && maximumUnexpectedReplans > 0
                 && !stoppedAfterExpectedUnexpectedReplan
-                && !SolverOverlay.UnexpectedReplanWarningVisibleForTesting)
+                && SolverOverlay.UnexpectedReplanWarningVisibleForTesting != SolverSettings.OnlineFeaturesEnabled)
             {
                 throw new InvalidOperationException("已发生计划外重算，但标题右侧没有显示反馈告警。");
             }

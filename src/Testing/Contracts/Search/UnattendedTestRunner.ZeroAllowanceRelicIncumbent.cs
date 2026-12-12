@@ -25,7 +25,7 @@ internal sealed partial class UnattendedTestRunner
         CombatRootSnapshot root = CombatRootSnapshot.Capture(live);
         var names = SolverDisplayNames.Capture(live);
         var damage = BattleDamageTracker.Observe(live);
-        var policy = SolverController.CaptureSearchPolicy(SolverSettings.Capture(), live, false, null) with
+        var policy = CaptureIncumbentTestPolicy(live) with
         {
             FixedBudget = true, VerifyIncrementalSearch = true, MaxDegreeOfParallelism = 2,
             DetailedDiagnostics = false, MeasurePhasePerformance = false,

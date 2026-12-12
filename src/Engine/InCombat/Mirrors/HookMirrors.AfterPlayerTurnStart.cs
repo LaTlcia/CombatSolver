@@ -29,10 +29,14 @@ internal static partial class HookMirrors
             }
         }
         // 没有第三方覆写时，保留原版的批次顺序和选择续执行帧；两条路径共享单项结算体。
-        if (!hasExternal && simulator.State.CombatState is SimulatedCombatState combat)
-            return !combat.TriggerAfterPlayerTurnStartVanilla(simulator, player, choices);
-
         var context = new AfterPlayerTurnStartMirrorContext { Simulator = simulator, Player = player, Choices = choices };
+        if (!hasExternal && simulator.State.CombatState is SimulatedCombatState combat)
+        {
+            foreach (var listener in IterateCombatHookListeners(simulator, MirroredHookMask.AfterPlayerTurnStartEarly))
+                AfterPlayerTurnStartMirrors.Invoke(listener, context, phase: 0);
+            return !combat.TriggerAfterPlayerTurnStartVanilla(simulator, player, choices);
+        }
+
         for (int phase = 0; phase < 3; phase++)
         {
             MirroredHookMask mask = phase switch

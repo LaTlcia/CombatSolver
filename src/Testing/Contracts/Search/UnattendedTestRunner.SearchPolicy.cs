@@ -14,7 +14,6 @@ internal sealed partial class UnattendedTestRunner
     {
         AssertBeamRankOffensiveProgressTieBreak();
         AssertOrdinaryBeamBoundaryDiversity();
-        AssertPrimaryIncumbentFiltering();
         AssertPrimaryIncumbentEligibility();
 
         if (Environment.ProcessorCount < 2)
@@ -65,6 +64,7 @@ internal sealed partial class UnattendedTestRunner
         AssertFullRngStateIdentity(combat);
         AssertRequiredPotionAuditSelectionAndTotals();
         CombatRootSnapshot rootSnapshot = CombatRootSnapshot.Capture(combat);
+        AssertPrimaryIncumbentFiltering(rootSnapshot);
         AssertTurnCounterResetFork(rootSnapshot);
         AssertNoVictoryEscalationPolicy();
         await AssertCanceledSearchWorkRecordedOnceAsync(

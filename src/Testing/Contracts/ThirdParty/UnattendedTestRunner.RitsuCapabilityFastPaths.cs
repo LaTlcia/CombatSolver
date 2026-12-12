@@ -55,21 +55,10 @@ internal sealed partial class UnattendedTestRunner
             overrideRarity,
             overrideStarCost,
             overridePlayable);
-        ModelCapabilitySet capabilities = ModelCapabilities.Get(preview);
-        List<IModelCapability> attached = (List<IModelCapability>)(typeof(ModelCapabilitySet)
-            .GetField("_capabilities", BindingFlags.Instance | BindingFlags.NonPublic)?
-            .GetValue(capabilities)
-            ?? throw new MissingFieldException(typeof(ModelCapabilitySet).FullName, "_capabilities"));
-        FieldInfo attachedSnapshot = typeof(ModelCapabilitySet).GetField(
-                "_attachedSnapshot",
-                BindingFlags.Instance | BindingFlags.NonPublic)
-            ?? throw new MissingFieldException(typeof(ModelCapabilitySet).FullName, "_attachedSnapshot");
-        capability.Attach(preview, isInternal: true);
-        attached.Add(capability);
-        attachedSnapshot.SetValue(capabilities, null);
-        try
+        WithLoadedCapability(preview, capability, () =>
         {
-            if (RitsuEmptyCapabilityFastPath.CanSkip(preview)
+            if (!ReferenceEquals(capability.Owner, preview)
+                || RitsuEmptyCapabilityFastPath.CanSkip(preview)
                 || preview.Rarity != overrideRarity
                 || preview.CurrentStarCost != overrideStarCost
                 || ReadCardIsPlayable(preview) != overridePlayable
@@ -78,13 +67,7 @@ internal sealed partial class UnattendedTestRunner
                 throw new InvalidOperationException(
                     "非空 Ritsu capability 卡牌没有保留稀有度、星能费用或可打出状态贡献逻辑。");
             }
-        }
-        finally
-        {
-            attached.Remove(capability);
-            capability.Detach(isInternal: true);
-            attachedSnapshot.SetValue(capabilities, null);
-        }
+        });
 
         if (!RitsuEmptyCapabilityFastPath.CanSkip(preview)
             || preview.Rarity != originalRarity
@@ -94,6 +77,39 @@ internal sealed partial class UnattendedTestRunner
         {
             throw new InvalidOperationException("Ritsu capability 移除后扩展快路径没有恢复原始结果。");
         }
+    }
+
+    private static void WithLoadedCapability(CardModel card, IModelCapability capability, Action check)
+    {
+        ModelCapabilitySet capabilities = ModelCapabilities.Get(card);
+        if (capabilities.Count != 0)
+            throw new InvalidOperationException("Ritsu 测试卡牌已有附加能力。");
+
+        // The fixture runs after persistence registration closes. Ritsu's load path
+        // updates both interface masks and the listener cache without marking a save dirty.
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        Type setType = typeof(ModelCapabilitySet);
+        Type itemType = setType.GetNestedType("CapabilityLoadItem", BindingFlags.NonPublic)
+            ?? throw new TypeLoadException($"{setType.FullName}+CapabilityLoadItem");
+        ConstructorInfo create = itemType.GetConstructor(flags | BindingFlags.Public, null,
+            [typeof(IModelCapability), typeof(bool)], null)
+            ?? throw new MissingMethodException(itemType.FullName, ".ctor");
+        MethodInfo add = setType.GetMethod("AddLoadedCapability", flags, null, [itemType], null)
+            ?? throw new MissingMethodException(setType.FullName, "AddLoadedCapability");
+        MethodInfo load = setType.GetMethod("Load", flags, null, [typeof(ModelCapabilitySaveDocument)], null)
+            ?? throw new MissingMethodException(setType.FullName, "Load");
+        try
+        {
+            add.Invoke(capabilities, [create.Invoke([capability, false])]);
+            check();
+        }
+        finally
+        {
+            load.Invoke(capabilities, [null]);
+        }
+
+        if (capability.Owner != null || capabilities.Count != 0)
+            throw new InvalidOperationException("Ritsu 测试能力没有从卡牌解除。");
     }
 
     private static bool ReadCardIsPlayable(CardModel card)

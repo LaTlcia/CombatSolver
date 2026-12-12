@@ -56,7 +56,7 @@ internal static class CombatShowcaseCollector
 
     internal static void SettingsChanged()
     {
-        if (SolverSettings.Current.OnlineStatisticsEnabled)
+        if (!SolverSettings.OnlineFeaturesEnabled || SolverSettings.Current.OnlineStatisticsEnabled)
             return;
         lock (Gate)
         {
@@ -483,6 +483,7 @@ internal sealed class ShowcaseTransport : IDisposable
 
     internal static ShowcaseTransport? TryCreate()
     {
+        if (!SolverSettings.OnlineFeaturesEnabled) return null;
         Dictionary<string, string?> metadata = typeof(Entry).Assembly
             .GetCustomAttributes<AssemblyMetadataAttribute>()
             .ToDictionary(static item => item.Key, static item => item.Value, StringComparer.Ordinal);

@@ -11,10 +11,22 @@
         "cardId": "SHOW_OFF",
         "pile": "Hand",
         "upgradeLevels": 1
+      },
+      {
+        "cardId": "DINGY_DAGGER",
+        "pile": "Hand",
+        "upgradeLevels": 3
       }
     ],
     "expectedPlayerCardUpgrades": {
-      "SHOW_OFF": 0
+      "Hand:SHOW_OFF:1": 0,
+      "Hand:DINGY_DAGGER:1": 0,
+      "Hand:DINGY_DAGGER:2": 0,
+      "Hand:DINGY_DAGGER:3": 0
+    },
+    "expectedPlayerPileCards": {
+      "Hand:SHOW_OFF": 1,
+      "Hand:DINGY_DAGGER": 1
     }
   }
 ]

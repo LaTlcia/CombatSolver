@@ -80,7 +80,23 @@ internal sealed partial class UnattendedTestRunner
             // AllEncounters is a curated pool and omits some event encounters.
             // The registry is authoritative for a caller-selected native model.
             EncounterModel encounter = ResolveUnique(ModelDb.All.OfType<EncounterModel>(), request.EncounterId, "遭遇");
+            if (request.ScenarioId.StartsWith("TEAM-ROUND-MATRIX-", StringComparison.Ordinal) &&
+                request.MonsterMoveChecks.Select(c => c.MonsterId).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() is [var model] &&
+                !encounter.AllPossibleMonsters.Any(m => ModelMatches(m, model)))
+            {
+                // Summons, slot placement and elite transitions require their native encounter.
+                encounter = ModelDb.All.OfType<EncounterModel>().Where(e => e.AllPossibleMonsters.Any(m => ModelMatches(m, model)))
+                    .OrderBy(e => e.AllPossibleMonsters.Count()).ThenBy(e => e.Id.Entry, StringComparer.Ordinal)
+                    .FirstOrDefault() ?? encounter;
+            }
             AssertExpectedLoadedMods(request.ExpectedLoadedMods);
+            if (request.ScenarioId.StartsWith("TEAM-ROUND-MATRIX-", StringComparison.Ordinal) ||
+                request.ScenarioId is "TEAM-ADVICE-ATTACK" or "TEAM-ADVICE-GUARD" or "TEAM-POTION-CATALOG" ||
+                request.ScenarioId.StartsWith("TEAM-HOPPER-FORECAST-", StringComparison.Ordinal) ||
+                request.ScenarioId.StartsWith("TEAM-CARD-", StringComparison.Ordinal) ||
+                request.ScenarioId.StartsWith("TEAM-POTION-EFFECT-", StringComparison.Ordinal) ||
+                request.ScenarioId.StartsWith("TEAM-POTION-JOINT-", StringComparison.Ordinal))
+                return await BuildTeamAdviceAsync(character, encounter);
             if (!string.IsNullOrWhiteSpace(request.ShowcaseBundlePath))
             {
                 runner.SetStage("showcase_bundle_import");

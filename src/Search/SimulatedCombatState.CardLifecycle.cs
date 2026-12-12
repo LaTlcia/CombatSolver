@@ -26,6 +26,8 @@ internal sealed partial class SimulatedCombatState
     private ISet<uint>? _activeCardExecutionDeaths;
     private int _cardExecutionScopeDepth;
     private bool _playerTurnEndRequested;
+    private HashSet<ulong>? _requestedTeamTurnEnds;
+    internal IReadOnlyCollection<ulong>? RequestedTeamTurnEnds => _requestedTeamTurnEnds;
 
     internal bool HasPendingReturningCards => _returnToHandNextTurn is { Count: > 0 };
     internal IEnumerable<PredictedCard> PendingReturningCards => _returnToHandNextTurn
@@ -145,7 +147,7 @@ internal sealed partial class SimulatedCombatState
     }
 
     public Creature? GetOsty(Player player)
-        => _simulatedOsties?.GetValueOrDefault(player) ?? player.Osty;
+        => _simulatedOsties?.GetValueOrDefault(player) ?? _rootOsties[player];
 
     public void RecordCardLifecycle(CombatPredictionSimulator simulator, PredictedCard card)
     {
@@ -203,7 +205,7 @@ internal sealed partial class SimulatedCombatState
 
     void ICombatPredictionCardExecutionSink.RecordCardPlayStarted(PredictedCard card, CardPlay cardPlay)
     {
-        RecordMelodyStarted(cardPlay);
+        RecordMelodyStarted(card, cardPlay);
         Creature owner = card.Preview.Owner.Creature;
         (_cardPlayStartsThisTurn ??= [])[owner] = GetCardPlayStartsThisTurn(owner) + 1;
         if (card.Preview.Type == CardType.Attack)
@@ -334,22 +336,28 @@ internal sealed partial class SimulatedCombatState
 
     public bool PlayerTurnEndRequested => _playerTurnEndRequested;
 
-    public void RequestPlayerTurnEnd()
-        => _playerTurnEndRequested = true;
+    public void RequestPlayerTurnEnd(Player owner)
+    {
+        _playerTurnEndRequested = true;
+        if (Players.Count > 1) (_requestedTeamTurnEnds ??= []).Add(owner.NetId);
+    }
 
     public bool ConsumePlayerTurnEndRequest()
     {
         bool requested = _playerTurnEndRequested;
         _playerTurnEndRequested = false;
+        _requestedTeamTurnEnds = null;
         return requested;
     }
 
     public MonologuePower[] CapturePendingMonologues(Creature owner)
     {
-        return EffectivePowers()
-            .OfType<MonologuePower>()
-            .Where(power => power.Amount > 0 && ReferenceEquals(power.Owner, owner))
-            .ToArray();
+        List<MonologuePower>? pending = null;
+        var powers = EffectivePowers();
+        for (int i = 0; i < powers.Count; i++)
+            if (powers[i] is MonologuePower { Amount: > 0 } power && ReferenceEquals(power.Owner, owner))
+                (pending ??= []).Add(power);
+        return pending?.ToArray() ?? [];
     }
 
     public void ResolveMonologues(Creature owner, IReadOnlyList<MonologuePower> powers)
@@ -378,11 +386,11 @@ internal sealed partial class SimulatedCombatState
 
     public void SynchronizePanacheState(CombatPredictionSimulator simulator, Creature owner)
     {
-        foreach (PanachePower power in EffectivePowers()
-                     .OfType<PanachePower>()
-                     .Where(candidate => candidate.Amount > 0 && ReferenceEquals(candidate.Owner, owner))
-                     .ToArray())
+        var powers = EffectivePowers();
+        for (int i = 0; i < powers.Count; i++)
         {
+            if (powers[i] is not PanachePower { Amount: > 0 } power || !ReferenceEquals(power.Owner, owner))
+                continue;
             int cardsLeft = simulator.StateStore
                 .GetReadOnly(power, () => new PanachePredictionState(power))
                 .CardsLeft;
@@ -528,11 +536,11 @@ internal sealed partial class SimulatedCombatState
     {
         if (_manualCardsPlayedThisTurn?.TryGetValue(owner, out int value) == true)
             return value;
-        value = _rootHistory.CardPlaysStarted.Count(entry =>
-            entry.HappenedThisTurn(this)
-            && entry.CardPlay.IsFirstInSeries
-            && !entry.CardPlay.IsAutoPlay
-            && entry.CardPlay.Player.Creature == owner);
+        value = 0;
+        foreach (var entry in _rootHistory.CardPlaysStarted)
+            if (entry.HappenedThisTurn(this) && entry.CardPlay.IsFirstInSeries && !entry.CardPlay.IsAutoPlay
+                && entry.CardPlay.Player.Creature == owner)
+                value++;
         (_manualCardsPlayedThisTurn ??= [])[owner] = value;
         return value;
     }

@@ -83,7 +83,7 @@ internal sealed partial class PredictionTrace
         public PredictionTraceFrame? Materialized;
     }
 
-    private Slot[] _slots = new Slot[16];
+    private Slot[] _slots = [];
     private int _depth;
 
     /// <summary>Gets whether any scope is active, without materializing its frame.</summary>
@@ -99,7 +99,7 @@ internal sealed partial class PredictionTrace
     public TraceScope Push(AbstractModel source, PredictionInvocation invocation)
     {
         if (_depth == _slots.Length)
-            Array.Resize(ref _slots, _slots.Length * 2);
+            Array.Resize(ref _slots, Math.Max(4, _slots.Length * 2));
         _slots[_depth].Source = source;
         _slots[_depth].Invocation = invocation;
         _slots[_depth].Materialized = null;

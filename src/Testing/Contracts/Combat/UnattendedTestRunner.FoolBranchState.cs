@@ -4,12 +4,48 @@ using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models.Powers;
+using MegaCrit.Sts2.Core.GameActions.Multiplayer;
+using MegaCrit.Sts2.Core.ValueProps;
 using MegaCrit.Sts2.Core.Runs;
 
 namespace CombatSolver;
 
 internal sealed partial class UnattendedTestRunner
 {
+    private async Task AssertFoolUpgradeKeywordsAsync(CombatState combat, Player player)
+    {
+        await ClearOrderedEffectFixtureAsync(combat, player);
+        var cases = new[]
+        {
+            ("MYTHIC_FORM", CardKeyword.Ethereal, false),
+            ("OPTIMISM", CardKeyword.Exhaust, false),
+            ("QUIVER", CardKeyword.Innate, true),
+        };
+        foreach (var (id, _, _) in cases)
+            await InjectCardAsync(combat, player, new() { CardId = id, Pile = "Hand" });
+
+        var original = CombatRootSnapshot.Capture(combat).ForkSimulator();
+        var branch = original.Fork();
+        foreach (var (id, keyword, upgradedHasKeyword) in cases)
+        {
+            var actual = FindActualHandCard(player, id, 0);
+            var predicted = branch.State.FindCard(actual)!;
+            var untouched = original.State.FindCard(actual)!;
+            if (actual.Keywords.Contains(keyword) == upgradedHasKeyword ||
+                predicted.Preview.Keywords.Contains(keyword) == upgradedHasKeyword)
+                throw new InvalidOperationException($"Unexpected initial {id} {keyword}.");
+
+            branch.Upgrade(predicted);
+            CardCmd.Upgrade(actual);
+            if (actual.CurrentUpgradeLevel != 1 || predicted.Preview.CurrentUpgradeLevel != 1 ||
+                actual.Keywords.Contains(keyword) != upgradedHasKeyword ||
+                !actual.Keywords.ToHashSet().SetEquals(predicted.Preview.Keywords) ||
+                untouched.Preview.CurrentUpgradeLevel != 0 || untouched.Preview.Keywords.Contains(keyword) == upgradedHasKeyword)
+                throw new InvalidOperationException($"Upgrade keyword or branch isolation mismatch for {id} {keyword}.");
+            _completedChecks.Add($"{id}:Upgrade:{keyword}={upgradedHasKeyword}:NativeAndBranch:ParentUnchanged");
+        }
+    }
+
     private async Task AssertCrossCharacterArrowAsync(CombatState combat, Player player)
     {
         await ClearOrderedEffectFixtureAsync(combat, player);
@@ -61,10 +97,30 @@ internal sealed partial class UnattendedTestRunner
         await InjectPowerAsync(combat, player, new() { PowerId = "HIDDEN_ROOTS_POWER", Target = "Player", Amount = 4 });
         await InjectPowerAsync(combat, player, new() { PowerId = "YAH_POWER", Target = "Player", Amount = 1 });
         await InjectPowerAsync(combat, player, new() { PowerId = "LULLABY_POWER", Target = "Player", Amount = 3 });
-        foreach (string id in new[] { "QUIVER", "FOOLISH_SHOT", "WAH_CHO_KI", "BOUNCE" })
+        await PlayNativeCardAsync(FindActualHandCard(player, "QUIVER", 0), null);
+        await InjectPowerAsync(combat, player, new() { PowerId = "QUIETUS_POWER", Target = "Player", Amount = 2 });
+        SetStage("fool_quietus_arrow");
+        var shot = FindActualHandCard(player, "FOOLISH_SHOT", 0);
+        var shotBranch = CombatRootSnapshot.Capture(combat).ForkSimulator();
+        var shotState = (SimulatedCombatState)shotBranch.State.CombatState;
+        PlaySimulatedCard(shotBranch, shotState, shotBranch.State.FindCard(shot)!, enemy, combat.Enemies);
+        await PlayNativeCardAsync(shot, enemy);
+        AssertSnapshotEqual(CaptureActual(combat, player, enemy), CaptureSimulated(shotBranch, shotState, player, enemy),
+            _request.ScenarioId, "QuietusShot");
+        if (player.Creature.HasPower<QuietusPower>() || shotBranch.ImpaledBy(enemy, player)?.Arrows.Count != 1)
+            throw new InvalidOperationException("Quietus must expire after its shot and leave the arrow impaled.");
+        shotBranch.Damage([enemy], 1, ValueProp.Move, player.Creature);
+        await CreatureCmd.Damage(new BlockingPlayerChoiceContext(), enemy, 1, ValueProp.Move, player.Creature);
+        AssertSnapshotEqual(CaptureActual(combat, player, enemy), CaptureSimulated(shotBranch, shotState, player, enemy),
+            _request.ScenarioId, "CardlessHit");
+        if (shotBranch.ImpaledBy(enemy, player)?.HitCounter != 3)
+            throw new InvalidOperationException("A hit without a card source must leave the arrow counter unchanged.");
+        _completedChecks.Add("QuietusShot:ConsumedPower:RetrievableArrow:CardlessHit:FullContinuation");
+
+        foreach (string id in new[] { "WAH_CHO_KI", "BOUNCE" })
         {
             SetStage("fool_native_" + id);
-            await PlayNativeCardAsync(FindActualHandCard(player, id, 0), id == "FOOLISH_SHOT" || id == "WAH_CHO_KI" ? enemy : null);
+            await PlayNativeCardAsync(FindActualHandCard(player, id, 0), id == "WAH_CHO_KI" ? enemy : null);
         }
         SetStage("fool_branch_capture");
         var root = CombatRootSnapshot.Capture(combat);

@@ -61,6 +61,35 @@ internal static class KnowledgeDemonChoiceSupport
         combat.ClearPendingKnowledgeDemonChoice();
     }
 
+    internal static void ResolveTeam(CombatPredictionSimulator sim, SimulatedCombatState combat, Creature source,
+        IReadOnlyList<Creature> targets)
+    {
+        int counter = combat.GetKnowledgeDemonCurseCounter(source);
+        if ((uint)counter >= OptionsByCounter.Length)
+            throw new InvalidOperationException($"知识恶魔诅咒计数超出范围：{counter}。");
+        foreach (var target in targets)
+        {
+            if (!sim.State.GetCreature(target).IsAlive) continue;
+            var options = OptionsByCounter[counter].Select(id => PredictedCard.Create(
+                ModelDb.GetById<CardModel>(new ModelId("CARD", id)), target.Player!)).ToArray();
+            string context = target.Player!.NetId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var spec = new CardChoiceSpec(PlanChoiceEffect.ApplyKnowledgeCurse, PileType.None, 1, 1,
+                options, options, 0, context);
+            var request = new TurnStartChoiceRequest(SourceId(source, counter), spec.Effect, PileType.None, 1,
+                spec, context, PlanChoiceTiming.EnemyTurn) { Chooser = target.Player.NetId };
+            if (!combat.ActiveExecutionChoices.TryTake(request, out var chosen))
+            {
+                combat.SetPendingTurnStartChoice(request);
+                return;
+            }
+            var id = chosen!.Cards.Single().CardId;
+            if (!OptionsByCounter[counter].Contains(id, StringComparer.Ordinal))
+                throw new InvalidPlannedChoiceBranchException($"未知的诅咒选项：{id}");
+            ApplyCurse(combat, target, id, (combat.Rules.IsDread ? 8 : 6) + counter);
+        }
+        combat.AdvanceKnowledgeDemonCurseCounter(source);
+    }
+
     internal static void ApplyCurse(SimulatedCombatState combat, Creature player, string selectedId, int disintegrationDamage)
     {
         if (selectedId == CanonicalModels.Card<Disintegration>().Id.Entry)

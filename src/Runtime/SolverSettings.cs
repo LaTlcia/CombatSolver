@@ -77,7 +77,8 @@ internal sealed record SolverSettingsData
     public bool SolverDisabled { get; init; }
     public bool AutomaticCalculationEnabled { get; init; } = true;
     public bool AutoEnableFullAuto { get; init; }
-    public bool OnlineStatisticsEnabled { get; init; } = true;
+    // Legacy settings may contain true. Local builds always report the effective setting.
+    public bool OnlineStatisticsEnabled { get => SolverSettings.OnlineFeaturesEnabled; init { } }
     public bool StopFullAutoOnCombatEnd { get; init; }
     public bool StopFullAutoOnDeathTurn { get; init; } = true;
     public bool StopFullAutoOnWorseRecalculation { get; init; } = true;
@@ -98,6 +99,7 @@ internal sealed record SolverSettingsData
     public bool RelicStrategyEnabled { get; init; } = true;
     public RelicCounterRule[] RelicCounterRules { get; init; } = [];
     public GrowthValues GrowthBudgets { get; init; }
+    public int? HopperRecoveryHpAllowance { get; init; }
     public int? BrightestFlameMaxHpLossLimit { get; init; }
     /// <summary>
     /// 不考虑局外收益。打开后搜索既不为金币、永久升级这类战斗外收益付出任何血量，也不再用它们
@@ -110,6 +112,12 @@ internal sealed record SolverSettingsData
     public bool StopAtAcceptableBattleHpLoss { get; init; } = true;
     public int PerformanceMigrationVersion { get; init; }
     public SolverPerformancePreset? PerformancePreset { get; init; } = SolverPerformancePreset.Medium;
+    public HardwareMode HardwareAcceleration { get; init; } = HardwareMode.Auto;
+    public int SearchWorkerCount { get; init; } = 1;
+    public int? SearchThreads { get; init; }
+    public BackgroundSearchMode BackgroundMode { get; init; } = BackgroundSearchMode.WhileStateUnchanged;
+    public double? BackgroundTimeLimitSeconds { get; init; }
+    public bool EnableNextBattlePreview { get; init; } = true;
     public int? SearchMaxDegreeOfParallelism { get; init; }
     public bool UseBeamWidthPortfolio { get; init; } = true;
     public bool UseNoveltyPortfolio { get; init; }
@@ -126,6 +134,9 @@ internal sealed record SolverSettingsData
     public int? SearchMaxCardBranchesPerNode { get; init; }
     public int? SearchMaxPileChoiceBranchesPerAction { get; init; }
     public int? SearchMaxHandChoiceBranchesPerAction { get; init; }
+    public int? TeamSearchMaxPhases { get; init; }
+    public int? TeamSearchMaxActionsPerSeat { get; init; }
+    public int? TeamSearchChoiceWidth { get; init; }
     public SolverDeploymentFastMode DeploymentFastMode { get; init; } = SolverDeploymentFastMode.FollowGame;
     public double? DeploymentInterActionDelaySeconds { get; init; }
     public float? OverlayPositionX { get; init; }
@@ -158,6 +169,7 @@ internal sealed record SolverSettingsSnapshot(
     public bool RelicStrategyEnabled { get; init; }
     public RelicCounterRule[] RelicCounterRules { get; init; } = [];
     public GrowthValues GrowthBudgets { get; init; }
+    public int? HopperRecoveryHpAllowance { get; init; }
     public int? BrightestFlameMaxHpLossLimit { get; init; }
     public bool IgnoreLongTermRewards { get; init; }
     public bool UseBeamWidthPortfolio { get; init; }
@@ -168,6 +180,8 @@ internal sealed record SolverSettingsSnapshot(
 
 internal static class SolverSettings
 {
+    internal static bool OnlineFeaturesEnabled => false;
+
     public const double DefaultNoGcRegionBudgetGigabytes = 16d;
     public const double MaximumNoGcRegionBudgetGigabytes = 256d;
     public const int MaximumAcceptableBattleHpLoss = 100_000;
@@ -190,7 +204,7 @@ internal static class SolverSettings
     private static readonly SolverPerformanceValues HighPerformance = new(
         new SolverSearchProfile(
             BeamWidth: 90,
-            MaxExpandedNodes: 250_000,
+            MaxExpandedNodes: 2_000_000,
             MaxCardBranchesPerNode: 48,
             MaxPileChoiceBranchesPerAction: 28,
             MaxHandChoiceBranchesPerAction: 36,
@@ -198,7 +212,7 @@ internal static class SolverSettings
     private static readonly SolverPerformanceValues VeryHighPerformance = new(
         new SolverSearchProfile(
             BeamWidth: 135,
-            MaxExpandedNodes: 500_000,
+            MaxExpandedNodes: 4_000_000,
             MaxCardBranchesPerNode: 72,
             MaxPileChoiceBranchesPerAction: 42,
             MaxHandChoiceBranchesPerAction: 54,
@@ -221,6 +235,26 @@ internal static class SolverSettings
                 return _current;
         }
     }
+
+    internal static int SearchThreadLimit => ResolveSearchThreadLimit(Current);
+
+    internal static TeamSearchOptions ResolveTeamSearchOptions(SolverSettingsData data)
+    {
+        var defaults = TeamSearchOptions.Default;
+        return defaults with
+        {
+            HopperRecoveryHpAllowance = data.IgnoreLongTermRewards ? null : data.HopperRecoveryHpAllowance,
+            MaxPhases = data.TeamSearchMaxPhases ?? defaults.MaxPhases,
+            MaxActionsPerSeat = data.TeamSearchMaxActionsPerSeat ?? defaults.MaxActionsPerSeat,
+            ChoiceWidth = data.TeamSearchChoiceWidth ?? defaults.ChoiceWidth,
+            MaxPileChoices = data.SearchMaxPileChoiceBranchesPerAction ?? defaults.MaxPileChoices,
+            MaxHandChoices = data.SearchMaxHandChoiceBranchesPerAction ?? defaults.MaxHandChoices,
+        };
+    }
+
+    internal static int ResolveSearchThreadLimit(SolverSettingsData data)
+        => Math.Clamp(data.SearchThreads ?? (int)Math.Clamp((long)data.SearchWorkerCount + 1, 1, int.MaxValue),
+            1, System.Environment.ProcessorCount);
 
     internal static byte[] CaptureSerializedSettings()
     {
@@ -321,6 +355,7 @@ internal static class SolverSettings
             data.DeploymentInterActionDelaySeconds ?? 0d)
         {
             GrowthBudgets = data.GrowthBudgets,
+            HopperRecoveryHpAllowance = data.HopperRecoveryHpAllowance,
             RelicStrategyEnabled = data.RelicStrategyEnabled,
             RelicCounterRules = RelicCounterPolicy.ValidateAndCopy(data.RelicCounterRules),
             StopAtAcceptableBattleHpLoss = data.StopAtAcceptableBattleHpLoss,
@@ -394,11 +429,17 @@ internal static class SolverSettings
     public static void Update(SolverSettingsData data)
     {
         Validate(data);
+        SolverSettingsData previous;
         lock (Sync)
         {
+            previous = _current;
             _current = data;
             SaveLocked(data);
         }
+        HardwareAcceleration.SetMode(data.HardwareAcceleration);
+        SearchWorkScheduler.SettingsChanged();
+        CurrentCombatRefinement.SettingsChanged(previous, data);
+        TeamSearchSession.SettingsChanged(previous, data);
     }
 
     public static SolverPotionDirective ResolvePotionDirective(int slot, string potionId)
@@ -467,6 +508,16 @@ internal static class SolverSettings
     }
 
     internal static void ApplyForTesting(SolverSettingsData data)
+        => ApplyInMemory(data);
+
+    internal static void RestoreWorkerSettings(byte[] json, SolverPotionPolicy potionPolicy)
+    {
+        var data = JsonSerializer.Deserialize<SolverSettingsData>(json, JsonOptions)
+            ?? throw new InvalidDataException("Missing search worker settings.");
+        ApplyInMemory(data with { PotionPolicy = potionPolicy });
+    }
+
+    private static void ApplyInMemory(SolverSettingsData data)
     {
         Validate(data);
         lock (Sync)
@@ -558,10 +609,18 @@ internal static class SolverSettings
             1,
             SolverWeights.MaximumSearchMaxDegreeOfParallelism,
             nameof(data.SearchMaxDegreeOfParallelism));
+        if (!Enum.IsDefined(data.HardwareAcceleration)) throw new InvalidDataException("Unknown hardware acceleration mode.");
+        ValidateRange(data.SearchWorkerCount, 0, 3, nameof(data.SearchWorkerCount));
+        if (data.SearchThreads < 1 || !Enum.IsDefined(data.BackgroundMode) ||
+            data.BackgroundTimeLimitSeconds is { } seconds && (!double.IsFinite(seconds) || seconds is < 0.1 or > 86400))
+            throw new InvalidDataException("Invalid solver concurrency or background budget.");
         ValidateRange(data.SearchBeamWidth, 1, 512, nameof(data.SearchBeamWidth));
         ValidateRange(data.SearchPotionFreeBeamWidth, 1, 256, nameof(data.SearchPotionFreeBeamWidth));
         ValidateRange(data.SearchPotionBeamWidth, 1, 256, nameof(data.SearchPotionBeamWidth));
         ValidateMinimum(data.SearchMaxExpandedNodes, 100, nameof(data.SearchMaxExpandedNodes));
+        ValidateRange(data.TeamSearchMaxPhases, 1, TeamSearchOptions.PhaseLimit, nameof(data.TeamSearchMaxPhases));
+        ValidateRange(data.TeamSearchMaxActionsPerSeat, 1, TeamSearchOptions.ActionsPerSeatLimit, nameof(data.TeamSearchMaxActionsPerSeat));
+        ValidateRange(data.TeamSearchChoiceWidth, 1, TeamSearchOptions.ChoiceWidthLimit, nameof(data.TeamSearchChoiceWidth));
         ValidateRange(data.SearchMaxCardBranchesPerNode, 1, 100, nameof(data.SearchMaxCardBranchesPerNode));
         ValidateRange(data.SearchMaxPileChoiceBranchesPerAction, 1, 100,
             nameof(data.SearchMaxPileChoiceBranchesPerAction));
@@ -590,6 +649,8 @@ internal static class SolverSettings
                 $"{nameof(data.AcceptableBattleHpLoss)} must be between 0 and {MaximumAcceptableBattleHpLoss}.");
         }
         data.GrowthBudgets.ValidateBudgets();
+        if (data.HopperRecoveryHpAllowance is < 0 or > 1000)
+            throw new InvalidDataException("HopperRecoveryHpAllowance must be between 0 and 1000 HP.");
         if (data.BrightestFlameMaxHpLossLimit is < 0 or > 1000)
             throw new InvalidDataException("BrightestFlame maximum HP loss limit must be in 0..1000.");
         HashSet<(int Slot, string PotionId)> potionDirectiveKeys = [];

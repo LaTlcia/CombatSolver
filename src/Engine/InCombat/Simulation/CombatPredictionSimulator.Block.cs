@@ -11,10 +11,10 @@ namespace CombatSolver.Engine.InCombat.Simulation;
 internal sealed partial class CombatPredictionSimulator
 {
     // Execution-local: choices replay from a stable root; completed plays release their entries.
-    private readonly Dictionary<CardPlay, (decimal Amount, int PoweredEvents)> _blockGainedByCardPlay = [];
+    private readonly Dictionary<CardPlay, (decimal Amount, bool GavePoweredBlock)> _blockGainedByCardPlay = [];
 
-    public int GetPoweredBlockEvents(CardPlay? cardPlay)
-        => cardPlay == null ? 0 : _blockGainedByCardPlay.GetValueOrDefault(cardPlay).PoweredEvents;
+    public bool GavePoweredBlock(CardPlay cardPlay)
+        => _blockGainedByCardPlay.GetValueOrDefault(cardPlay).GavePoweredBlock;
 
     /// <summary>
     /// Mirrors <see cref="CreatureCmd.GainBlock(Creature, BlockVar, CardPlay?, bool)"/>.
@@ -78,8 +78,8 @@ internal sealed partial class CombatPredictionSimulator
                 var previous = _blockGainedByCardPlay.GetValueOrDefault(cardPlay);
                 bool powered = props.IsCardOrMonsterMove();
                 _blockGainedByCardPlay[cardPlay] = (previous.Amount + modifiedBlock,
-                    previous.PoweredEvents + (powered ? 1 : 0));
-                if (powered && State.CombatState is ICombatPredictionCardEventSink sink)
+                    previous.GavePoweredBlock || powered);
+                if (powered && !previous.GavePoweredBlock && State.CombatState is ICombatPredictionCardEventSink sink)
                     sink.RecordPoweredCardBlockGained(cardPlay.Player.Creature);
             }
             State.GetCreature(creature).GainBlock(modifiedBlock);

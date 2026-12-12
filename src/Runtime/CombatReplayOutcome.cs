@@ -11,7 +11,7 @@ namespace CombatSolver;
 internal sealed record RecordedPotionUse(string PotionId, uint? TargetCombatId, int Turn, int? SlotIndex, string Origin);
 internal sealed record CombatReplayOutcomeSnapshot(
     int InitialHp, int FinalHp, int HpLost, int HpHealed, int SelfDamage,
-    bool CombatEnded, bool Survived, int FinalEnemyHp, RecordedPotionUse[] Potions, int UnattributedHpLoss);
+    bool CombatEnded, bool Survived, int FinalEnemyHp, RecordedPotionUse[] Potions, int UnattributedHpLoss, int DirectKillHpLost = 0);
 
 // Independent observation ledger; recording must not advance the solver's damage accounting.
 internal sealed class CombatReplayOutcome : IDisposable
@@ -19,6 +19,7 @@ internal sealed class CombatReplayOutcome : IDisposable
     private Creature? _player;
     private readonly int _initialHp;
     private readonly int _historyStart;
+    private readonly int _initialDirectLoss;
     private ActionQueueSet? _actions;
     private readonly Dictionary<PotionModel, (int Slot, string Origin)> _potionInputs = [];
     private int _hpLost;
@@ -29,6 +30,7 @@ internal sealed class CombatReplayOutcome : IDisposable
     {
         _player = state.Players.Single().Creature;
         _initialHp = _player.CurrentHp;
+        _initialDirectLoss = DirectKillCostPatch.Read(_player);
         _historyStart = CombatManager.Instance.History.Entries.Count();
         _actions = RunManager.Instance.ActionQueueSet;
         _actions.ActionEnqueued += OnAction;
@@ -53,18 +55,19 @@ internal sealed class CombatReplayOutcome : IDisposable
             return _finished;
         Creature player = _player ?? throw new InvalidOperationException("Outcome observation has been disposed.");
         var history = CombatManager.Instance.History.Entries.Skip(_historyStart).ToArray();
+        int directLoss = DirectKillCostPatch.Read(player) - _initialDirectLoss;
         int accountedDamage = history.OfType<DamageReceivedEntry>().Where(entry => ReferenceEquals(entry.Receiver, player))
-            .Sum(entry => Math.Max(0, entry.Result.UnblockedDamage - entry.Result.OverkillDamage));
+            .Sum(entry => Math.Max(0, entry.Result.UnblockedDamage));
         return new CombatReplayOutcomeSnapshot(
             _initialHp, player.CurrentHp, _hpLost, _hpHealed,
             history.OfType<DamageReceivedEntry>().Where(entry => ReferenceEquals(entry.Receiver, player)
-                && ReferenceEquals(entry.Dealer, player)).Sum(entry => Math.Max(0, entry.Result.UnblockedDamage - entry.Result.OverkillDamage)),
+                && ReferenceEquals(entry.Dealer, player)).Sum(entry => Math.Max(0, entry.Result.UnblockedDamage)),
             ended, player.CurrentHp > 0, state.Enemies.Sum(enemy => Math.Max(0, enemy.CurrentHp)),
             history.OfType<PotionUsedEntry>().Where(entry => ReferenceEquals(entry.Actor, player))
                 .Select(entry => _potionInputs.TryGetValue(entry.Potion, out var input)
                     ? new RecordedPotionUse(entry.Potion.Id.Entry, entry.Target?.CombatId, entry.RoundNumber, input.Slot, input.Origin)
                     : new RecordedPotionUse(entry.Potion.Id.Entry, entry.Target?.CombatId, entry.RoundNumber, null, "system")).ToArray(),
-            Math.Max(0, _hpLost - accountedDamage));
+            Math.Max(0, _hpLost - accountedDamage - directLoss), directLoss);
     }
 
     public void Complete(CombatState state)

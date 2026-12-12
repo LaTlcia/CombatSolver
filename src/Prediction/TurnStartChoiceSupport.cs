@@ -15,13 +15,20 @@ internal sealed record TurnStartChoiceRequest(
     int Count,
     CardChoiceSpec? Spec = null,
     string ContextId = "",
-    PlanChoiceTiming Timing = PlanChoiceTiming.Action);
+    PlanChoiceTiming Timing = PlanChoiceTiming.Action)
+{
+    internal ulong? Chooser { get; init; }
+    internal bool TeamSetupCompletedBeforeChoice { get; init; }
+    internal ulong[]? OtherTeamResponders { get; init; }
+    internal string? TeamSetupConflict { get; init; }
+}
 
 internal sealed class InvalidPlannedChoiceBranchException(string message)
     : InvalidOperationException(message);
 
 internal sealed class TurnStartChoiceCursor(IReadOnlyList<PlanCardChoice>? choices)
 {
+    internal ulong? NextChooser => _index < _choices.Count ? _choices[_index].Chooser : null;
     private readonly IReadOnlyList<PlanCardChoice> _choices = choices ?? [];
     private readonly Func<TurnStartChoiceRequest, PlanCardChoice?>? _automaticPolicy;
     private int _index;
@@ -220,7 +227,7 @@ internal static partial class TurnStartChoiceSupport
             combat.ActiveActionChoiceTiming);
         if (cursor == null || !cursor.TryTake(request, out PlanCardChoice? choice))
         {
-            combat.SetPendingTurnStartChoice(request);
+            combat.SetPendingTurnStartChoice(combat.Players.Count > 1 ? request with { Chooser = player.NetId } : request);
             return false;
         }
 
@@ -314,7 +321,7 @@ internal static partial class TurnStartChoiceSupport
         {
             if (!combat.HasPendingChoice)
             {
-                combat.SetPendingTurnStartChoice(request);
+                combat.SetPendingTurnStartChoice(combat.Players.Count > 1 ? request with { Chooser = player.NetId } : request);
                 simulator.CaptureExecutionChoice(new SimulatedCombatState.TurnSelectionExecutionFrame(player, request));
             }
             else

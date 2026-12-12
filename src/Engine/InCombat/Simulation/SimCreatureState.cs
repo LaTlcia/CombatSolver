@@ -42,30 +42,40 @@ internal sealed class SimCreatureState
         HpDisplay = hpDisplay;
     }
 
+    // Owned by the synchronous simulated command. An interrupted command replays from its stable parent.
+    internal bool IsAttacking { get; set; }
+    internal bool IsPerformingMove { get; set; }
+    internal bool DefersDeathCleanup => IsAttacking || IsPerformingMove;
+
     public bool IsAlive => CurrentHp > 0;
 
     public bool IsDead => !IsAlive;
 
-    public decimal DamageBlock(decimal amount, ValueProp props)
+    public decimal DamageBlock(decimal amount, ValueProp props, bool dryRun = false)
     {
         var blockedDamage = props.HasFlag(ValueProp.Unblockable)
             ? 0m
             : Math.Min(Block, amount);
 
-        Block -= (int)blockedDamage;
+        if (!dryRun) Block -= (int)blockedDamage;
         return blockedDamage;
     }
 
-    public DamageResult LoseHp(decimal amount, ValueProp props)
+    public DamageResult LoseHp(decimal amount, ValueProp props, bool dryRun = false)
     {
-        var wasTargetKilled = CurrentHp > 0 && amount >= CurrentHp;
-        var previousHp = CurrentHp;
+        return CalculateLoss(amount, props, CurrentHp, dryRun);
+    }
+
+    internal DamageResult CalculateLoss(decimal amount, ValueProp props, int previousHp, bool dryRun = true)
+    {
+        var wasTargetKilled = previousHp > 0 && amount >= previousHp;
         var damage = (int)Math.Clamp(amount, 0m, 999999999m);
-        CurrentHp = Math.Max(CurrentHp - damage, 0);
+        int remainingHp = Math.Max(previousHp - damage, 0);
+        if (!dryRun) CurrentHp = remainingHp;
 
         return new DamageResult(Creature, props)
         {
-            UnblockedDamage = previousHp - CurrentHp,
+            UnblockedDamage = previousHp - remainingHp,
             WasTargetKilled = wasTargetKilled,
             OverkillDamage = wasTargetKilled ? Math.Max(damage - previousHp, 0) : 0
         };

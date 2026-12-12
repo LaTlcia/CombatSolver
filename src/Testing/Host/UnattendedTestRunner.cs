@@ -1117,8 +1117,7 @@ internal sealed partial class UnattendedTestRunner
                 throw new InvalidOperationException("敌方回合结束前置测试遇到未提供的挂起选择。");
             }
         }
-        ForecastMove simulatedMove = simulatedCombat.CurrentMonsterMoves()
-            .Single(candidate => ReferenceEquals(candidate.Owner, enemy));
+        ForecastMove simulatedMove = simulatedCombat.CurrentMonsterMove(enemy);
         Action? assertPreviewOwnership = check.VerifyAeonglassPreviewForkIsolation
             ? CaptureAeonglassPreviewForkIsolation(simulator, player, check)
             : null;
@@ -2329,7 +2328,8 @@ internal sealed partial class UnattendedTestRunner
 
     private async Task NextFrameAsync()
     {
-        await _host.ToSignal(_host.GetTree(), SceneTree.SignalName.ProcessFrame);
+        if (_host == null) await Task.Delay(1);
+        else await _host.ToSignal(_host.GetTree(), SceneTree.SignalName.ProcessFrame);
     }
 
     private void EnsureWithinDeadline()

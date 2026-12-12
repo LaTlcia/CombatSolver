@@ -18,6 +18,9 @@ internal sealed partial class SolverDispatcher : Node
             return;
         _instance = new SolverDispatcher { Name = "CombatSolverDispatcher" };
         host.AddChild(_instance);
+        HardwareAcceleration.Initialize();
+        host.TreeExiting += HardwareAcceleration.Shutdown;
+        host.TreeExiting += WarmWorkerPool.Shutdown;
         PerformanceRecording.Start(host);
         OnlinePresence.Start(host);
         _instance.SetProcess(true);
@@ -56,6 +59,15 @@ internal sealed partial class SolverDispatcher : Node
         {
             SolverController.MonitorCombatPresence();
             SolverController.RefreshSearchProgress();
+            SolverOverlay.RefreshCombatVerdict();
+            SolverOverlay.RefreshHopperForecast();
+            NextBattleCoordinator.Tick();
+            if (NGame.Instance is { } host)
+            {
+                MapGrowthPanel.Update(host);
+                NextBattlePanel.Update(host, NextBattleCoordinator.View);
+                TeamAdviceSession.Tick(host, delta);
+            }
         }
         if (PerformanceRecording.Enabled)
             PerformanceRecording.Dispatcher(Stopwatch.GetElapsedTime(now).TotalMilliseconds,
@@ -64,6 +76,8 @@ internal sealed partial class SolverDispatcher : Node
 
     public override void _ExitTree()
     {
+        TeamAdviceSession.Reset();
+        NextBattleCoordinator.Reset();
         SolverController.Reset("host_exit");
         if (ReferenceEquals(_instance, this))
             _instance = null;

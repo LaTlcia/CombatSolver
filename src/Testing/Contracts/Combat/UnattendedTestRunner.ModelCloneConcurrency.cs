@@ -17,7 +17,7 @@ internal sealed partial class UnattendedTestRunner
         DynamicVarSet variables = source.DynamicVars;
         if (NativeModelCloneConcurrency.CanCloneIndependently(source))
             throw new InvalidOperationException("Non-isolated clone bypassed the framework gate.");
-        using (SimulationNotificationIsolation.Enter())
+        using (SimulationNotificationIsolation.Enter(frozenLane: true))
         {
             if (!NativeModelCloneConcurrency.CanCloneIndependently(source))
                 throw new InvalidOperationException("Fixture did not reach eligible native card cloning.");
@@ -42,7 +42,7 @@ internal sealed partial class UnattendedTestRunner
         {
             try
             {
-                using IDisposable isolation = SimulationNotificationIsolation.Enter();
+                using IDisposable isolation = SimulationNotificationIsolation.Enter(frozenLane: true);
                 for (int i = 0; i < 32; i++)
                     clones[index].Add(PredictionUtils.CloneModelForSimulation(source));
             }
@@ -96,12 +96,12 @@ internal sealed partial class UnattendedTestRunner
             try
             {
                 harmony.Patch(stage, prefix: new HarmonyMethod(prefix));
-                using IDisposable isolation = SimulationNotificationIsolation.Enter();
+                using IDisposable isolation = SimulationNotificationIsolation.Enter(frozenLane: true);
                 if (NativeModelCloneConcurrency.CanCloneIndependently(source))
                     throw new InvalidOperationException("A newly patched clone stage retained stale parallel evidence.");
             }
             finally { harmony.Unpatch(stage, prefix); }
-            using (SimulationNotificationIsolation.Enter())
+            using (SimulationNotificationIsolation.Enter(frozenLane: true))
             {
                 if (!NativeModelCloneConcurrency.CanCloneIndependently(source))
                     throw new InvalidOperationException("Unpatched native clone evidence was not refreshed.");

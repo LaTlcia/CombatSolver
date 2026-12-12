@@ -1,4 +1,5 @@
 using CombatSolver.Engine.InCombat.Simulation;
+using CombatSolver.Engine.Common;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Models;
 
@@ -23,7 +24,33 @@ internal static class PotionExecutionSupport
         ISet<uint> processedEnemyDeaths)
     {
         using (simulator.BeginCardOrPotionEffect(potion.Owner))
-            if (choice != null && !PotionChoiceSupport.Apply(simulator, potion, choice)) return false;
+            if (choice != null && !PotionChoiceSupport.Apply(simulator, potion, choice, target?.Player))
+            {
+                // Only the listed native effects finish with a single resumable command.
+                // Batch exhaust still owns a loop after the suspended card.
+                if (simulator.HasCapturedExecutionContinuation && PotionChoiceContinuation.Supports(potion) &&
+                    (choice.Effect != PlanChoiceEffect.Exhaust || choice.Cards.Count <= 1))
+                    simulator.AppendExecutionContinuation(new PotionTail(potion, target, historyStart, processedEnemyDeaths));
+                else simulator.RejectExecutionContinuation();
+                return false;
+            }
+        return Finish(simulator, combat, potion, target, historyStart, processedEnemyDeaths);
+    }
+
+    private sealed record PotionTail(PotionModel Potion, Creature? Target, int HistoryStart, ISet<uint> Deaths)
+        : ICombatPredictionExecutionFrame
+    {
+        public void PrepareFork(PredictionForkContext context) => SimulatedCombatState.ForkExecutionDeaths(Deaths, context);
+        public ICombatPredictionExecutionFrame Fork(PredictionForkContext context)
+            => this with { Deaths = context.RequireRemap(Deaths) };
+        public bool Resume(CombatPredictionSimulator simulator)
+            => Finish(simulator, (SimulatedCombatState)simulator.State.CombatState, Potion, Target, HistoryStart, Deaths);
+    }
+
+    private static bool Finish(CombatPredictionSimulator simulator, SimulatedCombatState combat,
+        PotionModel potion, Creature? target, int historyStart, ISet<uint> processedEnemyDeaths)
+    {
+        using var dispatch = simulator.BeginExecutionDispatch();
         if (combat.HasPendingChoice) return false;
         if (simulator.State.GetCreature(potion.Owner.Creature).IsAlive)
             combat.AfterPotionUsed(simulator, potion, target);

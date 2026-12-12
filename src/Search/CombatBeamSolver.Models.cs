@@ -89,8 +89,10 @@ internal sealed partial class CombatBeamSolver
         bool measurePhasePerformance,
         SearchFramePressureSignal framePressureSignal)
     {
+#if OFFLINE_SEARCH_EXPERIMENTS
         public NoveltySearchRun? Novelty;
         public BossTempoRun? BossTempo;
+#endif
         public Guid PathDiagnosticsSolverId;
         public int PathDiagnosticsBoundaryId;
         public long RoutingChoiceSummaryBuilds;
@@ -117,7 +119,7 @@ internal sealed partial class CombatBeamSolver
         public Dictionary<StateFingerprint, StandPatEvaluation> StandPatCache = [];
         // Only the coordinator owns a prune checkpoint; probe lanes never receive it.
         public Action<long>? EnsurePruneMemory;
-        public Action<string>? CheckpointPruneMetadata;
+        public Action<string>? CheckpointPruneMetadata { get; set; }
         public long StandPatProbeAllocatedHighWater;
         public long StandPatBatchAllocatedBytes;
 
@@ -249,7 +251,9 @@ internal sealed partial class CombatBeamSolver
         public int ParallelRoundChoiceReplayWaves = 0;
         public int ParallelRoundChoiceReplayWorkItems = 0;
         public int MaxParallelRoundChoiceReplayConcurrency = 0;
+#if OFFLINE_SEARCH_EXPERIMENTS
         public int NodeLimitSnapshotsReleased;
+#endif
         public int InitialPersistentBuffValue;
         public int InitialEnemyStrengthSuppression;
         public int InitialEnemyWeakTurns;

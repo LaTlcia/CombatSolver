@@ -9,6 +9,8 @@ internal sealed partial class SimulatedCombatState
     private int _deathSaveUseCount;
     private GrowthValues _growthRewards;
     private readonly int _madScienceUpgradeCapacity;
+    private readonly IReadOnlyDictionary<ulong,int>? _madScienceCapacityByPlayer;
+    private ForkableDictionary<ulong,int>? _madScienceUsedByPlayer;
     private int _brightestFlameMaxHpSpent;
     public int BrightestFlameMaxHpSpent => _brightestFlameMaxHpSpent;
 
@@ -22,8 +24,15 @@ internal sealed partial class SimulatedCombatState
 
     public int MadScienceUpgradeCapacity => _madScienceUpgradeCapacity;
 
-    public void RecordMadScienceGrowthReward()
+    public void RecordMadScienceGrowthReward(MegaCrit.Sts2.Core.Entities.Players.Player? owner = null)
     {
+        if (_madScienceCapacityByPlayer != null)
+        {
+            ArgumentNullException.ThrowIfNull(owner);
+            int used = _madScienceUsedByPlayer?.GetValueOrDefault(owner.NetId) ?? 0;
+            if (used >= _madScienceCapacityByPlayer[owner.NetId]) return;
+            (_madScienceUsedByPlayer ??= [])[owner.NetId] = used + 1;
+        }
         if (_growthRewards.MadScience < _madScienceUpgradeCapacity)
             RecordGrowthReward(GrowthSource.MadScience);
     }

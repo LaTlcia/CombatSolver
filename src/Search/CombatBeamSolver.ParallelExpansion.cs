@@ -644,10 +644,14 @@ internal sealed partial class CombatBeamSolver
     }
 
 
-    private void GenerateRawPotionCandidates(SearchNode node, ExpansionBatch batch)
+    private void GenerateRawPotionCandidates(SearchNode node, ExpansionBatch batch, bool allowOptionalPotions = true)
     {
         foreach (PreparedPotionAction action in PreparePotionActions(node))
         {
+            if (!allowOptionalPotions && (_potionStrategy.Resolve(action.Action.PotionSlot, action.Action.PotionId) != SolverPotionDirective.Force
+                || node.Actions.Any(previous => previous.Kind == PlanActionKind.UsePotion &&
+                    previous.PotionSlot == action.Action.PotionSlot && previous.PotionId == action.Action.PotionId)))
+                continue;
             if (GeneratePreparedPotionAction(node, action, batch) != null)
                 throw new InvalidOperationException("串行药水展开意外返回了并行选择 frontier。");
         }

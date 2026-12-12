@@ -6,7 +6,49 @@ namespace CombatSolver;
 
 internal static partial class CombatSearchCoordinator
 {
+    internal static IlsOptions AdaptiveIls { get; } = new(17) { LossFirst = true, ExtendStallAfterDeath = true, RestartAfterDeath = true };
+
     public static SolverResult Solve(
+        CombatRootSnapshot root,
+        SolverDisplayNames displayNames,
+        BattleDamageSnapshot battleDamage,
+        SearchPolicySnapshot policy,
+        CancellationToken cancellationToken,
+        Action<SolverProgress>? progressCallback, SearchRequestWorkTotals? laneWork = null)
+    {
+#if OFFLINE_SEARCH_EXPERIMENTS
+        if (policy.Ils == null)
+            return SolvePortfolio(root, displayNames, battleDamage, policy, cancellationToken, progressCallback);
+#endif
+        var ledger = new SearchBudgetLedger(Stopwatch.StartNew(), policy, laneWork);
+        var profile = policy.Profile;
+        if (policy.BudgetOverrideMilliseconds is { } budget)
+            profile = profile with { SoftTimeBudgetMilliseconds = budget };
+        policy = policy with
+        {
+            Ils = policy.Ils ?? AdaptiveIls,
+            RequestWorkTotals = ledger.WorkTotals,
+            RouteAdoptionCancellationToken = cancellationToken,
+        };
+        policy.Diagnostics.Info($"[CombatSolver/Test] SEARCH_BACKEND name=adaptive_ils seed={policy.Ils.Seed} " +
+            $"start_turn={root.StartTurnNumber} turn_setup={policy.IncludeTurnSetup} budget_ms={profile.SoftTimeBudgetMilliseconds}");
+        Action<SolverProgress>? progress = progressCallback == null ? null
+            : update => progressCallback(update with { RequestBudgetMilliseconds = profile.SoftTimeBudgetMilliseconds });
+        var solver = new CombatBeamSolver(root, displayNames, battleDamage, policy, cancellationToken, progress, profile);
+        var result = solver.Solve();
+        var selected = ResolveTakeoverResult(result, policy.Interaction) ?? result;
+        selected.RequestBudget = ledger.Capture(profile);
+        PopulateRequestWorkTotals(selected, ledger.WorkTotals);
+        if (!policy.IncludeTurnSetup)
+        {
+            selected.ComparisonQuality = BuildInterimResult(root, policy, selected);
+            selected.ComparisonRootState = root.ContinuationStamp.StateText;
+        }
+        return selected;
+    }
+
+#if OFFLINE_SEARCH_EXPERIMENTS
+    private static SolverResult SolvePortfolio(
         CombatRootSnapshot root,
         SolverDisplayNames displayNames,
         BattleDamageSnapshot battleDamage,
@@ -210,6 +252,8 @@ internal static partial class CombatSearchCoordinator
             return currentCompleteAdoptableResult;
         }
     }
+
+#endif
 
     private static bool IsAdoptionResult(SolverResult result)
         => result.ResultScope is SolverResultScope.CurrentTurnAdoption
@@ -968,31 +1012,6 @@ internal static partial class CombatSearchCoordinator
             policy.Diagnostics.Info($"[CombatSolver/Test] {diagnostic} qualified=false");
             return null;
         }
-    }
-
-    private static int SmartPotionHpRequired(
-        CombatRootSnapshot root,
-        SearchPolicySnapshot policy,
-        SolverResult result)
-    {
-        ForcedPotionUseEvaluation forced = policy.PotionStrategy.EvaluateForcedUses(
-            result.PotionUses);
-        int ambergrisCount = result.BestNode.Actions.Count(action =>
-            action.Kind == PlanActionKind.UsePotion
-            && string.Equals(action.PotionId, "AMBERGRIS", StringComparison.Ordinal))
-            - forced.ForcedAmbergrisCount;
-        int explicitPotionCount = result.BestNode.Actions.Count(action =>
-            action.Kind == PlanActionKind.UsePotion) - forced.ForcedUseCount;
-        int strategicHpCost = PotionUsePolicy.EffectiveStrategicHpCost(
-            PotionUsePolicy.ApplyReplacementCredit(
-                Math.Max(0, result.PotionStrategicCostByTurn.Values.Sum() - forced.ForcedStrategicHpCost),
-                explicitPotionCount,
-                root.PotionRewardOutlook.ReplacementHpCredit),
-            ambergrisCount,
-            root.InitialPlayerMaxHp);
-        return PotionUsePolicy.SmartRequiredHpSaved(
-            strategicHpCost,
-            StrategicBossHpRelief(root, policy));
     }
 
     private static int StrategicHpDeficit(

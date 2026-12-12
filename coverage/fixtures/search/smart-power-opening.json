@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "scenarioId": "SMART-POWER-OPENING",
+  "characterId": "IRONCLAD",
+  "encounterId": "FUZZY_WURM_CRAWLER_WEAK",
+  "seed": "SMARTPOWER",
+  "initialEnemyMoveIds": ["FIRST_ACID_GOOP"],
+  "enemyCurrentHp": 15,
+  "initialPlayerHp": 80,
+  "initialPlayerMaxHp": 80,
+  "initialPlayerBlock": 30,
+  "initialPlayerEnergy": 1,
+  "clearPlayerHand": true,
+  "clearPlayerPiles": true,
+  "cards": [
+    { "cardId": "INFLAME", "pile": "Hand" },
+    { "cardId": "STRIKE_IRONCLAD", "pile": "Hand" },
+    { "cardId": "STRIKE_IRONCLAD", "pile": "Draw", "count": 2 }
+  ],
+  "potions": [{ "potionId": "FIRE_POTION" }]
+}

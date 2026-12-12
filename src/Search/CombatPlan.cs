@@ -113,7 +113,11 @@ internal sealed record PlanCardChoice(
     IReadOnlyList<PlanCardToken> Cards,
     string SourceId = "",
     string ContextId = "",
-    PlanChoiceTiming Timing = PlanChoiceTiming.Action);
+    PlanChoiceTiming Timing = PlanChoiceTiming.Action)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ulong? Chooser { get; init; }
+}
 
 internal sealed record PredictionGap(
     string SourceId,
@@ -1232,6 +1236,9 @@ internal sealed class SimulationSnapshot(
     CombatPredictionSimulator simulator,
     CombatTerminalStamp? terminalStamp = null)
 {
+    internal HopperTheftForecast? HopperForecast { get; } =
+        !hasRisk && simulator.State.CombatState is SimulatedCombatState { HasPendingChoice: false } combat
+            ? combat.HopperForecast : null;
     private CombatPredictionSimulator? _simulator = simulator;
     private string? _releasedBy;
     private int _releasedAtLine;
@@ -1396,6 +1403,7 @@ internal sealed record SolverSnapshot(
     public int DeathSaveUseCount { get; init; }
     public int ProjectedDeathSaveUseCount { get; init; }
     public int? UnrecoveredGold { get; init; }
+    public HopperTheftForecast? HopperForecast { get; init; }
     public int? UnrecoveredCards { get; init; }
     public RelicCounterEvaluation RelicCounters { get; init; }
     public bool ForfeitsEncounterGold { get; init; }
@@ -1411,13 +1419,17 @@ internal sealed record CachedContinuation(
     int StartTurnNumber,
     int ForecastOffset);
 
-internal sealed class SolverResult
+internal sealed partial class SolverResult
 {
+    internal bool ExhaustiveNoVictory { get; set; }
     public SolverInterimResult? ComparisonQuality { get; internal set; }
+    internal StateFingerprint? TerminalKey { get; init; }
     public string? ComparisonRootState { get; internal set; }
     public bool WasRestoredFromCache { get; internal set; }
     public SolverResultScope ResultScope { get; internal set; } = SolverResultScope.SearchCompletion;
     public bool DeterministicBlockPotionInserted { get; internal set; }
+    internal bool ProvedIlsOptimum { get; set; }
+    internal long UnreportedWorkerNodeQuota { get; set; }
     public bool SingleSessionSearch { get; internal set; }
 
     /// <summary>
@@ -1644,6 +1656,94 @@ internal sealed class SolverResult
         : 0;
     public string? RecalculationStateDifference { get; internal set; }
 
+    public int? HopperRecoveryHpAllowance { get; init; }
+    public int? HopperRecoveryLoss { get; internal set; }
+    public int? HopperEscapeLoss { get; internal set; }
+    public SolverResult? HopperAlternative { get; internal set; }
+
+    internal void RecordSelectedHopperLoss()
+    {
+        if (CompleteVictoryCost is not { } cost || HopperRecoveryHpAllowance == null) return;
+        HopperRecoveryLoss = cost.LostCardPenalty.HasValue ? null : cost.Loss;
+        HopperEscapeLoss = cost.LostCardPenalty.HasValue ? cost.Loss : null;
+    }
+
+    internal static bool ImprovesHopperLoss(int? cost, int? previous)
+        => cost.HasValue && (!previous.HasValue || cost < previous);
+
+    // Both inputs must belong to one root and one frozen policy. Keep the selected actions if only
+    // the opposite outcome improved. Never attach an alternate containing another alternate.
+    internal SolverResult MergeHopperEvidence(SolverResult? other)
+    {
+        if (!HopperRecoveryHpAllowance.HasValue || other?.HopperRecoveryHpAllowance != HopperRecoveryHpAllowance
+            || CompleteVictoryCost is not { } selected || other.CompleteVictoryCost == null) return this;
+        bool recovery = ImprovesHopperLoss(other.HopperRecoveryLoss, HopperRecoveryLoss);
+        bool escape = ImprovesHopperLoss(other.HopperEscapeLoss, HopperEscapeLoss);
+        if (!recovery && !escape) return this;
+        var joined = (SolverResult)MemberwiseClone();
+        if (recovery) joined.HopperRecoveryLoss = other.HopperRecoveryLoss;
+        if (escape) joined.HopperEscapeLoss = other.HopperEscapeLoss;
+        if (selected.LostCardPenalty.HasValue ? recovery : escape)
+        {
+            var alternate = other.CompleteVictoryCost!.Value.LostCardPenalty.HasValue != selected.LostCardPenalty.HasValue
+                ? other : other.HopperAlternative;
+            if (alternate != null)
+            {
+                joined.HopperAlternative = (SolverResult)alternate.MemberwiseClone();
+                joined.HopperAlternative.HopperAlternative = null;
+                joined.HopperAlternative.RecordSelectedHopperLoss();
+            }
+        }
+        return joined;
+    }
+
+    internal static SolverResult SelectVictory(SolverResult candidate, SolverResult incumbent)
+        => candidate.CompleteVictoryCost is { } cost && (incumbent.CompleteVictoryCost is not { } old || cost.CompareTo(old) < 0)
+            ? candidate.MergeHopperEvidence(incumbent) : incumbent.MergeHopperEvidence(candidate);
+
+    public VictoryResources? VictoryValue { get; init; }
+
+    internal WinCost? CompleteVictoryCost =>
+        CombatEndedTurn is { } turn && !OnlyDeathRoutesFound && !Snapshot.HasRisk
+            && SolverInterimResultOrdering.IsCompleteVictory(BestNode.ActionCount,
+                Snapshot.AllEnemiesDead, Snapshot.PlayerDead, Snapshot.ProjectedPlayerHp)
+            ? new WinCost(ProjectedBattleHpLost, turn, ProjectedBattlePotionCount)
+                { Resources = VictoryValue, LostCardPenalty = Snapshot.UnrecoveredCards > 0 ? HopperRecoveryHpAllowance : null } : null;
+
+    // The plan and its recorded turn outcomes are immutable. A new request owns
+    // its scope and aggregate work even when retaining an earlier winning plan.
+    internal SolverResult ForNewRequest(SolverResultScope scope, SolverResult? work = null)
+    {
+        var copy = (SolverResult)MemberwiseClone();
+        copy.ResultScope = scope;
+        copy.WasRestoredFromCache = false;
+        copy.RecalculatedAfterCompleteProjection = false;
+        copy.PreviousProjectedBattleHpLost = null;
+        copy.RecalculationStateDifference = null;
+        if (work != null)
+        {
+            copy.SingleSessionSearch = work.SingleSessionSearch;
+            copy.RequestBudget = work.RequestBudget;
+            copy.TotalExpandedNodes = work.TotalExpandedNodes;
+            copy.UnreportedWorkerNodeQuota = work.UnreportedWorkerNodeQuota;
+            copy.TotalTransitionCount = work.TotalTransitionCount;
+            copy.TotalCycleReplayActions = work.TotalCycleReplayActions;
+            copy.TotalChoiceBranchesEvaluated = work.TotalChoiceBranchesEvaluated;
+            copy.TotalSearchElapsed = work.TotalSearchElapsed;
+            copy.SearchWorkAttributions = work.SearchWorkAttributions;
+            copy.TotalWorkerAllocatedBytes = work.TotalWorkerAllocatedBytes;
+            copy.TotalGen0Collections = work.TotalGen0Collections;
+            copy.TotalGen1Collections = work.TotalGen1Collections;
+            copy.TotalGen2Collections = work.TotalGen2Collections;
+            copy.TotalGcPauseDuration = work.TotalGcPauseDuration;
+            copy.TotalMaxObservedGcPause = work.TotalMaxObservedGcPause;
+            copy.GcLifecycle = work.GcLifecycle;
+            copy.GcLifecycleAttribution = work.GcLifecycleAttribution;
+            copy.PortfolioTelemetry = work.PortfolioTelemetry;
+        }
+        return copy;
+    }
+
     internal bool TryValidateTurnOutcomes(out string? failure)
     {
         (string Name, IReadOnlyDictionary<int, int>? Values)[] tables =
@@ -1751,6 +1851,10 @@ internal sealed class SolverResult
         continuation = new SolverResult
         {
             StartTurnNumber = cached.StartTurnNumber,
+            HopperRecoveryHpAllowance = HopperRecoveryHpAllowance,
+            // Only the followed suffix is a witness at the new root.
+            HopperRecoveryLoss = HopperRecoveryHpAllowance.HasValue && Snapshot.UnrecoveredCards == 0 ? ProjectedBattleHpLost : null,
+            HopperEscapeLoss = HopperRecoveryHpAllowance.HasValue && Snapshot.UnrecoveredCards > 0 ? ProjectedBattleHpLost : null,
             TurnSetupChoices = TurnSetupChoices,
             TurnSetupPlayState = TurnSetupPlayState,
             TranspositionCount = TranspositionCount,

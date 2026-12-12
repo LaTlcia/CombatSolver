@@ -123,7 +123,7 @@ internal sealed partial class SolverSettingsPanel
                 return SaveSetting(input, setter(SolverSettings.Current, null), SolverText.Get("已保存，下次执行生效"));
             }
             if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
-                || value < minimum || value > maximum)
+                || !double.IsFinite(value) || value < minimum || value > maximum)
             {
                 ShowInvalid(input, SolverText.Format($"请输入 {minimum:0.###}–{maximum:0.###} 的数字"));
                 return false;

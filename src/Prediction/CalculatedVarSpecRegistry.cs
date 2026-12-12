@@ -30,8 +30,8 @@ internal static class CalculatedVarSpecRegistry
         typeof(Flechettes), typeof(Rend), typeof(GoldAxe), typeof(FlakCannon), typeof(LunarBlast), typeof(Murder),
         typeof(CompileDriver), typeof(Finisher), typeof(Bully), typeof(BeatIntoShape), typeof(DeathMarch),
         typeof(DemonicShield), typeof(Barrage), typeof(CrescentSpear), typeof(BodySlam), typeof(AshenStrike),
-        typeof(MelodicShot), typeof(HarmonicShield), typeof(SteadyCadence), typeof(WahSymphony), typeof(TheShot),
-        typeof(Anguish), typeof(FiendFire), typeof(Growth), typeof(MyShinies), typeof(RhythmStrike), typeof(TheTower),
+        typeof(MelodicShot), typeof(HarmonicShield), typeof(SteadyCadence), typeof(WahSymphony),
+        typeof(Anguish), typeof(FiendFire), typeof(MyShinies), typeof(RhythmStrike), typeof(TheTower),
     ];
 
     public static IReadOnlyDictionary<Type, string> EvidenceByType { get; }
@@ -76,12 +76,11 @@ internal static class CalculatedVarSpecRegistry
         {
             PreciseCut => -playerState.Hand.Cards.Count,
             MelodicShot or HarmonicShield or SteadyCadence => combat.MelodyCount(model.Owner),
-            WahSymphony => playerState.AllCards.Count(candidate => SimulatedCombatState.MelodyTags.Any(candidate.Preview.Tags.Contains)),
-            TheShot shot => shot._cardsExhaustedByFlorescence,
+            WahSymphony => playerState.AllCards.Count(candidate => candidate.Preview.Tags.Contains(CardTag.Cho)
+                || candidate.Preview.Tags.Contains(CardTag.Ki)),
             Anguish => combat.GetSadnessGeneratedBeforePrediction(model.Owner)
                 + simulator.History.OfType<CombatPredictionCardGeneratedEntry>().Count(entry => entry.Creator == model.Owner && entry.Card.Id == "SADNESS"),
             FiendFire => playerState.Hand.Cards.Count(candidate => !candidate.References(model)),
-            Growth => playerState.Hand.Cards.Count(candidate => candidate.Preview is Sadness),
             MyShinies => combat.GetPlayerGold(model.Owner) / model.DynamicVars.Gold.BaseValue,
             RhythmStrike => combat.MelodyCount(model.Owner),
             TheTower => combat.CapturedTotalFloor,
@@ -158,8 +157,8 @@ internal static class CalculatedVarSpecRegistry
             or Synchronize or Protector or NoEscape or Flechettes or Rend or GoldAxe or FlakCannon
             or LunarBlast or Murder or CompileDriver or Finisher or Bully or BeatIntoShape
             or DeathMarch or DemonicShield or Barrage or CrescentSpear or BodySlam or AshenStrike or MelodicShot
-            or HarmonicShield or SteadyCadence or WahSymphony or TheShot
-            or Anguish or FiendFire or Growth or MyShinies or RhythmStrike or TheTower;
+            or HarmonicShield or SteadyCadence or WahSymphony
+            or Anguish or FiendFire or MyShinies or RhythmStrike or TheTower;
     }
 
     private static int UnfinishedPlayEnergy(CombatPredictionSimulator simulator, PredictedCard card)

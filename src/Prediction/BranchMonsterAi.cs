@@ -10,6 +10,10 @@ using System.Reflection;
 
 namespace CombatSolver;
 
+internal sealed class MissingMonsterFollowUpException(string moveId)
+    : InvalidOperationException($"行动 {moveId} 没有后继状态。");
+
+
 internal sealed record BranchMonsterAiState(
     MonsterModel Monster,
     MonsterMoveStateMachine Machine,
@@ -21,8 +25,27 @@ internal sealed record BranchMonsterAiState(
 
 internal readonly record struct BranchMonsterAttack(int BaseDamage, int Repeats);
 
+// A view of the immutable attack planes captured at the root. Multi-claw changes
+// its repeat count with the branch, while damage adjustments are applied per group.
+internal readonly struct MonsterAttackView(string moveId, BranchMonsterAttack[] groups, int? repeats)
+{
+    internal string MoveId { get; } = moveId;
+    internal int Count => groups.Length;
+    internal BranchMonsterAttack this[int i] => repeats is int n
+        ? new(groups[i].BaseDamage, n) : groups[i];
+    internal int HitCount
+    {
+        get
+        {
+            int count = 0;
+            for (int i = 0; i < Count; ++i) count += this[i].Repeats;
+            return count;
+        }
+    }
+}
+
 internal sealed record BranchMonsterStaticSnapshot(
-    IReadOnlyDictionary<string, IReadOnlyList<BranchMonsterAttack>> AttacksByMove,
+    IReadOnlyDictionary<string, BranchMonsterAttack[]> AttacksByMove,
     IReadOnlyDictionary<(string BranchId, string StateId), float> RandomBaseWeights,
     IReadOnlyDictionary<string, string> ConditionalSelections,
     IReadOnlyDictionary<string, int> StaticIntValues,
@@ -41,7 +64,7 @@ internal sealed record BranchMonsterStaticSnapshot(
     {
         MonsterMoveStateMachine machine = monster.MoveStateMachine
             ?? throw new InvalidOperationException($"怪物 {monster.Id.Entry} 没有行动状态机。");
-        Dictionary<string, IReadOnlyList<BranchMonsterAttack>> attacks = new(StringComparer.Ordinal);
+        Dictionary<string, BranchMonsterAttack[]> attacks = new(StringComparer.Ordinal);
         Dictionary<(string BranchId, string StateId), float> weights = [];
         Dictionary<string, string> conditionals = new(StringComparer.Ordinal);
         foreach (MonsterState state in machine.States.Values)
@@ -126,24 +149,26 @@ internal static class BranchMonsterAi
             BranchMonsterStaticSnapshot.Capture(monster));
     }
 
+    internal static MonsterAttackView Attacks(BranchMonsterAiState state, SimulatedCombatState combat)
+    {
+        string id = state.Current.Id;
+        var groups = state.Static.AttacksByMove.GetValueOrDefault(id) ?? [];
+        int? repeats = id == "MULTI_CLAW_MOVE" && state.Monster is MegaCrit.Sts2.Core.Models.Monsters.TestSubject
+            ? Math.Max(1, state.Static.TestSubjectBaseMultiClawCount +
+                combat.GetMonsterInt(state.Monster.Creature, "_extraMultiClawCount")) : null;
+        return new(id, groups, repeats);
+    }
+
     public static ForecastMove CurrentMove(BranchMonsterAiState state, SimulatedCombatState combat)
     {
-        if (!state.Static.AttacksByMove.TryGetValue(
-                state.Current.Id,
-                out IReadOnlyList<BranchMonsterAttack>? attacks))
+        var attacks = Attacks(state, combat);
+        ForecastAttackHit[] hits = attacks.Count == 0 ? [] : new ForecastAttackHit[attacks.HitCount];
+        int offset = 0;
+        for (int i = 0; i < attacks.Count; ++i)
         {
-            attacks = [];
-        }
-        List<ForecastAttackHit> hits = [];
-        foreach (BranchMonsterAttack attack in attacks)
-        {
-            int repeats = state.Monster.GetType().Name == "TestSubject"
-                && state.Current.Id == "MULTI_CLAW_MOVE"
-                    ? state.Static.TestSubjectBaseMultiClawCount
-                        + combat.GetMonsterInt(state.Monster.Creature, "_extraMultiClawCount")
-                    : attack.Repeats;
-            for (int index = 0; index < Math.Max(repeats, 1); index++)
-                hits.Add(new ForecastAttackHit(attack.BaseDamage, attack.BaseDamage));
+            var attack = attacks[i];
+            Array.Fill(hits, new ForecastAttackHit(attack.BaseDamage, attack.BaseDamage), offset, attack.Repeats);
+            offset += attack.Repeats;
         }
         return new ForecastMove(state.Monster.Creature, state.Current, hits);
     }
@@ -252,7 +277,7 @@ internal static class BranchMonsterAi
     private static MonsterState ResolveFollowUp(MonsterMoveStateMachine machine, MoveState move)
     {
         string id = move.FollowUpState?.Id ?? move.FollowUpStateId
-            ?? throw new InvalidOperationException($"行动 {move.Id} 没有后继状态。");
+            ?? throw new MissingMonsterFollowUpException(move.Id);
         return machine.States[id];
     }
 

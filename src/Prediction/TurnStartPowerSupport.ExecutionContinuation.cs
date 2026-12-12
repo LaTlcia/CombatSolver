@@ -26,6 +26,7 @@ internal static partial class TurnStartPowerSupport
     private sealed record AfterPlayerTurnStartPowerFrame(Player Player, IReadOnlyList<PowerModel> Powers,
         int NextIndex) : ICombatPredictionExecutionFrame
     {
+        public int? NextListener => NextIndex;
         public ICombatPredictionExecutionFrame Fork(PredictionForkContext context)
             => this with { Powers = Powers.Select(context.RemapOrSelf).ToArray() };
         public bool Resume(CombatPredictionSimulator simulator)

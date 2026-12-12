@@ -20,12 +20,12 @@ internal static class PotionChoiceSupport
 
     public static CardChoiceSpec GetSpec(
         CombatPredictionSimulator simulator,
-        PotionModel potion)
+        PotionModel potion, Player? recipient = null)
     {
         // 第三方登记优先。登记表为空时这是一次字典 Count 检查。
         if (PotionChoiceMirrors.TryGetSpec(simulator, potion, out CardChoiceSpec registered))
             return registered;
-        Player owner = potion.Owner;
+        Player owner = recipient ?? potion.Owner;
         SimPlayerCombatState state = simulator.State.GetPlayerCombatState(owner);
         if (GeneratesCardChoice(potion))
         {
@@ -79,11 +79,11 @@ internal static class PotionChoiceSupport
     public static bool Apply(
         CombatPredictionSimulator simulator,
         PotionModel potion,
-        PlanCardChoice choice)
+        PlanCardChoice choice, Player? recipient = null)
     {
         if (PotionChoiceMirrors.TryApply(simulator, potion, choice, out bool registeredCompleted))
             return registeredCompleted;
-        SimPlayerCombatState owner = simulator.State.GetPlayerCombatState(potion.Owner);
+        SimPlayerCombatState owner = simulator.State.GetPlayerCombatState(recipient ?? potion.Owner);
         List<PredictedCard> selected = new(choice.Cards.Count);
         if (choice.Effect == PlanChoiceEffect.GenerateToHand)
         {
@@ -133,7 +133,7 @@ internal static class PotionChoiceSupport
                     simulator.AddGeneratedCardsToCombat(
                         selected,
                         PileType.Hand,
-                        potion.Owner,
+                        potion.Owner, // The recipient owns the card; the potion holder created it.
                         CardPilePosition.Bottom,
                         CardGenerationResultKind.Random);
                 }

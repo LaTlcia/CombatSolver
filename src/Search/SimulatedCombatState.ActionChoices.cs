@@ -127,7 +127,7 @@ internal sealed partial class SimulatedCombatState :
         {
             if (!HasPendingChoice)
             {
-                SetPendingTurnStartChoice(request);
+                SetPendingTurnStartChoice(Players.Count > 1 ? request with { Chooser = playedCard.Preview.Owner.NetId } : request);
                 if (spec.Effect != PlanChoiceEffect.ModDefined)
                     simulator.CaptureExecutionChoice(new CardSelectionExecutionFrame(playedCard, request));
             }
@@ -187,7 +187,7 @@ internal sealed partial class SimulatedCombatState :
         if (!choices.TryTake(request, out PlanCardChoice? plannedChoice))
         {
             if (!HasPendingChoice)
-                SetPendingTurnStartChoice(request);
+                SetPendingTurnStartChoice(Players.Count > 1 ? request with { Chooser = card.Preview.Owner.NetId } : request);
             return false;
         }
 

@@ -51,7 +51,7 @@ internal sealed partial class UnattendedTestRunner
             CardPoolModel[] pools = [ModelDb.CardPool<RegentCardPool>(), ModelDb.CardPool<ColorlessCardPool>(),
                 ModelDb.CardPool<IroncladCardPool>(), ModelDb.CardPool<SilentCardPool>(),
                 ModelDb.CardPool<NecrobinderCardPool>(), ModelDb.CardPool<DefectCardPool>(),
-                ModelDb.CardPool<StatusCardPool>(), ModelDb.CardPool<CurseCardPool>()];
+                ModelDb.CardPool<FoolCardPool>(), ModelDb.CardPool<StatusCardPool>(), ModelDb.CardPool<CurseCardPool>()];
             foreach (CardPoolModel pool in pools)
             {
                 if (!StrategicHpRecoveryBound.HasCertifiedNativeNonHealingGenerationPool(pool)
@@ -167,6 +167,6 @@ internal sealed partial class UnattendedTestRunner
             || Bound(growthRoot.ForkSimulator(), includePotions: false) != int.MaxValue
             || DescribeContinuationContractState(parent, root, player) != parentBefore)
             throw new InvalidOperationException("永久成长牌未禁用界限，或新实机牌组改变了旧根。");
-        _completedChecks.Add("RegentRemainingHealing:EightNativePools:MutablePoolGuard:NativeGenerationFilter:ForeignAttackTransformFilter:StatusCurseNativeCandidates:NativeTransformNoDeckVersion:ManualHealingSources:UnknownExhaust:RegenerationPotionPolicy:ActiveRegenWithoutPotions:WrongOwnerInitialRootGuard:UnknownAffliction:BundleEntropyFullNativePlays:Fork:FullState:ParentLiveRngIsolation:PermanentGrowthGuard:ImmutableRoot");
+        _completedChecks.Add("RegentRemainingHealing:NineNativePools:MutablePoolGuard:NativeGenerationFilter:ForeignAttackTransformFilter:StatusCurseNativeCandidates:NativeTransformNoDeckVersion:ManualHealingSources:UnknownExhaust:RegenerationPotionPolicy:ActiveRegenWithoutPotions:WrongOwnerInitialRootGuard:UnknownAffliction:BundleEntropyFullNativePlays:Fork:FullState:ParentLiveRngIsolation:PermanentGrowthGuard:ImmutableRoot");
     }
 }

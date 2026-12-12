@@ -191,6 +191,31 @@ internal sealed partial class UnattendedTestRunner
         }
     }
 
+    private async Task AssertLethalWahKiWithoutChoiceAsync(CombatState combat, Player player)
+    {
+        Creature enemy = combat.Enemies.Single();
+        CombatRootSnapshot root = CombatRootSnapshot.Capture(combat);
+        var driver = new CombatBeamSolver(root, SolverDisplayNames.Capture(combat), BattleDamageTracker.Observe(combat),
+            SolverController.CaptureSearchPolicy(SolverSettings.Capture(), combat, false, null));
+        var action = new PlanAction(PlanActionKind.PlayCard, root.StartTurnNumber,
+            CardId: "WAH_KI", TargetCombatId: enemy.CombatId);
+        SimulationSnapshot prediction = InvokeForcedTerminalReplay(driver, [action], null, 0, null);
+        try
+        {
+            if (prediction.TerminalStamp?.Outcome != CombatTerminalOutcome.Victory
+                || prediction.Simulator.HasPendingChoice || prediction.BoundaryReason != SearchBoundaryReason.None)
+                throw new InvalidOperationException("WahKi must finish the lethal attack without a discard selection.");
+        }
+        finally { prediction.ReleaseSimulator(); }
+
+        using var selector = NativeTestCardSelectors.Push(new UnattendedCardSelector([], ["STRIKE_FOOL", "DEFEND_FOOL"]));
+        if (!FindActualHandCard(player, "WAH_KI", 0).TryManualPlay(enemy))
+            throw new InvalidOperationException("Native WahKi was not playable.");
+        await RunManager.Instance.ActionExecutor.FinishedExecutingActions();
+        if (enemy.IsAlive || player.Creature.IsDead)
+            throw new InvalidOperationException("Native WahKi did not win the combat.");
+    }
+
     private static SimulationSnapshot InvokeForcedTerminalReplay(CombatBeamSolver driver,
         IReadOnlyList<PlanAction> actions, SimulationSnapshot? parent, int turn,
         ActionRelicTriggerRecorder? triggers)

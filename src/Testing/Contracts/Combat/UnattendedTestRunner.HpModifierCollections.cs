@@ -46,7 +46,7 @@ internal sealed partial class UnattendedTestRunner
             decimal before = BaselineHpModifiers(baseline, player.Creature, amount, phase, filter,
                 out List<AbstractModel> beforeModifiers);
             decimal after = HookMirrors.ModifyHpLost(candidate, player.Creature, amount, ValueProp.Move,
-                combat.Enemies[0], null, phase, out var afterModifiers, filter);
+                combat.Enemies[0], null, DamagePreviewTiming.None, phase, out var afterModifiers, filter);
             if (before != after || !beforeModifiers.Select(m => m.GetType())
                     .SequenceEqual(afterModifiers.Select(m => m.GetType())))
                 throw new InvalidOperationException("HP modifier collection changed decimal result or listener order.");
@@ -192,7 +192,7 @@ internal sealed partial class UnattendedTestRunner
     {
         var context = new ModifyHpLostMirrorContext
         {
-            Simulator = simulator, Target = target, Amount = amount, Props = ValueProp.Move,
+            Simulator = simulator, Target = target, Amount = amount, Props = ValueProp.Move, Timing = DamagePreviewTiming.None,
             Dealer = simulator.State.Enemies[0], CardSource = null,
         };
         List<AbstractModel> changed = [];

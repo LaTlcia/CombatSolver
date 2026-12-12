@@ -188,7 +188,7 @@ internal static class CorePowerSupport
                 combat.Apply<AggressionPower>(owner, 1, owner);
                 break;
             case Anticipate:
-                combat.ApplyAnticipate(owner, card.DynamicVars.Dexterity.IntValue, owner);
+                combat.ApplyTemporaryDexterity<AnticipatePower>(owner, card.DynamicVars.Dexterity.IntValue, owner);
                 break;
             case Barricade:
                 combat.Apply<BarricadePower>(owner, 1, owner);
@@ -637,9 +637,6 @@ internal static class CorePowerSupport
                     ConstrictPower? constrict = combat.GetPower<ConstrictPower>(player);
                     if (constrict?.Applier == dead)
                         combat.SetAmount<ConstrictPower>(player, 0);
-                    HexPower? hex = combat.GetPower<HexPower>(player);
-                    if (hex?.Applier == dead)
-                        combat.RemoveHexPower(simulator, player);
                     ShrinkPower? shrink = combat.GetPower<ShrinkPower>(player);
                     if (shrink?.Applier == dead)
                         combat.SetAmount<ShrinkPower>(player, 0);

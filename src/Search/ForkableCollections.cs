@@ -93,47 +93,112 @@ internal sealed class ForkableList<T> : IReadOnlyList<T>
 internal sealed class ForkableDictionary<TKey, TValue> : IReadOnlyDictionary<TKey, TValue>
     where TKey : notnull
 {
-    private sealed class Storage(Dictionary<TKey, TValue> values)
+    // The wrapper stays one reference wide. Most combat counters have at most one
+    // player and three monsters. The fifth distinct key promotes this storage once.
+    private const int Capacity = 4;
+    private const int Occupied = -2;
+    private const int End = -1;
+
+    [System.Runtime.CompilerServices.InlineArray(Capacity)]
+    internal struct Slots
     {
-        public Dictionary<TKey, TValue> Values { get; } = values;
+        private (TKey Key, TValue Value, int NextFree) _first;
+    }
+
+    internal sealed class Storage(IEqualityComparer<TKey> comparer)
+    {
+        public readonly IEqualityComparer<TKey> Comparer = comparer;
         public volatile bool Shared;
+        public Slots Items;
+        public int Count;
+        public int FreeHead = End;
+        public int Version;
+        public Dictionary<TKey, TValue>? Table;
+
+        public Storage Copy()
+        {
+            var copy = new Storage(Comparer);
+            if (Table is not null)
+                copy.Table = new Dictionary<TKey, TValue>(Table, Comparer);
+            else if (FreeHead == End)
+            {
+                copy.Items = Items;
+                copy.Count = Count;
+            }
+            else
+            {
+                // Dictionary(source, comparer) compacts removed slots on COW.
+                for (int i = 0; i < Capacity; i++)
+                    if (Items[i].NextFree == Occupied)
+                        copy.Items[copy.Count++] = Items[i];
+            }
+            return copy;
+        }
+
+        public int Find(TKey key)
+        {
+            ArgumentNullException.ThrowIfNull(key);
+            int length = FreeHead == End ? Count : Capacity;
+            for (int i = 0; i < length; i++)
+                if (Items[i].NextFree == Occupied && Comparer.Equals(Items[i].Key, key))
+                    return i;
+            return End;
+        }
+
+        public void Insert(TKey key, TValue value)
+        {
+            if (Count == Capacity)
+            {
+                var table = new Dictionary<TKey, TValue>(Capacity + 1, Comparer);
+                for (int i = 0; i < Capacity; i++)
+                    table.Add(Items[i].Key, Items[i].Value);
+                table.Add(key, value);
+                Table = table;
+                Items = default;
+            }
+            else
+            {
+                int index = Count;
+                if (FreeHead != End)
+                {
+                    index = FreeHead;
+                    FreeHead = Items[index].NextFree;
+                }
+                Items[index] = (key, value, Occupied);
+                Count++;
+            }
+            Version++;
+        }
     }
 
     private Storage _storage;
 
-    public ForkableDictionary()
-        : this(new Dictionary<TKey, TValue>())
-    {
-    }
+    public ForkableDictionary() : this(EqualityComparer<TKey>.Default) { }
 
-    public ForkableDictionary(IEqualityComparer<TKey> comparer)
-        : this(new Dictionary<TKey, TValue>(comparer))
-    {
-    }
+    public ForkableDictionary(IEqualityComparer<TKey>? comparer)
+        : this(new Storage(comparer ?? EqualityComparer<TKey>.Default)) { }
 
-    private ForkableDictionary(Dictionary<TKey, TValue> values)
-    {
-        _storage = new Storage(values);
-    }
+    private ForkableDictionary(Storage storage) => _storage = storage;
 
-    private ForkableDictionary(Storage storage)
-    {
-        _storage = storage;
-    }
+    public int Count => _storage.Table?.Count ?? _storage.Count;
+    public IEqualityComparer<TKey> Comparer => _storage.Comparer;
+    public IEnumerable<TKey> Keys => _storage.Table is { } table
+        ? table.Keys : Project(_storage, static pair => pair.Key);
+    public IEnumerable<TValue> Values => _storage.Table is { } table
+        ? table.Values : Project(_storage, static pair => pair.Value);
 
-    public int Count => _storage.Values.Count;
-    public IEnumerable<TKey> Keys => _storage.Values.Keys;
-    public IEnumerable<TValue> Values => _storage.Values.Values;
-    public IEqualityComparer<TKey> Comparer => _storage.Values.Comparer;
+    private static IEnumerable<T> Project<T>(Storage storage, Func<KeyValuePair<TKey, TValue>, T> select)
+    {
+        using var iterator = new Enumerator(storage);
+        while (iterator.MoveNext())
+            yield return select(iterator.Current);
+    }
 
     public TValue this[TKey key]
     {
-        get => _storage.Values[key];
-        set
-        {
-            EnsureWritable();
-            _storage.Values[key] = value;
-        }
+        get => TryGetValue(key, out var value) ? value
+            : throw new KeyNotFoundException($"The given key '{key}' was not present in the dictionary.");
+        set => Write(key, value, add: false);
     }
 
     public ForkableDictionary<TKey, TValue> Fork()
@@ -142,52 +207,135 @@ internal sealed class ForkableDictionary<TKey, TValue> : IReadOnlyDictionary<TKe
         return new ForkableDictionary<TKey, TValue>(_storage);
     }
 
-    public void Add(TKey key, TValue value)
+    public void Add(TKey key, TValue value) => Write(key, value, add: true);
+
+    private void Write(TKey key, TValue value, bool add)
     {
-        EnsureWritable();
-        _storage.Values.Add(key, value);
+        var storage = Writable();
+        if (storage.Table is { } table)
+        {
+            int count = table.Count;
+            if (add) table.Add(key, value);
+            else table[key] = value;
+            if (table.Count != count) storage.Version++;
+            return;
+        }
+        int index = storage.Find(key);
+        if (index < 0)
+            storage.Insert(key, value);
+        else if (add)
+            throw new ArgumentException($"An item with the same key has already been added. Key: {key}");
+        else
+            storage.Items[index].Value = value;
     }
 
     public bool Remove(TKey key)
     {
-        // 未命中的 Remove 不得触发写时复制，所以只有共享存储才需要先探测一次。
-        if (_storage.Shared)
-        {
-            if (!_storage.Values.ContainsKey(key))
-                return false;
-            EnsureWritable();
-        }
-        return _storage.Values.Remove(key);
+        if (_storage.Shared && !ContainsKey(key))
+            return false;
+        var storage = Writable();
+        if (storage.Table is { } table)
+            return table.Remove(key);
+        int index = storage.Find(key);
+        if (index < 0)
+            return false;
+        storage.Items[index] = (default!, default!, storage.FreeHead);
+        storage.FreeHead = index;
+        storage.Count--;
+        return true;
     }
 
     public void Clear()
     {
-        if (_storage.Values.Count == 0)
+        if (Count == 0)
             return;
-        EnsureWritable();
-        _storage.Values.Clear();
+        if (_storage.Shared)
+            _storage = new Storage(Comparer);
+        else if (_storage.Table is { } table)
+            table.Clear();
+        else
+        {
+            _storage.Items = default;
+            _storage.FreeHead = End;
+            _storage.Count = 0;
+        }
     }
 
-    public bool ContainsKey(TKey key) => _storage.Values.ContainsKey(key);
+    public bool ContainsKey(TKey key) => _storage.Table?.ContainsKey(key) ?? _storage.Find(key) >= 0;
 
-    public bool TryGetValue(TKey key, out TValue value) => _storage.Values.TryGetValue(key, out value!);
+    public bool TryGetValue(TKey key, out TValue value)
+    {
+        if (_storage.Table is { } table)
+            return table.TryGetValue(key, out value!);
+        int index = _storage.Find(key);
+        value = index >= 0 ? _storage.Items[index].Value : default!;
+        return index >= 0;
+    }
 
-    public TValue GetValueOrDefault(TKey key) => _storage.Values.GetValueOrDefault(key)!;
+    public TValue GetValueOrDefault(TKey key) => GetValueOrDefault(key, default!);
 
     public TValue GetValueOrDefault(TKey key, TValue defaultValue)
-        => _storage.Values.GetValueOrDefault(key, defaultValue);
+        => TryGetValue(key, out var value) ? value : defaultValue;
 
-    public Dictionary<TKey, TValue>.Enumerator GetEnumerator() => _storage.Values.GetEnumerator();
-
-    IEnumerator<KeyValuePair<TKey, TValue>> IEnumerable<KeyValuePair<TKey, TValue>>.GetEnumerator()
-        => GetEnumerator();
+    public Enumerator GetEnumerator() => new(_storage);
+    IEnumerator<KeyValuePair<TKey, TValue>> IEnumerable<KeyValuePair<TKey, TValue>>.GetEnumerator() => GetEnumerator();
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 
-    private void EnsureWritable()
+    private Storage Writable() => _storage.Shared ? _storage = _storage.Copy() : _storage;
+
+    public struct Enumerator : IEnumerator<KeyValuePair<TKey, TValue>>
     {
-        if (!_storage.Shared)
-            return;
-        _storage = new Storage(new Dictionary<TKey, TValue>(_storage.Values, _storage.Values.Comparer));
+        private readonly Storage _source;
+        private readonly int _version;
+        private Dictionary<TKey, TValue>.Enumerator _table;
+        private int _index;
+        private bool _valid;
+
+        internal Enumerator(Storage source)
+        {
+            _source = source;
+            _version = source.Version;
+            _table = source.Table?.GetEnumerator() ?? default;
+        }
+
+        public KeyValuePair<TKey, TValue> Current { get; private set; }
+        object IEnumerator.Current => _valid ? Current : throw new InvalidOperationException();
+
+        public bool MoveNext()
+        {
+            CheckVersion();
+            if (_source.Table is not null)
+            {
+                _valid = _table.MoveNext();
+                Current = _table.Current;
+                return _valid;
+            }
+            int length = _source.FreeHead == End ? _source.Count : Capacity;
+            while (_index < length)
+            {
+                ref var item = ref _source.Items[_index++];
+                if (item.NextFree != Occupied)
+                    continue;
+                Current = new(item.Key, item.Value);
+                return _valid = true;
+            }
+            Current = default;
+            return _valid = false;
+        }
+
+        private readonly void CheckVersion()
+        {
+            if (_version != _source.Version)
+                throw new InvalidOperationException("Collection was modified; enumeration operation may not execute.");
+        }
+
+        void IEnumerator.Reset()
+        {
+            CheckVersion();
+            this = new Enumerator(_source);
+        }
+
+        public void Dispose() => _table.Dispose();
     }
 }
 

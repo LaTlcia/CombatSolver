@@ -39,7 +39,7 @@ internal sealed partial class OnlinePresence : Node
 
     public static void Start(NGame host)
     {
-        if (_instance != null || IsHeadless()) return;
+        if (!SolverSettings.OnlineFeaturesEnabled || _instance != null || IsHeadless()) return;
         _instance = new OnlinePresence { Name = "CombatSolverOnlinePresence" };
         host.AddChild(_instance);
     }
@@ -158,6 +158,7 @@ internal sealed partial class OnlinePresence : Node
 
     internal static HttpClient? CreateStatisticsClient()
     {
+        if (!SolverSettings.OnlineFeaturesEnabled) return null;
         var metadata = typeof(Entry).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().ToDictionary(item => item.Key, item => item.Value);
         if (!metadata.TryGetValue("PresenceEndpoint", out string? address)) return null;
         Uri endpoint = new(address!, UriKind.Absolute);

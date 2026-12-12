@@ -202,12 +202,11 @@ internal sealed partial class SimulatedCombatState
         {
             (_unblockedDamageThisTurn ??= []).Add(receiver);
             (_cumulativeHpLost ??= [])[receiver] =
-                GetCumulativeHpLost(receiver) + result.UnblockedDamage;
+                GetDamageHpLost(receiver) + result.UnblockedDamage;
         }
         if (dealer == null || !result.Props.IsPoweredAttack())
             return;
-        var key = (dealer, receiver);
-        (_poweredAttackHitsThisTurn ??= [])[key] = GetPoweredAttackHitsThisTurn(dealer, receiver) + 1;
+        (_poweredAttackHitsThisTurn ??= new(_rootCreatures)).ReadOrIncrement(this, dealer, receiver, increment: true);
     }
 
     /// <summary>
@@ -226,7 +225,25 @@ internal sealed partial class SimulatedCombatState
         (_recoveredHp ??= [])[receiver] = GetRecoveredHp(receiver) + amount;
     }
 
+    // Ordering only. Keep full pre-block attack pressure, including lethal overkill.
+    public void RecordIncomingAttack(Creature receiver, int amount)
+    {
+        if (_players.Count > 1 && amount > 0)
+            (_incomingAttack ??= [])[receiver] = IncomingAttack(receiver) + amount;
+    }
+
+    internal int IncomingAttack(Creature receiver) => _incomingAttack?.GetValueOrDefault(receiver) ?? 0;
+
+    public void RecordDirectKillHpLost(Creature receiver, int amount)
+        => (_directKillHpLost ??= [])[receiver] = GetDirectKillHpLost(receiver) + amount;
+
+    public int GetDirectKillHpLost(Creature receiver)
+        => _directKillHpLost?.GetValueOrDefault(receiver) ?? 0;
+
     public int GetCumulativeHpLost(Creature receiver)
+        => GetDamageHpLost(receiver) + GetDirectKillHpLost(receiver);
+
+    public int GetDamageHpLost(Creature receiver)
         => _cumulativeHpLost?.GetValueOrDefault(receiver) ?? 0;
 
     public int GetRecoveredHp(Creature receiver)
@@ -261,18 +278,101 @@ internal sealed partial class SimulatedCombatState
         return live;
     }
 
+    private PoweredAttackHits? _poweredAttackHitsThisTurn;
+
     public int GetPoweredAttackHitsThisTurn(Creature dealer, Creature receiver)
+        => (_poweredAttackHitsThisTurn ??= new(_rootCreatures)).ReadOrIncrement(this, dealer, receiver, increment: false);
+
+    private void RemovePoweredAttackHitsDealtBy(Creature dealer)
+        => _poweredAttackHitsThisTurn?.RemoveDealer(dealer);
+
+    // Capture visits every root pair. Keep this dense part fixed even when summons
+    // enter or leave combat. A missing pair must query history; zero is an explicit hit count.
+    private sealed class PoweredAttackHits
     {
-        var key = (dealer, receiver);
-        if (_poweredAttackHitsThisTurn?.TryGetValue(key, out int value) == true)
+        public readonly Creature[] Root;
+        public int[] Counts { get; private set; }
+        public ForkableDictionary<(Creature Dealer, Creature Receiver), int>? Summons { get; private set; }
+        private volatile bool _shared;
+
+        public PoweredAttackHits(IReadOnlySet<Creature> root)
+        {
+            Root = [.. root];
+            Counts = new int[checked(Root.Length * Root.Length)];
+            Array.Fill(Counts, -1);
+        }
+
+        private PoweredAttackHits(PoweredAttackHits parent)
+        {
+            Root = parent.Root;
+            Counts = parent.Counts;
+            _shared = true;
+            Summons = parent.Summons?.Fork();
+        }
+
+        public PoweredAttackHits Fork()
+        {
+            _shared = true;
+            return new(this);
+        }
+
+        private int[] Writable()
+        {
+            if (_shared)
+            {
+                Counts = (int[])Counts.Clone();
+                _shared = false;
+            }
+            return Counts;
+        }
+
+        private int Slot(Creature creature)
+        {
+            for (int i = 0; i < Root.Length; i++)
+                if (ReferenceEquals(Root[i], creature))
+                    return i;
+            return -1;
+        }
+
+        public int ReadOrIncrement(SimulatedCombatState combat, Creature dealer, Creature receiver, bool increment)
+        {
+            int row = Slot(dealer);
+            int column = row < 0 ? -1 : Slot(receiver);
+            int index = column < 0 ? -1 : row * Root.Length + column;
+            int value = index >= 0 ? Counts[index] : Summons?.GetValueOrDefault((dealer, receiver), -1) ?? -1;
+            if (value < 0)
+            {
+                value = 0;
+                foreach (var entry in combat._rootHistory.DamageReceived)
+                    if (entry.HappenedThisTurn(combat) && entry.Dealer == dealer && entry.Receiver == receiver
+                        && entry.Result.Props.IsPoweredAttack())
+                        value++;
+            }
+            else if (!increment)
+                return value;
+
+            if (increment)
+                value++;
+            if (index >= 0)
+                Writable()[index] = value;
+            else
+                (Summons ??= [])[(dealer, receiver)] = value;
             return value;
-        value = _rootHistory.DamageReceived.Count(entry =>
-            entry.HappenedThisTurn(this)
-            && entry.Dealer == dealer
-            && entry.Receiver == receiver
-            && entry.Result.Props.IsPoweredAttack());
-        (_poweredAttackHitsThisTurn ??= [])[key] = value;
-        return value;
+        }
+
+        public void RemoveDealer(Creature dealer)
+        {
+            int row = Slot(dealer);
+            if (row >= 0 && Counts.AsSpan(row * Root.Length, Root.Length).ContainsAnyExcept(-1))
+                Writable().AsSpan(row * Root.Length, Root.Length).Fill(-1);
+            if (Summons is not { } summons)
+                return;
+            foreach (var pair in summons)
+                if (ReferenceEquals(pair.Key.Dealer, dealer))
+                    summons.Remove(pair.Key);
+            if (summons.Count == 0)
+                Summons = null;
+        }
     }
 
     public int GetCardsDiscardedThisTurn(Creature actor)
@@ -343,23 +443,35 @@ internal sealed partial class SimulatedCombatState
 
     private static void AddPoweredAttackHits(
         ref StateFingerprintBuilder fingerprint,
-        ForkableDictionary<(Creature Dealer, Creature Receiver), int>? values)
+        PoweredAttackHits? values)
     {
         ulong first = 0;
         ulong second = 0;
         int count = 0;
         if (values != null)
         {
-            foreach (((Creature dealer, Creature receiver), int value) in values)
-            {
-                StateFingerprintBuilder item = new();
-                item.Add(dealer.CombatId ?? uint.MaxValue);
-                item.Add(receiver.CombatId ?? uint.MaxValue);
-                item.Add(value);
-                AddUnorderedItem(item.Finish(), ref first, ref second);
-                count++;
-            }
+            int index = 0;
+            foreach (var dealer in values.Root)
+                foreach (var receiver in values.Root)
+                {
+                    int value = values.Counts[index++];
+                    if (value >= 0)
+                        AddHit(dealer, receiver, value);
+                }
+            if (values.Summons is { } summons)
+                foreach (((Creature dealer, Creature receiver), int value) in summons)
+                    AddHit(dealer, receiver, value);
         }
         AddUnordered(ref fingerprint, 'h', count, first, second);
+
+        void AddHit(Creature dealer, Creature receiver, int value)
+        {
+            StateFingerprintBuilder item = new();
+            item.Add(dealer.CombatId ?? uint.MaxValue);
+            item.Add(receiver.CombatId ?? uint.MaxValue);
+            item.Add(value);
+            AddUnorderedItem(item.Finish(), ref first, ref second);
+            count++;
+        }
     }
 }

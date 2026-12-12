@@ -75,6 +75,9 @@ internal sealed record SolverOverlaySnapshot(
     string? SearchLimitWarningText)
 {
     public string? UnrecoveredLootText { get; init; }
+    internal HopperTheftForecast? HopperForecast { get; init; }
+    internal string? HopperRoot { get; init; }
+    internal bool HopperResolved { get; init; }
     internal static (int ProjectedLoss, int TotalRecovered) BattleHpTotalsForDisplay(
         int lostSoFar, int recoveredSoFar,
         IReadOnlyDictionary<int, int> lossByTurn,
@@ -83,6 +86,7 @@ internal sealed record SolverOverlaySnapshot(
         => (lostSoFar + lossByTurn.Where(item => item.Key >= startTurnNumber).Sum(item => item.Value),
             recoveredSoFar + recoveredByTurn.Where(item => item.Key >= startTurnNumber).Sum(item => item.Value));
     public string? RewardOutcomeText { get; init; }
+    public string? HopperCostsText { get; init; }
     public string? UsedPotionOutcomeText { get; init; }
     public string? PlannedPotionOutcomeText { get; init; }
     public bool PendingTurnSetup { get; init; }
@@ -190,7 +194,7 @@ internal sealed record SolverOverlaySnapshot(
             turns,
             DetailsText: string.Empty,
             HasRisk: preview.HasRisk,
-            SearchLimitWarningText: null);
+            SearchLimitWarningText: null) { HopperCostsText = HopperCostText.Format(preview.HopperRecoveryLoss, preview.HopperEscapeLoss) };
     }
 
     private static SolverOverlayTurnSnapshot BuildOverlayTurn(SolverFrontierTurn frontier)
@@ -308,6 +312,10 @@ internal sealed record SolverOverlaySnapshot(
             PlannedPotionOutcomeText = PlannedPotionOutcome(result),
             StrategyOutcomes = SolverStrategyOutcomeText.Capture(result.Snapshot.RelicCounters,
                 result.Snapshot.GrowthRewards, result.Snapshot.AllEnemiesDead),
+            HopperForecast = result.Snapshot.HasRisk ? null : result.Snapshot.HopperForecast,
+            HopperRoot = result.ComparisonRootState,
+            HopperCostsText = HopperCostText.Format(result.HopperRecoveryLoss, result.HopperEscapeLoss),
+            HopperResolved = result.CombatEndedTurn.HasValue || result.DeathTurn.HasValue,
             UnrecoveredLootText = DescribeUnrecoveredLoot(result.OutstandingStolenResource,
                 result.Snapshot.UnrecoveredGold, result.Snapshot.UnrecoveredCards,
                 result.ForfeitsEncounterGold),

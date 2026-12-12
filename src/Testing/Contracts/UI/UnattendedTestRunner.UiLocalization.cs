@@ -65,16 +65,17 @@ internal sealed partial class UnattendedTestRunner
             Enumerable.Range(0, 40).Select(i => i % 2 == 0 ? a : b)
                 .Append(a with { Kills = ["Enemy"] }).ToArray(), null, 5, 0, 0, 0, true);
         SolverRouteRow row = new(0);
+        // Team route rows are populated before the overlay attaches them.
+        row.Populate(turn);
         _host.AddChild(row);
         try
         {
-            row.Populate(turn);
             if (row.DeploymentActionCount != 41 || row.ActionFlow.GetChildCount() != 2)
                 throw new InvalidOperationException("Loop folding lost executable indexes or kill suffix.");
             var group = (SolverLoopGroup)row.ActionFlow.GetChild(0);
             var actions = group.Actions;
             Label count = group.BadgeLabel;
-            if (actions.GetChildCount() != 3 || !count.Text.Contains("20")
+            if (actions.GetChildCount() != 3 || actions.GetChild(-1) != group.Badge || !count.Text.Contains("20")
                 || !group.TooltipText.Contains(english ? "Repeat" : "重复"))
                 throw new InvalidOperationException("Loop badge localization failed.");
             foreach (int index in new[] { 0, 1, 2, 37, 38, 39 })
@@ -127,6 +128,151 @@ internal sealed partial class UnattendedTestRunner
         finally { row.Free(); }
     }
 
+    private void AssertNextBattleRows(NextBattleRow victory)
+    {
+        NextBattleView previous = NextBattleCoordinator.View;
+        var first = victory with { Status = "queued", Loss = null, KillTurn = null };
+        var other = first with { Path = "8·5", Status = "choice", Condition = "reward_choice" };
+        try
+        {
+            NextBattlePanel.Update(_host, new NextBattleView(-1, [first, other]));
+            var panel = _host.GetNode<CanvasLayer>("CombatSolverNextBattle");
+            var rows = (VBoxContainer)panel.FindChild("NextBattleRows", owned: false)!;
+            if (!panel.Visible || rows.GetChildCount() != 2)
+                throw new InvalidOperationException("Expected both preview branches.");
+            var toggle = (Button)panel.FindChild("NextBattleToggle", owned: false)!;
+            toggle.EmitSignal(BaseButton.SignalName.Pressed);
+            if (rows.IsVisibleInTree() || !toggle.IsVisibleInTree())
+                throw new InvalidOperationException("Collapse should leave only the header.");
+            toggle.EmitSignal(BaseButton.SignalName.Pressed);
+            if (!rows.IsVisibleInTree()) throw new InvalidOperationException("Expand lost the branch rows.");
+            Node unchanged = rows.GetChild(1);
+            NextBattlePanel.Update(_host, new NextBattleView(-2, [victory, other]));
+            var changed = rows.GetChild(0).GetChild<Label>(1);
+            if (changed.Text != NextBattlePanel.DescribeResult(victory) || rows.GetChild(1) != unchanged)
+                throw new InvalidOperationException("A branch update affected another preview or lost the winning result.");
+            NextBattlePanel.Update(_host, new NextBattleView(-3, []));
+            if (panel.Visible || rows.GetChildCount() != 0)
+                throw new InvalidOperationException("Reset retained stale preview rows.");
+        }
+        finally { NextBattlePanel.Update(_host, previous); }
+    }
+
+    private async Task AssertNextBattlePreviewAsync()
+    {
+        string originalLanguage = LocManager.Instance.Language;
+        try
+        {
+            foreach (string language in new[] { "eng", "zhs", "zht" })
+            {
+                LocManager.Instance.SetLanguage(language);
+                await _host.ToSignal(_host.GetTree(), SceneTree.SignalName.ProcessFrame);
+                string rest = NextBattlePanel.DescribeConditions("rest_heal");
+                if (rest != (language == "eng" ? "Assumes resting at the campfire" : "假设在营火休息"))
+                    throw new InvalidOperationException($"Missing rest-site condition for {language}");
+                if (SolverText.Get("能否获胜：未知") != (language == "eng" ? "Victory unknown" : "能否获胜：未知"))
+                    throw new InvalidOperationException($"Missing unknown verdict for {language}");
+                var victory = new NextBattleRow("8·4", "victory", null, 1, 3, "rest_heal");
+                AssertNextBattleRows(victory);
+                _completedChecks.Add($"NextBattle:{language}:OpenCollapseExpand:BranchUpdate:Hide");
+            }
+        }
+        finally { LocManager.Instance.SetLanguage(originalLanguage); }
+        SolverOverlay.Show(_host, string.Empty);
+        var settings = (SolverSettingsPanel)_host.FindChild("SolverSettingsPanel", owned: false)!;
+        settings.Reload();
+        if (!SolverSettings.OnlineFeaturesEnabled)
+        {
+            var labels = settings.FindChildren("*", "Label", recursive: true, owned: false).OfType<Label>()
+                .Select(label => label.Text).ToHashSet();
+            if (_host.FindChild("FeedbackBanner", owned: false) != null
+                || settings.FindChild("BugReportsTab", owned: false) != null
+                || settings.FindChild("BugReportSettingsPage", owned: false) != null
+                || labels.Contains(SolverText.Get("在线统计"))
+                || !labels.Contains(SolverText.Get("本地日志"))
+                || settings.UploadProgressConfiguredForTesting
+                || !settings.ExerciseSettingsTabSwitchingForTesting())
+                throw new InvalidOperationException("Offline settings exposed feedback controls or lost the local diagnostics section.");
+            _completedChecks.Add("LocalOnly:NoFeedbackTab:NoUploadControl:NoOnlineStatistics:LocalLogSettings");
+        }
+        var threads = (LineEdit)_host.FindChild("SearchThreadLimitInput", owned: false)!;
+        var mode = (OptionButton)_host.FindChild("BackgroundSearchModeInput", owned: false)!;
+        var seconds = (LineEdit)_host.FindChild("BackgroundSearchSecondsInput", owned: false)!;
+        var preview = (CheckButton)_host.FindChild("NextBattlePreviewToggle", owned: false)!;
+        SolverSettingsData original = SolverSettings.Current;
+        try
+        {
+            threads.Text = "1";
+            threads.EmitSignal(LineEdit.SignalName.TextSubmitted, threads.Text);
+            mode.Select(mode.GetItemIndex((int)BackgroundSearchMode.RemainingBudget));
+            mode.EmitSignal(OptionButton.SignalName.ItemSelected, mode.Selected);
+            if (seconds.Editable || SolverSettings.Current.BackgroundMode != BackgroundSearchMode.RemainingBudget)
+                throw new InvalidOperationException("Remaining-budget optimization should use the foreground deadline.");
+            mode.Select(mode.GetItemIndex((int)BackgroundSearchMode.WhileStateUnchanged));
+            mode.EmitSignal(OptionButton.SignalName.ItemSelected, mode.Selected);
+            seconds.Text = "2.5";
+            seconds.EmitSignal(LineEdit.SignalName.TextSubmitted, seconds.Text);
+            preview.ButtonPressed = !original.EnableNextBattlePreview;
+            settings.Reload();
+            if (SolverSettings.SearchThreadLimit != 1 || !seconds.Editable
+                || SolverSettings.Current.BackgroundTimeLimitSeconds != 2.5
+                || seconds.Text != "2.5" || threads.Text != "1"
+                || SolverSettings.Current.EnableNextBattlePreview == original.EnableNextBattlePreview)
+                throw new InvalidOperationException("Resource control signals did not update the runtime settings.");
+            _completedChecks.Add("SearchResources:HardwareLimit:Modes:Seconds:PreviewToggle");
+        }
+        finally { SolverSettings.Update(original); }
+    }
+
+    private void AssertCombatVerdictBadge(string language)
+    {
+        const string unknown = "能否获胜：未知", pending = "可赢（原生复核中）", simulated = "可赢（模拟胜路）";
+        const string unsupported = "进程内模拟已找到胜路；当前含扩展模组或状态暂不支持跨进程原生复核";
+        var badge = new Label();
+        void Check(string? boundary, string label, string? detail = null, Api.CombatVerdict verdict = Api.CombatVerdict.Unknown)
+        {
+            SolverOverlay.RenderCombatVerdict(badge, (verdict, boundary));
+            if (badge.Text != SolverText.Get(label) || badge.TooltipText != SolverText.Get(detail ?? label))
+                throw new InvalidOperationException($"Verdict badge {language}/{verdict}/{boundary}: {badge.Text} / {badge.TooltipText}");
+        }
+
+        try
+        {
+            var win = SolverOverlaySnapshot.CaptureCurrentTurn(new(1, 4,
+                [new(PlanActionKind.PlayCard, 4, CardId: "STRIKE_IRONCLAD")], 0, 0, 6, 0, true));
+            var progress = new SolverProgress(4, 4, 0, 1, 1, 1, 10, 1, 0, 1, "");
+            SolverOverlay.ShowSearching(_host, 4, false, 0);
+            Check("native_replay_pending", unknown, "等待同根原生回放");
+            SolverOverlay.ShowResult(_host, win);
+            Check("native_replay_unsupported", simulated, unsupported);
+            Check("native_root_unavailable", simulated, "缺少原生复核所需的战斗起点");
+            Check("worker_unavailable", simulated, "原生复核进程暂不可用");
+            Check("verification_timeout", simulated, "原生复核超时");
+            Check("native_replay_mismatch", unknown, "回放证据不一致");
+            Check("inconsistent_evidence", unknown, "回放证据不一致");
+            Check("no_verified_victory", unknown, "本次预算内没有已验证胜路");
+            Check(null, "可赢（原生复核）", verdict: Api.CombatVerdict.Winnable);
+            Check("complete_action_space", "已证当前策略下无胜路", "已验证当前策略允许的所有行动", Api.CombatVerdict.ProvenUnwinnable);
+
+            // Until the first new candidate arrives the previous route is still displayed.
+            SolverOverlay.ShowProgress(progress, false, 0);
+            Check("native_replay_pending", pending, "等待同根原生回放");
+            foreach (var rejected in new[] { win with { HasRisk = true }, win with { OnlyDeathRoutesFound = true },
+                win with { Turns = [win.Turns[0] with { CombatEnded = false }] } })
+            {
+                SolverOverlay.ShowProgress(progress, false, 0, rejected);
+                Check("search_in_progress", unknown);
+                Check("native_replay_unsupported", unknown, "当前状态暂不支持原生复核");
+            }
+            SolverOverlay.ShowProgress(progress, false, 0, win);
+            Check("search_in_progress", pending, "等待同根原生回放");
+            SolverOverlay.Show(_host, "");
+            Check("native_replay_unsupported", unknown, "当前状态暂不支持原生复核");
+            _completedChecks.Add($"CombatVerdictBadge:{language}:Ready:Searching:Pending:Simulated:Conflicts:Risk:Death:Partial:Cleared");
+        }
+        finally { badge.Free(); }
+    }
+
     private async Task AssertUiLocalizationAsync(CombatState combat)
     {
         using Stream stream = typeof(SolverText).Assembly.GetManifestResourceStream("CombatSolver.UI.English.json")!;
@@ -150,6 +296,19 @@ internal sealed partial class UnattendedTestRunner
                 LocManager.Instance.SetLanguage(target);
                 await _host.ToSignal(_host.GetTree(), SceneTree.SignalName.ProcessFrame);
                 bool english = target == "eng";
+                AssertCombatVerdictBadge(target);
+                var preview = new NextBattleRow("8·4", "victory", null, 1, 3, "current_route|skip_rewards");
+                if (NextBattlePanel.DescribeResult(preview) != (english ? "1 HP lost, win on turn 3" : "战损 1，第 3 回合击杀")
+                    || NextBattlePanel.DescribeConditions("native_replay_unsupported") != (english
+                        ? "Native verification unavailable for this state" : "当前状态暂不支持原生复核")
+                    || NextBattlePanel.DescribeConditions("route_mismatch") != (english
+                        ? "The combat or map state has changed" : "战斗或地图状态已变化")
+                    || NextBattlePanel.DescribeConditions(preview.Condition) != (english
+                        ? "Assumes the current winning route · Assumes optional rewards are skipped"
+                        : "按当前胜路结算 · 假设跳过可选奖励"))
+                    throw new InvalidOperationException($"Next battle preview localization failed for {target}.");
+                AssertNextBattleRows(preview);
+                _completedChecks.Add($"NextBattle:{target}:LossTurnAndConditions:BranchUpdates:HiddenOnReset");
                 var displayNames = SolverDisplayNames.Capture(combat);
                 CombatRootSnapshot nameRoot = CombatRootSnapshot.Capture(combat);
                 using (SimulationNotificationIsolation.Enter())
@@ -249,18 +408,19 @@ internal sealed partial class UnattendedTestRunner
                     SolverSettingsPanel settings = new();
                     harness.AddChild(settings);
                     settings.Reload();
-                    if (!settings.SettingsTabsConfiguredForTesting || !settings.UploadProgressConfiguredForTesting
+                    if (!settings.SettingsTabsConfiguredForTesting || settings.UploadProgressConfiguredForTesting != SolverSettings.OnlineFeaturesEnabled
                         || !settings.PotionRewardPredictionConfiguredForTesting
                         || !settings.ExerciseSettingsTabSwitchingForTesting())
                         throw new InvalidOperationException($"Settings localization failed: {target}");
-                    BugReportUploadDialog dialog = new("");
-                    harness.AddChild(dialog);
-                    if (!dialog.ExerciseResponsiveBoundsForTesting())
-                        throw new InvalidOperationException($"Upload dialog bounds failed: {target}");
+                    if (SolverSettings.OnlineFeaturesEnabled)
+                    {
+                        BugReportUploadDialog dialog = new("");
+                        harness.AddChild(dialog);
+                        if (!dialog.ExerciseResponsiveBoundsForTesting() || !settings.ExerciseUploadCompletionTransitionForTesting())
+                            throw new InvalidOperationException($"Upload controls failed: {target}");
+                    }
                     if (english)
                         AssertEnglishControls(harness);
-                    if (!settings.ExerciseUploadCompletionTransitionForTesting())
-                        throw new InvalidOperationException($"Upload transitions failed: {target}");
                 }
                 finally { harness.Free(); }
 
@@ -294,9 +454,9 @@ internal sealed partial class UnattendedTestRunner
                     throw new InvalidOperationException($"Guidance banner localization or dismissal failed: {target}");
                 string failure = SolverController.FormatSearchFailureForTesting(new InvalidOperationException(untouched), true);
                 if (!failure.Contains(english ? "Search failed" : "计算失败", StringComparison.Ordinal)
-                    || !failure.Contains(english ? "Off (one thread)" : "关闭（单线程）", StringComparison.Ordinal))
+                    || failure.Contains(SolverUiTokens.ParallelSearchFailureInstruction, StringComparison.Ordinal) != SolverSettings.OnlineFeaturesEnabled)
                     throw new InvalidOperationException($"Failure instructions are not localized: {target}");
-                _completedChecks.Add($"UiLocalization:{target}:Catalog{catalog.Count}:Settings:UploadTransitions:DynamicStatus:FailureInstructions");
+                _completedChecks.Add($"UiLocalization:{target}:Catalog{catalog.Count}:Settings:UploadPolicy:DynamicStatus:FailureInstructions");
             }
         }
         finally

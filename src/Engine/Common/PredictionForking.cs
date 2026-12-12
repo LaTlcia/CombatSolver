@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Models;
 
 namespace CombatSolver.Engine.Common;
 
@@ -117,6 +118,10 @@ internal interface ICombatPredictionRootMaterializable
 
 internal interface ICombatPredictionCardEventSink
 {
+    void RecordIncomingAttack(MegaCrit.Sts2.Core.Entities.Creatures.Creature receiver, int amount);
+
+    void RecordDirectKillHpLost(MegaCrit.Sts2.Core.Entities.Creatures.Creature receiver, int amount);
+
     void RecordPoweredCardBlockGained(MegaCrit.Sts2.Core.Entities.Creatures.Creature cardOwner);
 
     void RecordCardExhausted(MegaCrit.Sts2.Core.Entities.Creatures.Creature actor);
@@ -397,6 +402,11 @@ internal interface IPredictionForkBoundary
     void AssertForkable();
 }
 
+internal interface IDeferredPowerFork
+{
+    PowerModel MaterializeFork(PowerModel source);
+}
+
 internal sealed class PredictionForkContext : IDisposable
 {
     private const int IndexedLookupThreshold = 64;
@@ -429,6 +439,8 @@ internal sealed class PredictionForkContext : IDisposable
     private static int BucketCountFor(int entryCapacity)
         => checked((int)((long)entryCapacity * HashLoadDenominator / HashLoadNumerator) + 1);
 
+    internal bool HasNonPowerModelMapping { get; private set; }
+
     public void Register<T>(T source, T fork)
         where T : class
     {
@@ -437,7 +449,7 @@ internal sealed class PredictionForkContext : IDisposable
         int existingIndex = Find(source);
         if (existingIndex >= 0)
         {
-            object existing = _forks[existingIndex];
+            object existing = Resolve(existingIndex);
             if (!ReferenceEquals(existing, fork))
                 throw new InvalidOperationException($"Prediction object {source.GetType().FullName} was forked twice.");
             return;
@@ -454,6 +466,8 @@ internal sealed class PredictionForkContext : IDisposable
             _forks = forks;
         }
         EnsureHashCapacityForAdd();
+        if (source is AbstractModel and not PowerModel)
+            HasNonPowerModelMapping = true;
         _sources[_count] = source;
         _forks[_count] = fork;
         _count++;
@@ -463,11 +477,24 @@ internal sealed class PredictionForkContext : IDisposable
             BuildHashIndex(IndexedLookupThreshold * 2);
     }
 
+    // A deferred mapping is registered by source identity, exactly like a deep clone.
+    // Resolve it inside this Fork only if another state actually owns a model reference.
+    internal void RegisterDeferredPower(PowerModel source, IDeferredPowerFork target)
+        => Register<object>(source, target);
+
+    private object Resolve(int index)
+    {
+        object mapped = _forks[index];
+        if (mapped is IDeferredPowerFork target && _sources[index] is PowerModel source)
+            return _forks[index] = target.MaterializeFork(source);
+        return mapped;
+    }
+
     public T RemapOrSelf<T>(T value)
         where T : class
     {
         int index = Find(value);
-        return index >= 0 ? (T)_forks[index] : value;
+        return index >= 0 ? (T)Resolve(index) : value;
     }
 
     public bool TryRemap<T>(T value, out T? fork)
@@ -476,7 +503,7 @@ internal sealed class PredictionForkContext : IDisposable
         int index = Find(value);
         if (index >= 0)
         {
-            fork = (T)_forks[index];
+            fork = (T)Resolve(index);
             return true;
         }
         fork = null;
@@ -488,9 +515,29 @@ internal sealed class PredictionForkContext : IDisposable
     {
         int index = Find(value);
         return index >= 0
-            ? (T)_forks[index]
+            ? (T)Resolve(index)
             : throw new InvalidOperationException(
                 $"Prediction object {value.GetType().FullName} has no fork mapping.");
+    }
+
+    // Resizing the pooled buffers keeps indices stable. All registrations still
+    // go through the ordinary identity map, including cards outside the piles.
+    private int _cardRegistrationEntry;
+
+    internal CombatCardRegistration ForkCardRegistration(CombatCardRegistration source)
+    {
+        int entry = _cardRegistrationEntry;
+        if (entry >= _count || !ReferenceEquals(_sources[entry], source))
+        {
+            entry = Find(source);
+            if (entry < 0)
+            {
+                entry = _count;
+                Register(source, new CombatCardRegistration(source.Count));
+            }
+            _cardRegistrationEntry = entry;
+        }
+        return (CombatCardRegistration)_forks[entry];
     }
 
     private int Find(object source)

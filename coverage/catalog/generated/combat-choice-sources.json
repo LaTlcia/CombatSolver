@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
-  "combatSolverVersion": "0.51.4",
-  "gameVersion": "0.113.0",
+  "combatSolverVersion": "0.51.10",
+  "gameVersion": "0.114.0",
   "unresolvedCount": 0,
   "entries": [
     {
@@ -33,17 +33,6 @@
       "method": "OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
       "selectionMethods": [
         "FromHandForUpgrade"
-      ],
-      "classification": "Supported",
-      "evidence": "CardChoiceSupport and NativeChoiceRuntime"
-    },
-    {
-      "key": "MegaCrit.Sts2.Core.Models.Cards.ArrowStab.OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
-      "category": "Cards",
-      "entityType": "MegaCrit.Sts2.Core.Models.Cards.ArrowStab",
-      "method": "OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
-      "selectionMethods": [
-        "FromCombatPile"
       ],
       "classification": "Supported",
       "evidence": "CardChoiceSupport and NativeChoiceRuntime"
@@ -162,6 +151,17 @@
       "key": "MegaCrit.Sts2.Core.Models.Cards.DualWield.OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
       "category": "Cards",
       "entityType": "MegaCrit.Sts2.Core.Models.Cards.DualWield",
+      "method": "OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
+      "selectionMethods": [
+        "FromHand"
+      ],
+      "classification": "Supported",
+      "evidence": "CardChoiceSupport and NativeChoiceRuntime"
+    },
+    {
+      "key": "MegaCrit.Sts2.Core.Models.Cards.Florescence.OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
+      "category": "Cards",
+      "entityType": "MegaCrit.Sts2.Core.Models.Cards.Florescence",
       "method": "OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
       "selectionMethods": [
         "FromHand"
@@ -346,17 +346,6 @@
       "evidence": "CardChoiceSupport and NativeChoiceRuntime"
     },
     {
-      "key": "MegaCrit.Sts2.Core.Models.Cards.Recall.OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
-      "category": "Cards",
-      "entityType": "MegaCrit.Sts2.Core.Models.Cards.Recall",
-      "method": "OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
-      "selectionMethods": [
-        "FromCombatPile"
-      ],
-      "classification": "Supported",
-      "evidence": "CardChoiceSupport and NativeChoiceRuntime"
-    },
-    {
       "key": "MegaCrit.Sts2.Core.Models.Cards.Scavenge.OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
       "category": "Cards",
       "entityType": "MegaCrit.Sts2.Core.Models.Cards.Scavenge",
@@ -509,6 +498,17 @@
       ],
       "classification": "Multiplayer",
       "evidence": "Tutor is MultiplayerOnly"
+    },
+    {
+      "key": "MegaCrit.Sts2.Core.Models.Cards.WahKi.OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
+      "category": "Cards",
+      "entityType": "MegaCrit.Sts2.Core.Models.Cards.WahKi",
+      "method": "OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",
+      "selectionMethods": [
+        "FromCombatPile"
+      ],
+      "classification": "Supported",
+      "evidence": "CardChoiceSupport and NativeChoiceRuntime"
     },
     {
       "key": "MegaCrit.Sts2.Core.Models.Cards.Wish.OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)",

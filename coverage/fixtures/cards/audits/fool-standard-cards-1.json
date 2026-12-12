@@ -191,11 +191,7 @@
       },
       {
         "cardId": "ARROW_STAB",
-        "target": "Enemy",
-        "useChoice": true,
-        "choiceCardIds": [
-          "FOOLISH_SHOT"
-        ]
+        "target": "Enemy"
       }
     ]
   },

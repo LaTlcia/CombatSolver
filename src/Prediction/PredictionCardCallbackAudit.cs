@@ -3,6 +3,7 @@ using HarmonyLib;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Models;
 using STS2RitsuLib.Combat.Healing;
+using static CombatSolver.PredictionPlayerPotionCallbackAudit;
 
 namespace CombatSolver;
 
@@ -14,6 +15,7 @@ internal static class PredictionCardCallbackAudit
         | BindingFlags.DeclaredOnly;
     private static readonly string[] EventNames =
     [
+        nameof(CardModel.AfflictionChanged), nameof(CardModel.EnchantmentChanged),
         nameof(CardModel.EnergyCostChanged), nameof(CardModel.KeywordsChanged),
         nameof(CardModel.ReplayCountChanged), nameof(CardModel.Played),
         nameof(CardModel.Drawn), nameof(CardModel.StarCostChanged),
@@ -28,18 +30,54 @@ internal static class PredictionCardCallbackAudit
         .GetType("MegaCrit.Sts2.Core.Nodes.Cards.Holders.NHandCardHolder");
     private static readonly MethodInfo? HandCardFlash = HandCardHolderType?.GetMethod(
         "Flash", Fields, null, Type.EmptyTypes, null);
+    private static readonly Type? CardDisplayType = typeof(CardModel).Assembly
+        .GetType("MegaCrit.Sts2.Core.Nodes.Cards.NCard");
+    private static readonly MethodInfo? AfflictionDisplay = CardDisplayType?.GetMethod(
+        "OnAfflictionChanged", Fields, null, Type.EmptyTypes, null);
+    private static readonly MethodInfo? ReloadOverlay = CardDisplayType?.GetMethod(
+        "ReloadOverlay", Fields, null, Type.EmptyTypes, null);
+    private const string ContentPatches = "STS2RitsuLib.Scaffolding.Content.Patches.";
+    private const BindingFlags RegistryFields = BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly;
+    private static readonly Type? MaterialRegistry = typeof(HealHook).Assembly.GetType(ContentPatches + "ExternalCardMaterialOverrideRegistry");
+    private static readonly FieldInfo?[] ProviderTables = new[] { "FrameProviders", "PortraitProviders", "BannerProviders", "PoolFrameProviders" }
+        .Select(name => MaterialRegistry?.GetField(name, RegistryFields)).ToArray();
+    private static readonly MethodInfo?[] EnchantmentDisplay =
+    [
+        CardDisplayType?.GetMethod("OnEnchantmentChanged", Fields, null, Type.EmptyTypes, null),
+        CardDisplayType?.GetMethod("UnsubscribeFromEnchantment", Fields, null, [typeof(EnchantmentModel)], null),
+        CardDisplayType?.GetMethod("SubscribeToEnchantment", Fields, null, [typeof(EnchantmentModel)], null),
+        CardDisplayType?.GetMethod("UpdateEnchantmentVisuals", Fields, null, Type.EmptyTypes, null),
+    ];
     private static readonly Type? RitsuDebugPanelType = typeof(HealHook).Assembly
         .GetType("STS2RitsuLib.Settings.RitsuDebugToolsPanel");
     private static readonly MethodInfo? RitsuPanelRefresh = RitsuDebugPanelType?.GetMethod(
         "ScheduleStateRefresh", Fields, null, Type.EmptyTypes, null);
 
-    private static bool IsPatched(MethodInfo method)
-        => Harmony.GetPatchInfo(method) is { } patches
-            && patches.Prefixes.Count + patches.Postfixes.Count + patches.Transpilers.Count + patches.Finalizers.Count != 0;
-
-    internal static string? Capture(IEnumerable<CardModel> cards)
+    private static bool IsSafeOverlay()
     {
-        if (!PredictionPlayerPotionCallbackAudit.IsAuditedGameMvid(typeof(CardModel).Module.ModuleVersionId)
+        if (ReloadOverlay is null)
+            return false;
+        if (Harmony.GetPatchInfo(ReloadOverlay) is not { } patches || patches.Prefixes.Count == 0 && !HasNonPrefixPatches(patches))
+            return true;
+        // The overlay patch consumes the already audited model capabilities.
+        // Visual refresh can also invoke material providers for vanilla cards.
+        const string hover = ContentPatches + "HoverTipCardVisualContextPatch";
+        const string visual = ContentPatches + "CardVisualRefreshPatch";
+        const string overlay = "STS2RitsuLib.Models.Capabilities.Patches.CardOverlayCapabilityPatches+ReloadOverlayPatch";
+        if (patches.Transpilers.Count + patches.InnerPrefixes.Count + patches.InnerPostfixes.Count != 0
+            || !patches.Prefixes.All(p => IsReviewedRitsuPatch(p, hover, "Prefix") || IsReviewedRitsuPatch(p, visual, "Prefix"))
+            || !patches.Finalizers.All(p => IsReviewedRitsuPatch(p, hover, "Finalizer") || IsReviewedRitsuPatch(p, visual, "Finalizer"))
+            || !patches.Postfixes.All(p => IsReviewedRitsuPatch(p, overlay, "Postfix") || IsReviewedRitsuPatch(p, visual, "Postfix"))
+            || MaterialRegistry?.GetField("SyncRoot", RegistryFields)?.GetValue(null) is not Lock gate)
+            return false;
+        using (gate.EnterScope())
+            return ProviderTables.All(field => field?.GetValue(null) is System.Collections.ICollection { Count: 0 });
+    }
+
+    internal static string? Capture(IEnumerable<CardModel> cards, bool exactEndgame = false)
+    {
+        if ((!IsAuditedGameMvid(typeof(CardModel).Module.ModuleVersionId)
+            && !(exactEndgame && ExactEndgameHost.Game == typeof(CardModel).Module.ModuleVersionId))
             || EventFields.Any(field => field?.FieldType != typeof(Action))
             || TrackerNotification is null)
             return "card-event-layout";
@@ -48,6 +86,7 @@ internal static class PredictionCardCallbackAudit
 
         CombatStateTracker tracker = CombatManager.Instance.StateTracker;
         HashSet<CardModel> seen = new(ReferenceEqualityComparer.Instance);
+        bool? safeOverlay = null;
         foreach (CardModel card in cards)
         {
             if (!seen.Add(card))
@@ -62,18 +101,29 @@ internal static class PredictionCardCallbackAudit
                         && callback.Target?.GetType() == typeof(CombatStateTracker)
                         && callback.Method == TrackerNotification)
                         continue;
+                    if (CardDisplayType is not null && callback.Target?.GetType() == CardDisplayType)
+                    {
+                        if (field.Name == nameof(CardModel.AfflictionChanged) && callback.Method == AfflictionDisplay
+                            && !IsPatched(callback.Method) && (safeOverlay ??= IsSafeOverlay()))
+                            continue;
+                        if (field.Name == nameof(CardModel.EnchantmentChanged) && callback.Method == EnchantmentDisplay[0]
+                            && EnchantmentDisplay.All(method => method is not null && !IsPatched(method)))
+                            continue;
+                    }
                     if (HandCardHolderType is not null && HandCardFlash is not null
-                        && PredictionPlayerPotionCallbackAudit.IsAuditedGameMvid(HandCardHolderType.Module.ModuleVersionId)
+                        && (IsAuditedGameMvid(HandCardHolderType.Module.ModuleVersionId)
+                            || exactEndgame && HandCardHolderType.Module.ModuleVersionId == ExactEndgameHost.Game)
                         && callback.Target?.GetType() == HandCardHolderType
                         && callback.Method == HandCardFlash
                         && !IsPatched(HandCardFlash))
                         continue;
                     if (RitsuDebugPanelType is not null && RitsuPanelRefresh is not null
-                        && PredictionRitsuHealingAudit.IsAuditedRuntimeMvid(RitsuDebugPanelType.Module.ModuleVersionId)
+                        && (PredictionRitsuHealingAudit.IsAuditedRuntimeMvid(RitsuDebugPanelType.Module.ModuleVersionId)
+                            || exactEndgame && RitsuDebugPanelType.Module.ModuleVersionId == ExactEndgameHost.Runtime)
                         && callback.Target?.GetType() == RitsuDebugPanelType
                         && callback.Method == RitsuPanelRefresh
                         && !IsPatched(RitsuPanelRefresh)
-                        && PredictionHealthCallbackAudit.CaptureRitsuDebugPanel(callback.Target!) is null)
+                        && PredictionHealthCallbackAudit.CaptureRitsuDebugPanel(callback.Target!, exactEndgame) is null)
                         continue;
                     return "card-callback:" + field.Name + ":" + card.Id.Entry + ":"
                         + callback.Method.DeclaringType?.FullName + ":" + callback.Method.Name;

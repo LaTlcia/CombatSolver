@@ -35,7 +35,7 @@ internal static class CardOnPlayCompensationCatalog
         typeof(ToricToughness), typeof(Whirlwind), typeof(WroughtInWar),
         typeof(Abundance), typeof(Discovery), typeof(Quasar), typeof(Splash),
         typeof(SeekerStrike), typeof(TrueGrit), typeof(SecretWeapon), typeof(SecretTechnique), typeof(Wish),
-        typeof(Dredge), typeof(Prepared), typeof(Scavenge), typeof(Begone), typeof(Charge), typeof(Guards),
+        typeof(Dredge), typeof(Prepared), typeof(Scavenge), typeof(Begone), typeof(Charge), typeof(Florescence), typeof(Guards),
         typeof(DualWield), typeof(HiddenDaggers), typeof(Purity), typeof(Seance), typeof(Transfigure),
         typeof(Brand), typeof(Cleanse), typeof(Nightmare),
         typeof(Afterlife), typeof(Backflip), typeof(BladeOfInk), typeof(Bodyguard), typeof(Cleanse),

@@ -21,16 +21,19 @@ internal static partial class BeforeSideTurnStartMirrors
         registry.Register<Regalite>(ApplyRelic);
         registry.Register<Shuriken>(ApplyRelic);
         registry.Register<VelvetChoker>(ApplyRelic);
+        registry.Register<HappyFlower>(ApplyRelic);
+        registry.Register<FakeHappyFlower>(ApplyRelic);
         registry.Register<Pocketwatch>(ApplyRelic);
         registry.Register<BagOfMarbles>(ApplyRelic);
         registry.Register<CrackedCore>(ApplyRelic);
         registry.Register<MiniRegent>(ApplyRelic);
         registry.Register<RedMask>(ApplyRelic);
         registry.Register<PlatingPower>(ApplyPower);
-        registry.Register<YahPower>(ApplyPower);
+        registry.RegisterIgnored<YahPower>();
         registry.Register<LullabyPower>(ApplyPower);
         registry.Register<AggressionPower>(ApplyPower);
         registry.Register<HardenedShellPower>(ApplyPower);
+        registry.Register<TaintedPower>(ApplyPower);
         registry.Register<SlothPower>(ApplyPower);
         registry.Register<VoidFormPower>(ApplyPower);
         // 沿用覆盖目录的原版合同：演出/显示刷新没有预测状态写入。

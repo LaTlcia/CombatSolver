@@ -220,9 +220,8 @@ internal sealed partial class UnattendedTestRunner
                 var ledger = new CombatBugReportIssueLedger();
                 ledger.RecordFailure(CombatBugReportIssueKind.SearchFailure, new InvalidOperationException("wrapper", failure));
                 if (failure is IncompatibleGameplayModException || !ledger.RequiresPlayerUpload
-                    || !SolverController.FormatSearchFailureForTesting(failure, false)
-                        .Contains(SolverUiTokens.BugReportUploadInstruction, StringComparison.Ordinal))
-                    throw new InvalidOperationException("Native or runtime failure must retain its diagnostic upload prompt.");
+                    || ContainsUploadInstruction(SolverController.FormatSearchFailureForTesting(failure, false)))
+                    throw new InvalidOperationException("Local failure must retain its diagnostic classification without requesting an upload.");
                 if (failure is PlatformNotSupportedException
                     && ledger.Snapshot().Any(issue => issue.Kind == CombatBugReportIssueKind.UnsupportedCombatSemantic))
                     throw new InvalidOperationException("Platform failure was classified as a combat effect.");
@@ -252,8 +251,7 @@ internal sealed partial class UnattendedTestRunner
                 SolverController.FormatSearchFailureForTesting(wrapped, true),
             })
                 if (!text.Contains(expected, StringComparison.Ordinal)
-                    || text.Contains(SolverUiTokens.BugReportUploadInstruction, StringComparison.Ordinal)
-                    || text.Contains(SolverUiTokens.ParallelSearchFailureInstruction, StringComparison.Ordinal)
+                    || ContainsUploadInstruction(text)
                     || text.Contains(failure.Subject, StringComparison.Ordinal))
                     throw new InvalidOperationException($"Content mod prompt is incorrect: {language}.");
         }

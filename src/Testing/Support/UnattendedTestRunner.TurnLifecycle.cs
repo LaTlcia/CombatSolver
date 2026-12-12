@@ -347,7 +347,6 @@ internal sealed partial class UnattendedTestRunner
                          or GravityPower
                          or HatchPower
                          or HighVoltagePower
-                         or TaintedPower
                          or TerritorialPower
                          or ConsumingShadowPower
                          or DebilitatePower

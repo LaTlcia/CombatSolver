@@ -68,6 +68,12 @@ internal sealed partial class SimulatedCombatState
         RelicPredictionStateSupport.ResetBeforeSideTurnStart(simulator, relic);
         switch (relic)
         {
+            case HappyFlower or FakeHappyFlower:
+            {
+                int next = (GetStatefulRelicState(relic).Current + 1) % relic.DynamicVars["Turns"].IntValue;
+                SetStatefulRelicState(relic, new StatefulRelicState(next, next == 0 ? 1 : 0));
+                break;
+            }
             case Pocketwatch:
             {
                 StatefulRelicState state = GetStatefulRelicState(relic);
@@ -136,6 +142,14 @@ internal sealed partial class SimulatedCombatState
                 }
             }
         }
+    }
+
+    internal void GrantPendingFlowerEnergy(CombatPredictionSimulator simulator, RelicModel flower)
+    {
+        var state = GetStatefulRelicState(flower);
+        if (state.Previous == 0) return;
+        SetStatefulRelicState(flower, state with { Previous = 0 });
+        simulator.GainEnergy(flower.Owner, flower.DynamicVars.Energy.BaseValue);
     }
 
     public bool TriggerRelicsAfterPlayerTurnStart(
@@ -374,16 +388,6 @@ internal sealed partial class SimulatedCombatState
                         relic.Owner,
                         relic.DynamicVars.Forge.IntValue);
                     break;
-                case FakeHappyFlower:
-                case HappyFlower:
-                {
-                    StatefulRelicState state = GetStatefulRelicState(relic);
-                    int next = (state.Current + 1) % relic.DynamicVars["Turns"].IntValue;
-                    SetStatefulRelicState(relic, state with { Current = next });
-                    if (next == 0)
-                        simulator.GainEnergy(relic.Owner, relic.DynamicVars.Energy.BaseValue);
-                    break;
-                }
                 case InfusedCore when turn <= 1:
                     simulator.OrbChannel<LightningOrb>(
                         relic.Owner,

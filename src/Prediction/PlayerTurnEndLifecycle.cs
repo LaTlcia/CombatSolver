@@ -35,23 +35,40 @@ internal static class PlayerTurnEndLifecycle
         Player player,
         IReadOnlyList<Creature> participants)
     {
+        if (!BeginPhaseOne(simulator, combat, player, participants)) return false;
+        IReadOnlyList<Player> ending = combat.Players.Count == 1
+            ? combat.Players : participants.Where(c => c.Player != null).Select(c => c.Player!).ToArray();
+        foreach (var member in ending)
+        {
+            simulator.SimulateAutoPostPlay(member);
+            if (simulator.HasPendingChoice) return false;
+        }
+        return FinishPhaseOne(simulator, combat, participants, ending);
+    }
+
+    internal static bool BeginPhaseOne(CombatPredictionSimulator simulator, SimulatedCombatState combat,
+        Player player, IReadOnlyList<Creature> participants)
+    {
         simulator.State.GetPlayerCombatState(player).Phase = PlayerTurnPhase.End;
         EndTurnPowerSupport.TriggerVeryEarly(combat, participants);
-        if (combat.HasPendingChoice)
-            return false;
+        if (combat.HasPendingChoice) return false;
         TurnStartRelicSupport.TriggerBeforeSideTurnEnd(simulator, combat, participants);
-        if (combat.HasPendingChoice)
-            return false;
-        if (!simulator.SimulateEndPlayerTurnBeforeOrbPassives(combat.GetPlayerTurnNumber(player)))
-            return false;
-        if (simulator.IsOverOrEnding)
-            return true;
-        if (!OrbLifecycleSupport.TriggerBeforeTurnEnd(simulator, combat, player)
-            || combat.HasPendingChoice
-            || !simulator.SimulateEndPlayerTurnAfterOrbPassives(combat.GetPlayerTurnNumber(player)))
+        return !combat.HasPendingChoice;
+    }
+
+    internal static bool FinishPhaseOne(CombatPredictionSimulator simulator, SimulatedCombatState combat,
+        IReadOnlyList<Creature> participants, IReadOnlyList<Player> ending)
+    {
+        int turn = combat.GetPlayerTurnNumber(ending[0]);
+        if (!simulator.SimulateBeforeSideTurnEnd(turn, ending)) return false;
+        if (simulator.IsOverOrEnding) return true;
+        // Native DoTurnEnd runs each seat's orbs immediately before that seat's hand.
+        foreach (var member in ending)
         {
-            return false;
+            if (!OrbLifecycleSupport.TriggerBeforeTurnEnd(simulator, combat, member) || combat.HasPendingChoice ||
+                !simulator.DoTurnEnd(member)) return false;
         }
+        simulator.CheckWinCondition(turn);
         CorePowerSupport.CompletePlayerEarlySideTurnEndEffects(combat, participants);
         return !combat.HasPendingChoice;
     }

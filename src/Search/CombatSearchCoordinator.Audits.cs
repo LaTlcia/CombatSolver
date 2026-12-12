@@ -6,6 +6,20 @@ namespace CombatSolver;
 
 internal static partial class CombatSearchCoordinator
 {
+    private static int SmartPotionHpRequired(
+        CombatRootSnapshot root,
+        SearchPolicySnapshot policy,
+        SolverResult result)
+    {
+        ForcedPotionUseEvaluation forced = policy.PotionStrategy.EvaluateForcedUses(
+            result.PotionUses);
+        int ambergrisCount = result.BestNode.Actions.Count(PotionUsePolicy.IsExplicitAmbergris) - forced.ForcedAmbergrisCount;
+        return PotionUsePolicy.SmartRoutePrice(
+            Math.Max(0, result.PotionStrategicCostByTurn.Values.Sum() - forced.ForcedStrategicHpCost),
+            result.ExplicitPotionCount - forced.ForcedUseCount, root.PotionRewardOutlook.ReplacementHpCredit,
+            ambergrisCount, root.InitialPlayerMaxHp, StrategicBossHpRelief(root, policy));
+    }
+
     private static SolverResult RunSupplementalAudits(
         SearchPassContext context,
         SolverResult primary,

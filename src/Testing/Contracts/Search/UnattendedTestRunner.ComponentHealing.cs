@@ -17,7 +17,7 @@ namespace CombatSolver;
 
 internal sealed partial class UnattendedTestRunner
 {
-    private async Task AssertComponentHealingAsync(CombatState live, Player player)
+    private async Task AssertComponentHealingAsync(CombatState live, Player player, bool offline = false)
     {
         foreach (RelicModel relic in player.Relics.ToArray())
             if (relic is not BurningBlood) await RelicCmd.Remove(relic);
@@ -97,8 +97,11 @@ internal sealed partial class UnattendedTestRunner
         if (Bound(first) != 6 || Bound(both) != 6 || Bound(both.Fork()) != 6)
             throw new InvalidOperationException("Native generated closure or shuffle lost its bound.");
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-        using var session = NativeChoiceRuntime.Begin(live, player, "test:component-healing");
-        session.SetPlanAndStartDriving(NGame.Instance!, [selected], deadline.Token);
+        // Offline combat has no scene tree. Supply the same chosen card to the native test selector.
+        using var selector = offline ? MegaCrit.Sts2.Core.CardSelection.CardSelectorStack.SetTestSelector(
+            new UnattendedCardSelector([selected.Cards.Single().CardId])) : null;
+        using var session = offline ? null : NativeChoiceRuntime.Begin(live, player, "test:component-healing");
+        session?.SetPlanAndStartDriving(NGame.Instance!, [selected], deadline.Token);
         foreach (var (slot, expectedSim) in new[] { (0, first), (1, both) })
         {
             PotionModel potion = player.GetPotionAtSlotIndex(slot)!;
@@ -106,7 +109,7 @@ internal sealed partial class UnattendedTestRunner
                 queued => queued is UsePotionAction use && use.PotionIndex == (uint)slot
                     && ReferenceEquals(use.Player, player),
                 () => potion.EnqueueManualUse(player.Creature), deadline.Token);
-            if (slot == 0)
+            if (slot == 0 && session != null)
                 await session.AwaitProducerAndCompleteAsync(action.CompletionTask).WaitAsync(deadline.Token);
             else await action.CompletionTask.WaitAsync(deadline.Token);
             string expected = ContinuationStamp.CapturePredicted(player, expectedSim, root.StartTurnNumber,

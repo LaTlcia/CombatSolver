@@ -2,7 +2,7 @@ using Godot;
 
 namespace CombatSolver;
 
-internal readonly record struct SolverActionBarState(bool Collapsed, bool Searching, bool ShowAdopt, bool ShowFreeze);
+internal readonly record struct SolverActionBarState(bool Collapsed, bool Searching, bool Refining, bool ShowAdopt, bool ShowFreeze, bool Team = false);
 
 // Owns layout only. The overlay retains command bindings and capability checks.
 internal sealed partial class SolverActionBar : VBoxContainer
@@ -52,14 +52,17 @@ internal sealed partial class SolverActionBar : VBoxContainer
         AddChild(_memoryRow);
     }
 
+    internal void AddTeamSharing(Control buttons) => _actions.AddChild(buttons);
+
     public void Refresh(SolverActionBarState state)
     {
-        _recalculate.Visible = !state.Searching;
-        _stop.Visible = state.Searching;
+        _recalculate.Visible = state.Team || !state.Searching;
+        _fullAuto.Visible = !state.Team;
+        _stop.Visible = state.Searching || state.Refining;
         _adopt.Visible = state.ShowAdopt;
         _freeze.Visible = !state.Searching && state.ShowFreeze;
-        _execute.Visible = !state.Searching;
-        _autoStart.Visible = !state.Collapsed;
+        _execute.Visible = !state.Team && !state.Searching;
+        _autoStart.Visible = !state.Team && !state.Collapsed;
         _memoryRow.Visible = !state.Collapsed;
         _memory.Visible = !state.Collapsed;
     }
@@ -72,6 +75,7 @@ internal sealed partial class SolverActionBar : VBoxContainer
         {
             foreach (bool collapsed in new[] { false, true })
             foreach (bool searching in new[] { false, true })
+            foreach (bool refining in new[] { false, true })
             foreach (bool adopt in new[] { false, true })
             foreach (bool freeze in new[] { false, true })
             foreach (bool adoptDisabled in new[] { false, true })
@@ -79,8 +83,8 @@ internal sealed partial class SolverActionBar : VBoxContainer
             {
                 _adopt.Disabled = adoptDisabled;
                 _execute.Disabled = executeDisabled;
-                Refresh(new SolverActionBarState(collapsed, searching, adopt, freeze));
-                if (_stop.Visible != searching || _recalculate.Visible == searching
+                Refresh(new SolverActionBarState(collapsed, searching, refining, adopt, freeze));
+                if (_stop.Visible != (searching || refining) || _recalculate.Visible == searching
                     || _adopt.Visible != adopt
                     || _adopt.Disabled != adoptDisabled
                     || _execute.Disabled != executeDisabled

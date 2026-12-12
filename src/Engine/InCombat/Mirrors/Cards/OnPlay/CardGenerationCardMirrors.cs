@@ -170,7 +170,7 @@ internal static class CardGenerationCardMirrors
                         int before = combat.GetAmount<ImprovementPower>(card.Owner.Creature);
                         effects.ApplyPower(typeof(ImprovementPower), card.Owner.Creature, 1, card.Owner.Creature);
                         if (combat.GetAmount<ImprovementPower>(card.Owner.Creature) > before)
-                            combat.RecordMadScienceGrowthReward();
+                            combat.RecordMadScienceGrowthReward(card.Owner);
                         break;
                     }
                 }

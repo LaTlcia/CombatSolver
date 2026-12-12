@@ -28,7 +28,7 @@ internal sealed partial class UnattendedTestRunner
         string before = ContinuationStamp.CaptureLive(live).StateText;
         var damage = BattleDamageTracker.Observe(live);
         var names = SolverDisplayNames.Capture(live);
-        var policy = SolverController.CaptureSearchPolicy(SolverSettings.Capture(), live, false, null) with
+        var policy = CaptureIncumbentTestPolicy(live) with
         {
             FixedBudget = true, VerifyIncrementalSearch = true, MaxDegreeOfParallelism = 2,
             DetailedDiagnostics = false, MeasurePhasePerformance = false,

@@ -114,7 +114,7 @@ internal static class DeathPowerSupport
         combat.RecoverStolenResources(simulator, dead);
         if (simulator.HasPendingChoice)
             return false;
-        combat.RemovePowersAfterDeath(dead);
+        if (!simulator.State.GetCreature(dead).DefersDeathCleanup) combat.RemovePowersAfterDeath(dead);
         combat.CompleteDeathPhase(dead);
         return true;
     }

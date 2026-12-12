@@ -14,7 +14,10 @@ internal readonly record struct LiveEndTurnRiskProjection(
     int HpAfter,
     int HpLost,
     bool PlayerDead,
-    string MonsterMoves);
+    string MonsterMoves)
+{
+    internal HopperTheftForecast? HopperForecast { get; init; }
+}
 
 internal static class LiveEndTurnRiskEvaluator
 {
@@ -160,23 +163,6 @@ internal static class LiveEndTurnRiskEvaluator
             moves.Add(move);
             if (combat.ConsumeStunNextMove(actingEnemy))
                 continue;
-            if (combat.TryConsumeForcedMonsterMove(actingEnemy, out string forcedMove, out int forcedDamage))
-            {
-                if (forcedMove == "EXPLODE_MOVE")
-                {
-                    MonsterMoveSemantics.DamagePlayer(
-                        simulator,
-                        combat,
-                        move.Owner,
-                        player.Creature,
-                        forcedDamage);
-                    if (combat.HasPendingChoice)
-                        return BuildProjection(hpBefore, simulatedPlayer, moves);
-                }
-                if (simulatedPlayer.IsDead)
-                    break;
-                continue;
-            }
             bool playerDied = MonsterMoveSemantics.ApplyForecastMove(
                     simulator,
                     combat,
@@ -203,7 +189,8 @@ internal static class LiveEndTurnRiskEvaluator
                 combat.GetCumulativeHpLost(player.Creature),
                 simulatedPlayer.IsDead,
                 string.Join(',', moves.Select(move =>
-                    $"{move.Owner.Monster?.Id.Entry ?? "?"}:{move.Move.Id}")));
+                    $"{move.Owner.Monster?.Id.Entry ?? "?"}:{move.Move.Id}")))
+                { HopperForecast = HopperTheftForecast.FromBranch(simulator) };
         }
     }
 }

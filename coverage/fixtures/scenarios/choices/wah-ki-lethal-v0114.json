@@ -1,0 +1,16 @@
+{
+  "scenarioId": "WAH-KI-LETHAL-114",
+  "characterId": "FOOL",
+  "encounterId": "FUZZY_WURM_CRAWLER_WEAK",
+  "enemyCurrentHp": 3,
+  "initialPlayerEnergy": 3,
+  "clearPlayerPiles": true,
+  "clearAllPowers": true,
+  "cards": [
+    { "cardId": "WAH_KI", "pile": "Hand" },
+    { "cardId": "STRIKE_FOOL", "pile": "Discard" },
+    { "cardId": "DEFEND_FOOL", "pile": "Discard" }
+  ],
+  "timeoutSeconds": 60,
+  "exitOnComplete": true
+}

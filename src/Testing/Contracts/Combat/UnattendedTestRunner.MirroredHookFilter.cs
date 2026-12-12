@@ -44,6 +44,8 @@ internal sealed partial class UnattendedTestRunner
                     nameof(AbstractModel.AfterArrowImpaled),
                     nameof(AbstractModel.AfterArrowDislodged),
                     nameof(AbstractModel.ModifyPreBlockDamageTarget),
+                    nameof(AbstractModel.ModifyUnblockedDamageTarget),
+                    nameof(AbstractModel.AfterModifyingHpLostBeforeOsty),
                     nameof(AbstractModel.ModifyDamageMultiplicativeLate),
                 ],
                 _ => [name],
@@ -296,6 +298,10 @@ internal sealed partial class UnattendedTestRunner
         AssertKeywordSets(parent, card, ethereal: true);
 
         MethodInfo hook = typeof(Hook).GetMethod(nameof(Hook.ModifyKeywordsInCombat))!;
+        var before = ContinuationStamp.CaptureLive(live);
+        if (MirroredHookListenerFilter.CaptureLivePatchStamp() != null
+            || before.StateText.Contains(";hook_projection_patches=", StringComparison.Ordinal))
+            throw new InvalidOperationException("A query-only keyword scope changed the native replay root.");
         MethodInfo prefix = typeof(UnattendedTestRunner).GetMethod(
             nameof(HookFilterNativeKeywordPrefix), BindingFlags.Static | BindingFlags.NonPublic)!;
         Harmony harmony = new("CombatSolver.Tests.NativeKeywordGuard");
@@ -305,7 +311,11 @@ internal sealed partial class UnattendedTestRunner
             AbstractModel[] source = [ModelDb.Card<StrikeIronclad>()];
             if (!ReferenceEquals(source, MirroredHookListenerFilter.Capture().Filter(source)))
                 throw new InvalidOperationException("Patched native keyword Hook retained the no-op guard.");
-            CombatPredictionSimulator patched = CombatRootSnapshot.Capture(live).ForkSimulator();
+            var patchedRoot = CombatRootSnapshot.Capture(live);
+            if (!patchedRoot.ContinuationStamp.HasUnrestoredHookPatches(before)
+                || !ContinuationStamp.CaptureLive(live).HasUnrestoredHookPatches(before))
+                throw new InvalidOperationException("An extra keyword patch did not invalidate the replay root.");
+            CombatPredictionSimulator patched = patchedRoot.ForkSimulator();
             PredictedCard patchedCard = PredictedCard.Create(ModelDb.Card<StrikeIronclad>(), player);
             patched.AddToPile(patchedCard, PileType.Hand);
             if (!patchedCard.HasKeyword(patched.State, CardKeyword.Exhaust))
@@ -315,7 +325,8 @@ internal sealed partial class UnattendedTestRunner
         {
             harmony.Unpatch(hook, prefix);
         }
-        if (MirroredHookListenerFilter.Capture().Filter([ModelDb.Card<StrikeIronclad>()]).Count != 0)
+        if (MirroredHookListenerFilter.Capture().Filter([ModelDb.Card<StrikeIronclad>()]).Count != 0
+            || ContinuationStamp.CaptureLive(live) != before)
             throw new InvalidOperationException("Native keyword patch removal did not restore filtering.");
     }
 

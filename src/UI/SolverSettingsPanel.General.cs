@@ -15,15 +15,16 @@ internal sealed partial class SolverSettingsPanel
     private OptionButton _actTransitionBossHpStrategy = null!;
     private OptionButton _finalBossHpStrategy = null!;
     private LineEdit _acceptableBattleHpLoss = null!;
-    private OptionButton _searchCompletionNotificationPolicy = null!;
+    private OptionButton? _searchCompletionNotificationPolicy;
     private OptionButton _overlayTheme = null!;
     private HSlider _overlayOpacity = null!;
     private Label _overlayOpacityValue = null!;
 
     internal bool SearchCompletionNotificationSettingsConfiguredForTesting
-        => _searchCompletionNotificationPolicy.GetItemId(
-               _searchCompletionNotificationPolicy.Selected)
-           == (int)ResolveSearchCompletionNotificationPolicy(SolverSettings.Current);
+        => OperatingSystem.IsWindows()
+            ? _searchCompletionNotificationPolicy != null
+                && SelectedSearchCompletionNotificationPolicy() == ResolveSearchCompletionNotificationPolicy(SolverSettings.Current)
+            : _searchCompletionNotificationPolicy == null;
 
     internal bool VisualSettingsConfiguredForTesting
         => _overlayTheme.GetItemId(_overlayTheme.Selected) == (int)SolverSettings.Current.OverlayTheme
@@ -67,10 +68,15 @@ internal sealed partial class SolverSettingsPanel
     }
 
     internal bool AcceptableBattleHpLossSettingsConfiguredForTesting
+#if OFFLINE_SEARCH_EXPERIMENTS
         => _acceptableBattleHpLoss.Text == SolverSettings.Current.AcceptableBattleHpLoss.ToString(CultureInfo.InvariantCulture);
+#else
+        => _acceptableBattleHpLoss == null;
+#endif
 
     internal bool ExerciseThresholdOutsideClickForTesting()
     {
+#if OFFLINE_SEARCH_EXPERIMENTS
         SettingsPage previousPage = _activePage;
         if (!TrySelectPage(SettingsPage.Performance))
             throw new InvalidOperationException("Cannot open performance settings for threshold input.");
@@ -84,6 +90,9 @@ internal sealed partial class SolverSettingsPanel
                 && !_acceptableBattleHpLoss.HasFocus() && SolverSettings.Current.AcceptableBattleHpLoss == 19;
         }
         finally { TrySelectPage(previousPage); }
+#else
+        return AcceptableBattleHpLossSettingsConfiguredForTesting;
+#endif
     }
 
     private LineEdit CreateAcceptableBattleHpLossInput()
@@ -135,6 +144,7 @@ internal sealed partial class SolverSettingsPanel
 
     internal bool ExerciseSearchCompletionNotificationPolicyForTesting()
     {
+        if (!OperatingSystem.IsWindows()) return _searchCompletionNotificationPolicy == null;
         SolverSettingsData original = SolverSettings.Current;
         try
         {
@@ -258,11 +268,23 @@ internal sealed partial class SolverSettingsPanel
             SolverText.Get("覆盖层透明度"),
             CreateOverlayOpacityInput(),
             SolverText.Get("调整整个求解器覆盖层的透明度，范围为 25%–100%，立即生效。"));
-        _searchCompletionNotificationPolicy = CreateSearchCompletionNotificationPolicyInput();
-        AddBasicRow(interfaceGrid, SolverText.Get("搜索结束通知"), _searchCompletionNotificationPolicy,
-            SolverText.Get("搜索成功、失败、停止或结果过期时发送 Windows 系统通知和提示音。可关闭、仅在游戏不处于前台时通知，或始终通知；其他平台不会调用 Windows 接口。"));
-        AddSettingsSection(content, SolverText.Get("显示与通知"),
-            SolverText.Get("设置主题、透明度与系统通知。"), interfaceGrid);
+        if (OperatingSystem.IsWindows())
+        {
+            _searchCompletionNotificationPolicy = CreateSearchCompletionNotificationPolicyInput();
+            AddBasicRow(interfaceGrid, SolverText.Get("搜索结束通知"), _searchCompletionNotificationPolicy,
+                SolverText.Get("搜索成功、失败、停止或结果过期时发送 Windows 系统通知和提示音。可关闭、仅在游戏不处于前台时通知，或始终通知；其他平台不会调用 Windows 接口。"));
+        }
+        AddSettingsSection(content, OperatingSystem.IsWindows() ? SolverText.Get("显示与通知") : SolverText.Get("显示"),
+            OperatingSystem.IsWindows() ? SolverText.Get("设置主题、透明度与系统通知。") : string.Empty, interfaceGrid);
+        if (SolverSettings.OnlineFeaturesEnabled)
+            AddOnlineStatisticsSection(content);
+        else
+            AddSettingsSection(content, SolverText.Get("本地日志"), string.Empty, CreateDiagnosticSettingsGrid());
+        return CreatePageScroll(content);
+    }
+
+    private void AddOnlineStatisticsSection(VBoxContainer content)
+    {
         GridContainer statisticsGrid = CreateSettingsGrid();
         CheckButton statistics = CreateToggle();
         _reloadInputs.Add(data => statistics.SetPressedNoSignal(data.OnlineStatisticsEnabled));
@@ -279,7 +301,6 @@ internal sealed partial class SolverSettingsPanel
             SolverText.Get("每 30 秒发送在线状态，并同步本档案的跑局统计；符合条件的进阶 10 第三幕 Boss 无伤路线会上传到私用录像库。关闭后停止上传、清除待上传录像包，并最迟 90 秒从在线列表移除。"));
         AddSettingsSection(content, SolverText.Get("在线统计"),
             SolverText.Get("管理在线状态和跑局统计的自动上传。"), statisticsGrid);
-        return CreatePageScroll(content);
     }
 
     private void ReloadGeneralPage(SolverSettingsData data)
@@ -473,7 +494,7 @@ internal sealed partial class SolverSettingsPanel
     }
 
     private SearchCompletionNotificationPolicy SelectedSearchCompletionNotificationPolicy()
-        => (SearchCompletionNotificationPolicy)_searchCompletionNotificationPolicy.GetItemId(
+        => (SearchCompletionNotificationPolicy)_searchCompletionNotificationPolicy!.GetItemId(
             _searchCompletionNotificationPolicy.Selected);
 
     private enum SearchCompletionNotificationPolicy

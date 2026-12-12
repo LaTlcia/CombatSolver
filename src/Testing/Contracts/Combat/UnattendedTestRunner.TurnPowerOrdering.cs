@@ -51,7 +51,7 @@ internal sealed partial class UnattendedTestRunner
         var endingShadow = (SimulatedCombatState)ending.State.CombatState;
         if (!CorePowerSupport.TriggerEnemySideTurnEndEffects(ending, endingShadow, [enemy]))
             throw new InvalidOperationException("Enemy early effects suspended.");
-        await Hook.BeforeSideTurnEnd(combat, CombatSide.Enemy, [enemy]);
+        await Hook.BeforeSideTurnEnd(combat, CombatSide.Enemy, [enemy], beforeWaitingForChoices: null);
         await Hook.AfterSideTurnEnd(combat, CombatSide.Enemy, [enemy]);
         AssertSnapshotEqual(CaptureSimulated(ending, endingShadow, player, enemy),
             CaptureActual(combat, player, enemy), _request.ScenarioId, "RegenBeforeDoom");
@@ -91,7 +91,7 @@ internal sealed partial class UnattendedTestRunner
             throw new InvalidOperationException("Retained block fixture suspended.");
         if (!CorePowerSupport.ApplyEnemyDeathPowers(simulator, shadow, shadow.KnownEnemies, new HashSet<uint>()))
             throw new InvalidOperationException("Retained block death cleanup suspended.");
-        await Hook.BeforeSideTurnEnd(combat, CombatSide.Enemy, [enemy]);
+        await Hook.BeforeSideTurnEnd(combat, CombatSide.Enemy, [enemy], beforeWaitingForChoices: null);
         await Hook.AfterSideTurnEnd(combat, CombatSide.Enemy, [enemy]);
         foreach (var creature in combat.Enemies)
             AssertSnapshotEqual(CaptureSimulated(simulator, shadow, player, creature),

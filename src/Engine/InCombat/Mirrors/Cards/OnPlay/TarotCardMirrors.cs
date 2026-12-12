@@ -54,7 +54,6 @@ internal static class TarotCardMirrors
                 {
                     var selected = c.OwnerState.Hand.Cards.Where(candidate => !candidate.HasKeyword(c.State, CardKeyword.Unplayable))
                         .ToList().StableShuffle(c.Rng.CombatCardSelection, sim).FirstOrDefault();
-                    selected ??= c.OwnerState.Hand.Cards.ToList().StableShuffle(c.Rng.CombatCardSelection, sim).FirstOrDefault();
                     if (selected is null) continue;
                     sim.AutoPlay(selected, nestedChoiceSourceId: card.Id.Entry);
                     if (sim.HasPendingChoice) return;
@@ -66,13 +65,9 @@ internal static class TarotCardMirrors
                 if (!sim.HasPendingChoice) combat.Apply<ExtraTurnPower>(owner.Creature, 1, owner.Creature);
                 break;
             case TheHierophant:
-                foreach (var generated in sim.GetDistinctUnlockedColorlessForCombat(owner, card.DynamicVars.Cards.IntValue,
-                             c.Rng.CombatCardGeneration, c.CardMultiplayerConstraint).ToArray())
-                {
-                    generated.MutablePreview.EnergyCost.AddThisTurnOrUntilPlayed(-1);
-                    sim.AddGeneratedCardToCombat(generated, PileType.Hand, owner);
-                    if (sim.HasPendingChoice) return;
-                }
+                var colorless = sim.GetDistinctUnlockedColorlessForCombat(owner, card.DynamicVars.Cards.IntValue,
+                    c.Rng.CombatCardGeneration, c.CardMultiplayerConstraint).ToArray();
+                sim.AddGeneratedCardsToCombat(colorless, PileType.Hand, owner);
                 break;
             case TheLovers:
                 var loversCards = combat.OtherCharacterCards(owner).GetForCombat(owner,
@@ -102,7 +97,8 @@ internal static class TarotCardMirrors
                 sim.Draw(owner, card.DynamicVars.Cards.IntValue);
                 if (sim.HasPendingChoice) return;
                 sim.GainEnergy(owner, card.DynamicVars.Energy.IntValue);
-                if (!sim.HasPendingChoice) sim.CreateAndAddGeneratedCardsToCombat<Soot>(owner, PileType.Discard, 1, owner);
+                for (int i = 0; i < 2 && !sim.HasPendingChoice; i++)
+                    sim.AddToCombat<Soot>(owner.Creature, PileType.Draw, 1, owner, CardPilePosition.Random);
                 break;
             case TheWorld:
                 int count = Math.Max(0, Math.Min(card.DynamicVars.Cards.IntValue, sim.GetMaxHandSize(owner) - c.OwnerState.Hand.Cards.Count));

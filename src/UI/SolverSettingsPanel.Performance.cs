@@ -112,15 +112,14 @@ internal sealed partial class SolverSettingsPanel
                    && roundTripped.UseEarlyTurnExploration
                    && !roundTripped.EnableNoGcRegion
                    && roundTripped.NoGcRegionBudgetGigabytes == 64d
+                   && SearchResourceControlsMatchSettings(preset)
                    && CommitPending()
                    && SolverSettings.ResolvePerformancePreset(SolverSettings.Current)
                    == SolverPerformancePreset.High
                    && SolverSettings.Current.UseBeamWidthPortfolio
-                   && _beamWidthPortfolioEnabled.ButtonPressed
                    && SolverSettings.Current.UseNoveltyPortfolio
-                   && _noveltyPortfolioEnabled.ButtonPressed
                    && SolverSettings.Current.UseEarlyTurnExploration
-                   && _earlyTurnExplorationEnabled.ButtonPressed
+                   && BeamWidthPortfolioControlConfiguredForTesting
                    && !SolverSettings.Current.EnableNoGcRegion
                    && SolverSettings.Current.NoGcRegionBudgetGigabytes == 64d
                    && !_noGcRegionBudget.Editable;
@@ -138,6 +137,17 @@ internal sealed partial class SolverSettingsPanel
         GridContainer budgetGrid = CreateSettingsGrid();
         _performancePreset = CreatePerformancePresetInput();
         AddBasicRow(budgetGrid, SolverText.Get("性能预设"), _performancePreset);
+        AddSearchResourceSettings(budgetGrid);
+        AddDoubleRow(
+            budgetGrid,
+            SolverText.Get("每次搜索时间上限（秒）"),
+            data => SolverSettings.ResolvePerformanceValues(data).Profile.SoftTimeBudgetMilliseconds / 1000d,
+            (data, value) => SolverSettings.ApplyPerformancePreset(data, SolverPerformancePreset.Custom)
+                with { SearchTimeLimitSeconds = value },
+            0.1d,
+            600d,
+            SolverText.Get("可输入 0.1–600 秒。首次搜索和自动换种重试共用这段时间及节点额度；找到胜路后可立即采用。后续搜索由后台模式控制，手动重新计算会刷新种子和预算。"));
+#if OFFLINE_SEARCH_EXPERIMENTS
         _beamWidthPortfolioEnabled = CreateToggle();
         _reloadInputs.Add(data =>
             _beamWidthPortfolioEnabled.ButtonPressed = data.UseBeamWidthPortfolio);
@@ -197,12 +207,13 @@ internal sealed partial class SolverSettingsPanel
             budgetGrid,
             SolverText.Get("搜索并行度"),
             CreateSearchParallelismInput(),
-            SolverText.Get("关闭时使用单线程搜索；2–16 是并行上限，实际并发还会受可独立分支数和内存安全准入限制，因此 CPU 不一定满载。提高可能加快大型搜索，也会增加 CPU、峰值内存和帧率压力；超过物理核心数通常只有小幅收益。默认按可用逻辑处理器选择：16 个及以上用 8 线程，4–15 个用 4 线程，2–3 个用 2 线程，其余用单线程；遇到疑似并行问题时请先上传问题包，再切换为关闭。"));
+            SolverText.Get("关闭时使用单线程搜索；2–16 是并行上限，实际并发还会受可独立分支数和内存安全准入限制，因此 CPU 不一定满载。提高可能加快大型搜索，也会增加 CPU、峰值内存和帧率压力；超过物理核心数通常只有小幅收益。默认按可用逻辑处理器选择：16 个及以上用 8 线程，4–15 个用 4 线程，2–3 个用 2 线程，其余用单线程。"));
+#endif
         _noGcRegionEnabled = CreateToggle();
         _noGcRegionEnabled.Disabled = !SearchGcPolicy.NoGcRegionSupported
             || RuntimeGcProfile.Current.IsActive;
         AddSettingsSection(content, SolverText.Get("搜索预算"),
-            SolverText.Get("选择性能预设与并行度；详细参数可在下方展开。"), budgetGrid);
+            SolverText.Get("选择预设或直接输入时间上限，修改后下次搜索生效。"), budgetGrid);
         GridContainer memoryGrid = CreateSettingsGrid();
         CheckButton automaticGc = CreateToggle();
         _reloadInputs.Add(data => automaticGc.ButtonPressed = data.AutoConfigureServerGc);
@@ -244,6 +255,7 @@ internal sealed partial class SolverSettingsPanel
             SolverText.Get("暂缓回收的额度上限（GB）"),
             _noGcRegionBudget,
             SolverText.Get("仅在“搜索时暂缓内存回收”启用时生效。指定求解器在搜索期间暂缓回收的内存配额上限（默认 16 GB），并非游戏的常驻内存或整机内存上限。系统可用内存不足时会自动下调。调高可减少长时间搜索中的整理停顿，但会大幅增加内存占用；多核内存回收生效时此项不生效。"));
+#if OFFLINE_SEARCH_EXPERIMENTS
         GridContainer stopGrid = CreateSettingsGrid();
         _acceptableBattleHpLoss = CreateAcceptableBattleHpLossInput();
         CheckButton stopAtHpTarget = CreateToggle();
@@ -260,9 +272,13 @@ internal sealed partial class SolverSettingsPanel
             SolverText.Get("默认 0，即零损。启用上方开关后，找到预计整场扣血不超过此值的完整胜利路线就停止搜索；仅保存成长额度而本场没有对应卡牌时仍可早停。"));
         AddSettingsSection(content, SolverText.Get("搜索停止条件"),
             SolverText.Get("战损阈值按整场累计扣血计算，下次搜索生效。"), stopGrid);
-        string memoryDescription = SolverText.Get("推荐使用多核内存回收（默认开启）：大幅降低内存占用并加速复杂搜索。若未生效，则备用下方的暂缓回收策略。主界面内存条右侧可随时手动释放内存。");
+#endif
+        string memoryDescription = SolverText.Get("多核内存回收在重启游戏后生效。");
+        if (OperatingSystem.IsWindows())
+            memoryDescription += " " + SolverText.Get("可在主界面内存条右侧手动释放内存。");
         AddSettingsSection(content, SolverText.Get("内存管理"), memoryDescription, memoryGrid);
 
+        AddHardwareControls(content);
         _advancedParametersToggle = SolverUiTokens.CreateButton(
             SolverText.Get("展开自定义参数"),
             SolverButtonStyle.Secondary);
@@ -282,14 +298,7 @@ internal sealed partial class SolverSettingsPanel
         searchGrid.AddThemeConstantOverride("v_separation", SolverUiTokens.Spacing.Sm);
         AddGridHeader(searchGrid, SolverText.Get("配置项"));
         AddGridHeader(searchGrid, SolverText.Get("搜索预算"));
-        AddDoubleRow(
-            searchGrid,
-            SolverText.Get("时间上限（秒）"),
-            data => SolverSettings.ResolvePerformanceValues(data).Profile.SoftTimeBudgetMilliseconds / 1000d,
-            (data, value) => AsCustomPerformance(data with { SearchTimeLimitSeconds = value }),
-            0.1d,
-            600d,
-            SolverText.Get("搜索使用一套时间预算，期间持续更新当前最好路线；达到停止条件时提前结束。"));
+#if OFFLINE_SEARCH_EXPERIMENTS
         AddIntRow(
             searchGrid,
             SolverText.Get("Beam 宽度"),
@@ -298,6 +307,7 @@ internal sealed partial class SolverSettingsPanel
             1,
             512,
             SolverText.Get("每层保留的候选路线数量。提高后更不容易过早淘汰好路线，但会明显增加计算量和内存占用。"));
+#endif
         AddIntRow(
             searchGrid,
             SolverText.Get("节点上限"),
@@ -306,6 +316,7 @@ internal sealed partial class SolverSettingsPanel
             100,
             null,
             SolverText.Get("单次搜索最多展开的状态数量。自定义数值不设额外上限；提高后搜索范围更大，也会增加耗时和内存占用。"));
+#if OFFLINE_SEARCH_EXPERIMENTS
         AddIntRow(
             searchGrid,
             SolverText.Get("单节点出牌分支"),
@@ -314,12 +325,15 @@ internal sealed partial class SolverSettingsPanel
             1,
             100,
             SolverText.Get("每个状态最多继续尝试的出牌动作数量。提高后能覆盖更多出牌顺序，但会放大后续搜索量。"));
+#endif
+        AddSharedCardChoiceLimits(searchGrid);
         advanced.AddChild(searchGrid);
         Label hint = SolverUiTokens.CreateLabel(
-            SolverText.Get("修改任一数值后，性能预设会切换为自定义。"),
+            SolverText.Get("修改上方预算后，性能预设会切换为自定义。"),
             SolverUiTokens.Type.Caption,
             SolverUiTokens.Palette.TextMuted);
         advanced.AddChild(hint);
+        AddTeamSearchSettings(advanced);
         _advancedParameters = advanced;
         content.AddChild(_advancedParameters);
         return CreatePageScroll(content);
@@ -340,6 +354,7 @@ internal sealed partial class SolverSettingsPanel
                 && SearchGcPolicy.NoGcRegionSupported);
 
     internal bool BeamWidthPortfolioControlConfiguredForTesting
+#if OFFLINE_SEARCH_EXPERIMENTS
         => _performancePage.IsAncestorOf(_beamWidthPortfolioEnabled)
            && _beamWidthPortfolioEnabled.ButtonPressed == SolverSettings.Current.UseBeamWidthPortfolio
            && _performancePage.IsAncestorOf(_noveltyPortfolioEnabled)
@@ -347,14 +362,17 @@ internal sealed partial class SolverSettingsPanel
            && _performancePage.IsAncestorOf(_earlyTurnExplorationEnabled)
            && _earlyTurnExplorationEnabled.ButtonPressed
                == SolverSettings.Current.UseEarlyTurnExploration;
+#else
+        => _beamWidthPortfolioEnabled == null && _noveltyPortfolioEnabled == null
+           && _earlyTurnExplorationEnabled == null;
+#endif
 
     private void ReloadPerformancePage(SolverSettingsData data)
     {
+        _hardwareMode.Select(_hardwareMode.GetItemIndex((int)data.HardwareAcceleration));
+        RefreshHardware();
         SolverPerformancePreset preset = SolverSettings.ResolvePerformancePreset(data);
         _performancePreset.Selected = _performancePreset.GetItemIndex((int)preset);
-        _beamWidthPortfolioEnabled.ButtonPressed = data.UseBeamWidthPortfolio;
-        _noveltyPortfolioEnabled.ButtonPressed = data.UseNoveltyPortfolio;
-        _earlyTurnExplorationEnabled.ButtonPressed = data.UseEarlyTurnExploration;
         bool effectiveNoGc = RuntimeGcProfile.Current.ResolveEnableNoGcRegion(data.EnableNoGcRegion);
         _noGcRegionEnabled.ButtonPressed = effectiveNoGc;
         _noGcRegionBudget.Editable = effectiveNoGc && SearchGcPolicy.NoGcRegionSupported;
@@ -458,7 +476,7 @@ internal sealed partial class SolverSettingsPanel
         return input;
     }
 
-    private void AddIntRow(
+    private LineEdit AddIntRow(
         GridContainer grid,
         string label,
         Func<SolverSettingsData, int> getDeep,
@@ -473,6 +491,7 @@ internal sealed partial class SolverSettingsPanel
         ApplyTooltip(deepInput, tooltip);
         grid.AddChild(rowLabel);
         grid.AddChild(deepInput);
+        return deepInput;
     }
 
     private void AddDoubleRow(
@@ -534,7 +553,7 @@ internal sealed partial class SolverSettingsPanel
         {
             string text = input.Text.Trim();
             if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
-                || value < minimum || value > maximum)
+                || !double.IsFinite(value) || value < minimum || value > maximum)
             {
                 ShowInvalid(input, SolverText.Format($"请输入 {minimum:0.###}–{maximum:0.###} 的数字"));
                 return false;
@@ -557,7 +576,8 @@ internal sealed partial class SolverSettingsPanel
             SolverSettings.Update(data);
         SolverPerformancePreset preset = SolverSettings.ResolvePerformancePreset(data);
         _performancePreset.Selected = _performancePreset.GetItemIndex((int)preset);
-        SetAdvancedParametersExpanded(preset == SolverPerformancePreset.Custom);
+        if (preset == SolverPerformancePreset.Custom)
+            SetAdvancedParametersExpanded(true);
         input.AddThemeColorOverride("font_color", SolverUiTokens.Palette.TextPrimary);
         SetStatus(SolverText.Get("已保存，下次搜索生效"), SolverUiTokens.Palette.Success);
         return true;

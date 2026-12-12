@@ -1,6 +1,7 @@
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Enchantments;
+using MegaCrit.Sts2.Core.Extensions;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Achievements;
@@ -60,6 +61,8 @@ internal static class AfterCardPlayedMirrors
         CardPlay cardPlay,
         bool completed)
     {
+        if (simulator.State.CombatState is SimulatedCombatState combat)
+            combat.FinishMelodyPlay(cardPlay);
         Block.StretchPowerMirrors.Cleanup(simulator, cardPlay, completed);
         if (!simulator.StateStore.HasEntries<PaelsLegionPredictionState>())
             return;
@@ -92,7 +95,7 @@ internal static class AfterCardPlayedMirrors
         registry.Register<ConductorsBaton>((relic, c) =>
         {
             var combat = (SimulatedCombatState)c.CombatState;
-            if (c.PreviewCard.Owner == relic.Owner && c.Simulator.IsInProgress && combat.TryTriggerConductorsBaton(relic))
+            if (c.PreviewCard.Owner == relic.Owner && c.Simulator.IsInProgress && combat.TryTriggerConductorsBaton(relic, c.CardPlay))
                 combat.ApplyPowerFromSource(typeof(ConductorsBatonPower), relic.Owner.Creature, 1, relic.Owner.Creature, null);
         });
 
@@ -129,10 +132,10 @@ internal static class AfterCardPlayedMirrors
         });
         registry.Register<LullabyPower>((power, c) =>
         {
-            if (c.PreviewCard.Owner.Creature == power.Owner && !power._proccdThisTurn
-                && ((SimulatedCombatState)c.CombatState).MelodyCount(c.PreviewCard.Owner) == 3)
+            if (c.PreviewCard.Owner.Creature == power.Owner && c.Simulator.IsInProgress
+                && ((SimulatedCombatState)c.CombatState).AllMelodiesCompletion(c.CardPlay) is int completion
+                && power.GetInternalData<LullabyPower.Data>().paidCompletions.Add(completion))
             {
-                power._proccdThisTurn = true;
                 c.Simulator.GainBlock(power.Owner, power.Amount, ValueProp.Unpowered);
             }
         });
@@ -150,6 +153,7 @@ internal static class AfterCardPlayedMirrors
                 && combat.IsFirstMelodyPlay(c.CardPlay, CardTag.Wah))
                 c.Simulator.Damage(c.State.HittableEnemies.ToArray(), power.Amount, ValueProp.Unpowered, power.Owner);
         });
+        registry.Register<TunePower>(HandleTunePower);
         registry.Register<MotifPower>((power, c) => ApplyMelodyFirstCount(power, c, false));
         registry.Register<LostLutePower>((power, c) => ApplyMelodyFirstCount(power, c, true));
         registry.Register<JugglingPower>(HandleJugglingPower);
@@ -169,6 +173,11 @@ internal static class AfterCardPlayedMirrors
         registry.Register<SubroutinePower>(HandleSubroutinePower);
         registry.Register<TenderPower>(HandleTenderPower);
         registry.Register<VitalSparkPower>(HandleVitalSparkPower);
+        registry.Register<EnsemblePower>((power, c) =>
+        {
+            if (c.CardPlay.Player.Creature != power.Owner && c.CardPlay.IsLastInSeries)
+                c.StateStore.GetPowerAmount(power).Decrement();
+        });
         registry.Register<VoidFormPower>(HandleVoidFormPower);
         registry.Register<WitheringPresencePower>(HandleWitheringPresencePower);
 
@@ -687,12 +696,25 @@ internal static class AfterCardPlayedMirrors
         }
     }
 
+    private static void HandleTunePower(TunePower power, AfterCardPlayedMirrorContext context)
+    {
+        var player = context.PreviewCard.Owner;
+        var combat = (SimulatedCombatState)context.CombatState;
+        if (player != power.Owner.Player || !context.PreviewCard.Tags.Contains(CardTag.Ki)
+            || !combat.IsFirstMelodyPlay(context.CardPlay, CardTag.Ki))
+            return;
+
+        var candidates = context.State.GetPlayerCombatState(player).Hand.Cards.Where(card => card.Preview.IsUpgradable);
+        foreach (var card in candidates.TakeRandom(power.Amount, context.Rng.CombatCardSelection))
+            context.Simulator.Upgrade(card);
+    }
+
     private static void ApplyMelodyFirstCount(PowerModel power, AfterCardPlayedMirrorContext c, bool autoPlay)
     {
         if (c.PreviewCard.Owner.Creature != power.Owner) return;
         var combat = (SimulatedCombatState)c.CombatState;
         int count = SimulatedCombatState.MelodyTags.Count(tag => c.PreviewCard.Tags.Contains(tag)
-            && combat.MelodyStartedCount(c.PreviewCard.Owner, tag) == 1) * power.Amount;
+            && combat.IsFirstMelodyPlay(c.CardPlay, tag)) * power.Amount;
         if (count <= 0) return;
         if (autoPlay) c.Simulator.AutoPlayFromDrawPile(c.PreviewCard.Owner, count, CardPilePosition.Top);
         else c.Simulator.Draw(c.PreviewCard.Owner, count);

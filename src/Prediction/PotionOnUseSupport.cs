@@ -240,7 +240,7 @@ internal static class PotionOnUseSupport
                 simulator.AddGeneratedCardsToCombat(
                     souls,
                     PileType.Hand,
-                    PlayerTarget(),
+                    potion.Owner,
                     CardPilePosition.Bottom,
                     CardGenerationResultKind.Fixed);
                 break;

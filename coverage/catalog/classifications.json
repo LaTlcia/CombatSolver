@@ -329,6 +329,12 @@
     "notes": "Applies the canonical Envenom amount.",
     "testId": "CARD-ON-PLAY-BATCH-036"
   },
+  "Card|MegaCrit.Sts2.Core.Models.Cards.Florescence|MegaCrit.Sts2.Core.Models.CardModel.OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)": {
+    "status": "SolverCompensation",
+    "source": "src/Search/CardChoiceSupport.cs; src/Search/CardChoiceResolution.cs",
+    "notes": "Selects a hand card, transforms it into The Shot in the same position and upgrades the result for upgraded Florescence.",
+    "testId": "FOOL-CARDS-114"
+  },
   "Card|MegaCrit.Sts2.Core.Models.Cards.FeelNoPain|MegaCrit.Sts2.Core.Models.CardModel.OnPlay(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)": {
     "status": "SolverCompensation",
     "source": "src/Prediction/CorePowerSupport.cs",
@@ -527,17 +533,17 @@
     "notes": "Multiplies Hang card damage to the affected target by the current amount; solver post-play support then grows the amount exactly.",
     "testId": "MONSTER-MOVES-BATCH-034"
   },
-  "Power|MegaCrit.Sts2.Core.Models.Powers.HardToKillPower|MegaCrit.Sts2.Core.Models.AbstractModel.AfterModifyingDamageAmount(MegaCrit.Sts2.Core.Models.CardModel)": {
+  "Power|MegaCrit.Sts2.Core.Models.Powers.HardToKillPower|MegaCrit.Sts2.Core.Models.AbstractModel.AfterModifyingHpLostBeforeOsty()": {
     "status": "NotCombatRelevant",
-    "source": "Game 0.111.0 HardToKillPower source audit",
+    "source": "Game 0.114.0 HardToKillPower.AfterModifyingHpLostBeforeOsty",
     "notes": "The override only flashes the power icon and has no combat-state effect.",
     "testId": "STATIC-POWER-BATCH-034-VFX"
   },
-  "Power|MegaCrit.Sts2.Core.Models.Powers.HardToKillPower|MegaCrit.Sts2.Core.Models.AbstractModel.ModifyDamageCap(MegaCrit.Sts2.Core.Entities.Creatures.Creature,MegaCrit.Sts2.Core.ValueProps.ValueProp,MegaCrit.Sts2.Core.Entities.Creatures.Creature,MegaCrit.Sts2.Core.Models.CardModel,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)": {
+  "Power|MegaCrit.Sts2.Core.Models.Powers.HardToKillPower|MegaCrit.Sts2.Core.Models.AbstractModel.ModifyHpLostBeforeOstyLate(MegaCrit.Sts2.Core.Entities.Creatures.Creature,System.Decimal,MegaCrit.Sts2.Core.ValueProps.ValueProp,MegaCrit.Sts2.Core.Entities.Creatures.Creature,MegaCrit.Sts2.Core.Models.CardModel)": {
     "status": "EngineInferred",
-    "source": "RandomForeseer 0.13.7 native damage-cap dispatch",
-    "notes": "Caps every damage instance received by the owner at the power amount.",
-    "testId": "MONSTER-MOVES-BATCH-034"
+    "source": "Native ModifyHpLostBeforeOstyLate dispatch",
+    "notes": "Caps HP loss after block and before Osty redirection.",
+    "testId": "HARD-TO-KILL-114"
   },
   "Power|MegaCrit.Sts2.Core.Models.Powers.LeadershipPower|MegaCrit.Sts2.Core.Models.AbstractModel.ModifyDamageAdditive(MegaCrit.Sts2.Core.Entities.Creatures.Creature,System.Decimal,MegaCrit.Sts2.Core.ValueProps.ValueProp,MegaCrit.Sts2.Core.Entities.Creatures.Creature,MegaCrit.Sts2.Core.Models.CardModel,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)": {
     "status": "EngineInferred",
@@ -580,6 +586,12 @@
     "source": "RandomForeseer 0.13.7 generic damage hook dispatch",
     "notes": "Adds the percentage bonus to powered card attacks made by the owner or their pet against a Weak target.",
     "testId": "MONSTER-MOVES-BATCH-034"
+  },
+  "Power|MegaCrit.Sts2.Core.Models.Powers.TunePower|MegaCrit.Sts2.Core.Models.AbstractModel.AfterCardPlayed(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)": {
+    "status": "EngineExact",
+    "source": "AfterCardPlayedMirrors.HandleTunePower",
+    "notes": "Upgrades a random subset of the hand on the first Ki card played this turn.",
+    "testId": "FOOL-114-TUNE-MYTHIC"
   },
   "Power|MegaCrit.Sts2.Core.Models.Powers.UnmovablePower|MegaCrit.Sts2.Core.Models.AbstractModel.ModifyBlockMultiplicative(MegaCrit.Sts2.Core.Entities.Creatures.Creature,System.Decimal,MegaCrit.Sts2.Core.ValueProps.ValueProp,MegaCrit.Sts2.Core.Models.CardModel,MegaCrit.Sts2.Core.Entities.Cards.CardPlay)": {
     "status": "EngineExact",
@@ -5477,18 +5489,6 @@
     "notes": "该行为现由分支内状态完整结算，不再触发原生重扫；精确语义与跨回合一致性见关联测试证据。",
     "testId": "NO-NATIVE-RESCAN-244"
   },
-  "Power|MegaCrit.Sts2.Core.Models.Powers.PainfulStabsPower|MegaCrit.Sts2.Core.Models.AbstractModel.ShouldCreatureBeRemovedFromCombatAfterDeath(MegaCrit.Sts2.Core.Entities.Creatures.Creature)": {
-    "status": "SolverCompensation",
-    "source": "src/Prediction/DeathPowerSupport.cs; src/Search/CombatBeamSolver.cs",
-    "notes": "该行为现由分支内状态完整结算，不再触发原生重扫；精确语义与跨回合一致性见关联测试证据。",
-    "testId": "NO-NATIVE-RESCAN-244"
-  },
-  "Power|MegaCrit.Sts2.Core.Models.Powers.PainfulStabsPower|MegaCrit.Sts2.Core.Models.PowerModel.ShouldPowerBeRemovedAfterOwnerDeath()": {
-    "status": "SolverCompensation",
-    "source": "src/Prediction/DeathPowerSupport.cs; src/Search/CombatBeamSolver.cs",
-    "notes": "该行为现由分支内状态完整结算，不再触发原生重扫；精确语义与跨回合一致性见关联测试证据。",
-    "testId": "NO-NATIVE-RESCAN-244"
-  },
   "Power|MegaCrit.Sts2.Core.Models.Powers.PossessSpeedPower|MegaCrit.Sts2.Core.Models.AbstractModel.AfterPowerAmountChanged(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Models.PowerModel,System.Decimal,MegaCrit.Sts2.Core.Entities.Creatures.Creature,MegaCrit.Sts2.Core.Models.CardModel)": {
     "status": "SolverCompensation",
     "source": "src/Prediction/DeathPowerSupport.cs; src/Prediction/MonsterMoveEffects.cs",
@@ -6275,22 +6275,10 @@
     "notes": "Heals the owner for one on the first player turn.",
     "testId": "RELIC-TURN-START-BATCH-055"
   },
-  "Relic|MegaCrit.Sts2.Core.Models.Relics.FakeHappyFlower|MegaCrit.Sts2.Core.Models.AbstractModel.AfterSideTurnStart(MegaCrit.Sts2.Core.Combat.CombatSide,System.Collections.Generic.IReadOnlyList<MegaCrit.Sts2.Core.Entities.Creatures.Creature>,MegaCrit.Sts2.Core.Combat.ICombatState)": {
-    "status": "SolverCompensation",
-    "source": "src/Search/SimulatedCombatState.RelicTurnStart.cs",
-    "notes": "Advances the five-turn counter, grants one energy on wrap, and fingerprints the predicted counter.",
-    "testId": "RELIC-TURN-START-BATCH-055"
-  },
   "Relic|MegaCrit.Sts2.Core.Models.Relics.FakeVenerableTeaSet|MegaCrit.Sts2.Core.Models.AbstractModel.AfterEnergyReset(MegaCrit.Sts2.Core.Entities.Players.Player)": {
     "status": "SolverCompensation",
     "source": "src/Search/SimulatedCombatState.RelicTurnStart.cs",
     "notes": "Consumes its saved next-combat flag and grants one energy once.",
-    "testId": "RELIC-TURN-START-BATCH-055"
-  },
-  "Relic|MegaCrit.Sts2.Core.Models.Relics.HappyFlower|MegaCrit.Sts2.Core.Models.AbstractModel.AfterSideTurnStart(MegaCrit.Sts2.Core.Combat.CombatSide,System.Collections.Generic.IReadOnlyList<MegaCrit.Sts2.Core.Entities.Creatures.Creature>,MegaCrit.Sts2.Core.Combat.ICombatState)": {
-    "status": "SolverCompensation",
-    "source": "src/Search/SimulatedCombatState.RelicTurnStart.cs",
-    "notes": "Advances the three-turn counter, grants one energy on wrap, and fingerprints the predicted counter.",
     "testId": "RELIC-TURN-START-BATCH-055"
   },
   "Relic|MegaCrit.Sts2.Core.Models.Relics.Lantern|MegaCrit.Sts2.Core.Models.AbstractModel.AfterSideTurnStart(MegaCrit.Sts2.Core.Combat.CombatSide,System.Collections.Generic.IReadOnlyList<MegaCrit.Sts2.Core.Entities.Creatures.Creature>,MegaCrit.Sts2.Core.Combat.ICombatState)": {
@@ -6834,10 +6822,10 @@
     "testId": "MONSTER-MOVES-BATCH-027"
   },
   "Power|MegaCrit.Sts2.Core.Models.Powers.CoveredPower|MegaCrit.Sts2.Core.Models.AbstractModel.AfterDeath(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Creatures.Creature,MegaCrit.Sts2.Core.Models.CardModel,System.Boolean,System.Single)": {
-    "status": "NotCombatRelevant",
-    "source": "Game 0.111.0 Intercept card and CoveredPower source audit",
-    "notes": "Covered is produced only by the MultiplayerOnly Intercept card; its applier-death cleanup cannot occur in supported single-player combat.",
-    "testId": "STATIC-POWER-BATCH-034-MULTIPLAYER"
+    "status": "EngineExact",
+    "source": "src/Engine/InCombat/Mirrors/Hooks/Death/AfterDeathMirrors.cs",
+    "notes": "Protector death removes the matching Covered instance and updates Intercept. A prevented death retains the cover.",
+    "testId": "TEAM-POTION-JOINT-COVER-DEATH"
   },
   "Power|MegaCrit.Sts2.Core.Models.Powers.CrabRagePower|MegaCrit.Sts2.Core.Models.AbstractModel.AfterDeath(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Creatures.Creature,MegaCrit.Sts2.Core.Models.CardModel,System.Boolean,System.Single)": {
     "status": "EngineExact",
@@ -7217,12 +7205,6 @@
     "notes": "Produced by MultiplayerOnly Compost, Ensemble, Intercept or Tank; excluded from single-player standard card selection.",
     "testId": "STATIC-STANDARD-113-HOOK-REVIEW"
   },
-  "Power|MegaCrit.Sts2.Core.Models.Powers.TunePower|MegaCrit.Sts2.Core.Models.AbstractModel.AfterSideTurnEnd(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Combat.CombatSide,System.Collections.Generic.IEnumerable<MegaCrit.Sts2.Core.Entities.Creatures.Creature>)": {
-    "status": "SolverCompensation",
-    "source": "src/Prediction/EndTurnPowerSupport.cs",
-    "notes": "Played Ki grants FreeCard at side end.",
-    "testId": "FOOL-PERSISTENT-POWERS"
-  },
   "Power|MegaCrit.Sts2.Core.Models.Powers.WuppysLoyaltyPower|MegaCrit.Sts2.Core.Models.AbstractModel.ShouldAllowHitting(MegaCrit.Sts2.Core.Entities.Creatures.Creature)": {
     "status": "SolverCompensation",
     "source": "src/Search/SimulatedCombatState.cs",
@@ -7427,18 +7409,6 @@
     "notes": "",
     "testId": "FOOL-HOOK-COMBINATIONS"
   },
-  "Power|MegaCrit.Sts2.Core.Models.Powers.FreeCardPower|MegaCrit.Sts2.Core.Models.AbstractModel.BeforeCardPlayed(MegaCrit.Sts2.Core.Entities.Cards.CardPlay)": {
-    "status": "EngineExact",
-    "source": "CombatSolver embedded engine explicit registry",
-    "notes": "",
-    "testId": "FOOL-HOOK-COMBINATIONS"
-  },
-  "Power|MegaCrit.Sts2.Core.Models.Powers.FreeCardPower|MegaCrit.Sts2.Core.Models.AbstractModel.TryModifyEnergyCostInCombatLate(MegaCrit.Sts2.Core.Models.CardModel,System.Decimal,System.Decimal&)": {
-    "status": "EngineExact",
-    "source": "CombatSolver embedded engine explicit registry",
-    "notes": "",
-    "testId": "FOOL-HOOK-COMBINATIONS"
-  },
   "Power|MegaCrit.Sts2.Core.Models.Powers.GodByrdPower|MegaCrit.Sts2.Core.Models.AbstractModel.AfterPlayerTurnStart(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Entities.Players.Player)": {
     "status": "EngineExact",
     "source": "CombatSolver embedded engine explicit registry",
@@ -7619,12 +7589,6 @@
     "notes": "",
     "testId": "FOOL-CONTENT-AUDIT-4"
   },
-  "Card|MegaCrit.Sts2.Core.Models.Cards.TrickShot|MegaCrit.Sts2.Core.Models.CardModel.GetResultLocationForCardPlay()": {
-    "status": "EngineExact",
-    "source": "CombatSolver embedded engine explicit registry",
-    "notes": "",
-    "testId": "FOOL-CONTENT-AUDIT-5"
-  },
   "Card|MegaCrit.Sts2.Core.Models.Cards.TrickShot|MegaCrit.Sts2.Core.Models.CardModel.OnUpgrade()": {
     "status": "NativeRuntimeState",
     "source": "Native CardModel mutable clone state",
@@ -7642,12 +7606,6 @@
     "source": "CombatSolver embedded engine explicit registry",
     "notes": "",
     "testId": "FOOL-BRANCH-STATE"
-  },
-  "Power|MegaCrit.Sts2.Core.Models.Powers.QuietusPower|MegaCrit.Sts2.Core.Models.AbstractModel.AfterArrowShot(MegaCrit.Sts2.Core.Entities.Players.Player,MegaCrit.Sts2.Core.Entities.FoolArrows.ArrowSlot,MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Models.CardModel)": {
-    "status": "EngineExact",
-    "source": "CombatSolver embedded engine explicit registry",
-    "notes": "",
-    "testId": "FOOL-ARROW-EFFECTS"
   },
   "Power|MegaCrit.Sts2.Core.Models.Powers.QuietusPower|MegaCrit.Sts2.Core.Models.AbstractModel.AfterAttack(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext,MegaCrit.Sts2.Core.Commands.Builders.AttackCommand)": {
     "status": "EngineExact",

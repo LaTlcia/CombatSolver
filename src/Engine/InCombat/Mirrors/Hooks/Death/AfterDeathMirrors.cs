@@ -36,6 +36,20 @@ internal static class AfterDeathMirrors
     private static Registry CreateRegistry()
     {
         var registry = new Registry(AfterDeath);
+        registry.Register<HexPower>((power, context) =>
+        {
+            if (!context.WasRemovalPrevented && power.Applier == context.Creature)
+                ((SimulatedCombatState)context.CombatState).RemoveHexPower(context.Simulator, power.Owner);
+        });
+        registry.Register<CompostPower>((power, context) =>
+        {
+            if (context.Creature.Side == power.Owner.Side) return;
+            foreach (var ally in context.CombatState.GetTeammatesOf(power.Owner))
+                if (ally.Player is { } player && context.State.GetCreature(ally).IsAlive)
+                    context.Simulator.GainEnergy(player, power.Amount);
+        });
+        registry.Register<GuardedPower>(RemoveWhenApplierDies);
+        registry.Register<CoveredPower>(RemoveWhenApplierDies);
         registry.Register<SteamEruptionPower>((power, c) =>
         {
             if (c.Creature == power.Owner && !c.WasRemovalPrevented)
@@ -81,6 +95,12 @@ internal static class AfterDeathMirrors
         return registry;
     }
 
+    private static void RemoveWhenApplierDies(PowerModel power, AfterDeathMirrorContext context)
+    {
+        if (!context.WasRemovalPrevented && power.Applier == context.Creature)
+            ((SimulatedCombatState)context.CombatState).SetPowerAmount(power, 0);
+    }
+
     private static void HandleExplosive(ExplosivePower power, AfterDeathMirrorContext context)
     {
         if (context.Creature != power.Owner || context.WasRemovalPrevented) return;
@@ -95,7 +115,7 @@ internal static class AfterDeathMirrors
         {
             if (context.CombatState is not SimulatedCombatState combat)
                 throw new InvalidOperationException("Dampen death requires captured caster and card state.");
-            combat.RemoveDampenCaster(context.Creature);
+            combat.RemoveDampenCaster(context.Simulator, context.Creature);
         }
     }
 

@@ -70,6 +70,7 @@ internal sealed partial class CombatBeamSolver(
     private readonly bool _includeTurnSetup = policy.IncludeTurnSetup;
     private readonly Player _player = root.PlayerIdentity;
     private readonly IntentForecast _forecast = root.Forecast;
+    private readonly SearchReplayWork? _simulatedActionWork = policy.ReplayWork ?? (policy.Ils == null ? null : new());
     private readonly int _startTurnNumber = root.StartTurnNumber;
     private readonly int _totalFloor = root.TotalFloor;
     private readonly int _initialEnemyCount = root.Enemies.Count;
@@ -118,7 +119,7 @@ internal sealed partial class CombatBeamSolver(
     private readonly bool _forceAllPotionsDisabled = potionPolicyOverride == SolverPotionPolicy.Disabled;
     private readonly bool _enforcePotionDirectives = potionPolicyOverride == null;
     private readonly SolverPotionPolicy _potionPolicy = potionPolicyOverride
-        ?? (policy.TheftPolicy == SolverTheftPolicy.PreserveResources
+        ?? (policy.Ils?.LossFirst != true && policy.TheftPolicy == SolverTheftPolicy.PreserveResources
             ? SolverPotionPolicy.Smart
             : policy.PotionPolicy == SolverPotionPolicy.RequireAtLeastOne
                 && battleDamage.PotionsUsedSoFar > 0
@@ -158,7 +159,8 @@ internal sealed partial class CombatBeamSolver(
         _minimumPotionUses,
         policy.Diagnostics,
         _detailedDiagnostics,
-        battleDamage);
+        battleDamage,
+        preferLaterDefeat: policy.Ils != null);
 
     private bool AllowsPotionUse(int slot, string potionId)
         => _potionStrategy.AllowsExplicitUse(

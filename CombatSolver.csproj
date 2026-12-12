@@ -1,21 +1,5 @@
 <Project Sdk="Godot.NET.Sdk/4.5.1">
   <Import Project="./local.props" Condition="Exists('./local.props')" />
-  <Import Project="./.local/presence.props" Condition="'$(PresencePropsPath)' == '' and Exists('./.local/presence.props')" />
-  <Import Project="$(PresencePropsPath)" Condition="'$(PresencePropsPath)' != ''" />
-  <Import Project="./.local/showcase.props" Condition="'$(ShowcasePropsPath)' == '' and Exists('./.local/showcase.props')" />
-  <Import Project="$(ShowcasePropsPath)" Condition="'$(ShowcasePropsPath)' != ''" />
-
-  <ItemGroup Condition="'$(PresenceEndpoint)' != ''">
-    <AssemblyMetadata Include="PresenceEndpoint" Value="$(PresenceEndpoint)" />
-    <AssemblyMetadata Include="PresenceCertificateSha256" Value="$(PresenceCertificateSha256)" />
-  </ItemGroup>
-
-  <ItemGroup Condition="'$(ShowcaseEndpoint)' != ''">
-    <AssemblyMetadata Include="ShowcaseEndpoint" Value="$(ShowcaseEndpoint)" />
-    <AssemblyMetadata Include="ShowcaseUploadToken" Value="$(ShowcaseUploadToken)" />
-    <AssemblyMetadata Include="ShowcaseCertificateSha256" Value="$(ShowcaseCertificateSha256)" />
-  </ItemGroup>
-
   <PropertyGroup>
     <TargetFramework>net9.0</TargetFramework>
     <LangVersion>13.0</LangVersion>
@@ -24,7 +8,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <EnableDynamicLoading>true</EnableDynamicLoading>
     <RootNamespace>CombatSolver</RootNamespace>
-    <Version>0.51.9</Version>
+    <Version>0.51.14</Version>
     <DefineConstants Condition="'$(VerifyHistoryCounters)' == 'true'">$(DefineConstants);VERIFY_HISTORY_COUNTERS</DefineConstants>
     <SteamRoot Condition="'$(SteamRoot)' == '' and '$(OS)' == 'Windows_NT' and Exists('D:/Steam')">D:/Steam</SteamRoot>
     <SteamRoot Condition="'$(SteamRoot)' == '' and '$(OS)' == 'Windows_NT'">$(MSBuildProgramFiles32)/Steam</SteamRoot>
@@ -33,30 +17,51 @@
     <Sts2DataDir Condition="'$(Sts2DataDir)' == '' and '$(OS)' == 'Windows_NT'">$(Sts2Dir)/data_sts2_windows_x86_64</Sts2DataDir>
     <Sts2DataDir Condition="'$(Sts2DataDir)' == ''">$(Sts2Dir)/data_sts2_linuxbsd_x86_64</Sts2DataDir>
     <RitsuWorkshopRoot Condition="'$(RitsuWorkshopRoot)' == ''">$(SteamRoot)/steamapps/workshop/content/2868840/3747602295</RitsuWorkshopRoot>
-    <RitsuLibDir Condition="'$(RitsuLibDir)' == ''">$(SteamRoot)/steamapps/workshop/content/2868840/3747602295/compat/0.113.0</RitsuLibDir>
-    <RitsuLibReferenceTarget Condition="'$(RitsuLibReferenceTarget)' == ''">0.113.0</RitsuLibReferenceTarget>
+    <RitsuLibReferenceTarget Condition="'$(RitsuLibReferenceTarget)' == ''">0.114.0</RitsuLibReferenceTarget>
+    <RitsuLibDir Condition="'$(RitsuLibDir)' == ''">$(RitsuWorkshopRoot)/compat/$(RitsuLibReferenceTarget)</RitsuLibDir>
     <RitsuLibReferencesProps>$(RitsuWorkshopRoot)/RitsuLib.References.props</RitsuLibReferencesProps>
-    <ModOutputDir>$(Sts2Dir)/mods/CombatSolver</ModOutputDir>
+    <ModOutputDir Condition="'$(ModOutputDir)' == '' and Exists('$(Sts2Dir)/SlayTheSpire2.app/Contents/MacOS')">$(Sts2Dir)/SlayTheSpire2.app/Contents/MacOS/mods/CombatSolver</ModOutputDir>
+    <ModOutputDir Condition="'$(ModOutputDir)' == ''">$(Sts2Dir)/mods/CombatSolver</ModOutputDir>
     <CopyModOnBuild Condition="'$(CopyModOnBuild)' == ''">true</CopyModOnBuild>
     <NoWarn>$(NoWarn);CS0436</NoWarn>
     <MemoryCleanerProject>$(MSBuildProjectDirectory)/tools/runtime/CombatSolver.MemoryCleaner/CombatSolver.MemoryCleaner.csproj</MemoryCleanerProject>
     <MemoryCleanerOutput>$(MSBuildProjectDirectory)/.local/tool-build/CombatSolver.MemoryCleaner/bin/$(Configuration)/net48/CombatSolver.MemoryCleaner.exe</MemoryCleanerOutput>
+    <SearchWorkerProject>$(MSBuildProjectDirectory)/tools/runtime/CombatSolver.SearchWorker/CombatSolver.SearchWorker.csproj</SearchWorkerProject>
+    <SearchWorkerOutput>$(MSBuildProjectDirectory)/.local/tool-build/CombatSolver.SearchWorker/bin/$(Configuration)/net9.0</SearchWorkerOutput>
+  </PropertyGroup>
+
+  <!-- The Godot SDK places each configuration in its own bin/obj directory. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'SearchExperiments'">
+    <Optimize>true</Optimize>
+    <DefineConstants>$(DefineConstants);TRACE;OFFLINE_SEARCH_EXPERIMENTS</DefineConstants>
   </PropertyGroup>
 
   <Import Project="$(RitsuLibReferencesProps)" Condition="Exists('$(RitsuLibReferencesProps)')" />
 
+  <ItemGroup Condition="'$(Configuration)' != 'SearchExperiments'">
+    <Compile Remove="src/Search/CombatBeamSolver.BossTempo.cs;src/Search/CombatBeamSolver.NoveltySearch.cs;src/Search/Bfws*.cs" />
+    <Compile Remove="src/Search/CombatBeamSolver.PvsSearch.cs;src/Search/PvsWindow.cs;src/Search/IlsTemperature.cs" />
+    <Compile Remove="src/Search/CombatBeamSolver.TurnSearch.cs;src/Search/CombatBeamSolver.TurnFrontier.cs;src/Search/TurnBellman.cs" />
+  </ItemGroup>
+
   <ItemGroup>
     <Compile Remove="tools/**/*.cs" />
+    <Compile Remove="dev_tools/**/*.cs" />
     <Compile Remove="outputs/**/*.cs" />
     <Compile Remove=".local/**/*.cs" />
+    <EmbeddedResource Include="src/Runtime/Acceleration/CandidatePressure.spv" LogicalName="CombatSolver.CandidatePressure.spv" />
+    <EmbeddedResource Include="src/Search/Acceleration/CombatValueNet.bin" LogicalName="CombatSolver.CombatValueNet.bin" />
+    <EmbeddedResource Include="src/Runtime/Acceleration/ValueNetwork.spv" LogicalName="CombatSolver.ValueNetwork.spv" />
     <EmbeddedResource Include="src/UI/English.json" LogicalName="CombatSolver.UI.English.json" />
     <PackageReference Include="Krafs.Publicizer" Version="2.3.0" PrivateAssets="all" />
     <Publicize Include="sts2" IncludeVirtualMembers="false" IncludeCompilerGeneratedMembers="false" />
     <!-- 离线搜索宿主（tools/search/OfflineSearchHarness）走 internal 入口，不对模组自己做公开化。 -->
     <InternalsVisibleTo Include="OfflineSearchHarness" />
+    <InternalsVisibleTo Include="CombatSolver.SearchWorker" />
   </ItemGroup>
 
   <ItemGroup>
+    <Reference Include="Steamworks.NET" HintPath="$(Sts2DataDir)/Steamworks.NET.dll" Private="false" />
     <Reference Include="sts2" HintPath="$(Sts2DataDir)/sts2.dll" Private="false" />
     <Reference Include="0Harmony" HintPath="$(Sts2DataDir)/0Harmony.dll" Private="false" />
     <Reference Include="GodotSharp" HintPath="$(Sts2DataDir)/GodotSharp.dll" Private="false" />
@@ -87,7 +92,24 @@
     <MSBuild Projects="$(MemoryCleanerProject)" Targets="Clean" Properties="Configuration=$(Configuration)" />
   </Target>
 
-  <Target Name="CopyMod" AfterTargets="Build" Condition="'$(CopyModOnBuild)' == 'true'">
+  <!-- The standalone mod can also be built from a checkout without the optional worker project. -->
+  <Target Name="CopySearchWorker" Condition="Exists('$(SearchWorkerProject)')">
+    <!-- STS2 recursively treats every JSON under mods as a mod manifest, including .NET deps files. -->
+    <PropertyGroup>
+      <NormalizedModOutput>$([MSBuild]::NormalizePath('$(ModOutputDir)'))</NormalizedModOutput>
+      <SearchWorkerInstallDir Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('$(NormalizedModOutput)', '(?i)[\\/]mods[\\/]'))">$([System.Text.RegularExpressions.Regex]::Replace('$(NormalizedModOutput)', '(?i)[\\/]mods[\\/].*$', '/CombatSolver.Workers'))</SearchWorkerInstallDir>
+      <SearchWorkerInstallDir Condition="'$(SearchWorkerInstallDir)' == ''">$(ModOutputDir)/worker</SearchWorkerInstallDir>
+    </PropertyGroup>
+    <MSBuild Projects="$(SearchWorkerProject)" Targets="Restore;Build"
+             Properties="Configuration=$(Configuration);CombatSolverDll=$(TargetPath);Sts2DataDir=$(Sts2DataDir);CopyModOnBuild=false" />
+    <ItemGroup>
+      <SearchWorkerFile Include="$(SearchWorkerOutput)/CombatSolver.SearchWorker.dll;$(SearchWorkerOutput)/CombatSolver.SearchWorker.runtimeconfig.json;$(SearchWorkerOutput)/CombatSolver.SearchWorker.deps.json" />
+    </ItemGroup>
+    <Copy SourceFiles="@(SearchWorkerFile)" DestinationFolder="$(SearchWorkerInstallDir)" />
+  </Target>
+
+  <Target Name="CopyMod" AfterTargets="Build" DependsOnTargets="CopySearchWorker"
+          Condition="'$(CopyModOnBuild)' == 'true' and '$(Configuration)' != 'SearchExperiments'">
     <MakeDir Directories="$(ModOutputDir)" />
     <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(ModOutputDir)" />
     <Copy SourceFiles="$(MSBuildProjectDirectory)/CombatSolver.json" DestinationFolder="$(ModOutputDir)" />

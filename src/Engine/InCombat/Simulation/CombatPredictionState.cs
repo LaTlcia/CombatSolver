@@ -11,12 +11,11 @@ internal sealed class CombatPredictionState
 {
     public ICombatState CombatState { get; }
 
-    private readonly Dictionary<Creature, SimCreatureState> _creatures;
-
-    // 绝大多数分叉里没有任何生物被移出预测名册。惰性建表让 Fork 少一次空 HashSet 分配。
-    private HashSet<Creature>? _removedCreatures;
-
-    private readonly Dictionary<Player, SimPlayerCombatState> _playerCombatStates;
+    // 首次捕获时分配槽号。按引用查找，召唤只追加；名册重排或死亡都不回收旧槽。
+    // 实体数通常很少，直接扫描连续槽即可。移除名单只在移出时替换，父子可共享。
+    private SimCreatureState[] _creatures;
+    private (Player Player, SimPlayerCombatState State)[] _playerCombatStates;
+    private Creature[] _removedCreatures;
     private HittableEnemyView? _hittableEnemies;
 
     private sealed class HittableEnemyView(CombatPredictionState owner) : IReadOnlyList<Creature>
@@ -63,19 +62,15 @@ internal sealed class CombatPredictionState
     }
 
     public CombatPredictionState(ICombatState combatState)
+        : this(combatState, [], [], [])
     {
-        CombatState = combatState;
-        _creatures = [];
-        _playerCombatStates = [];
-        if (combatState is ICombatPredictionStateOwner owner)
-            owner.AttachPredictionState(this);
     }
 
     private CombatPredictionState(
         ICombatState combatState,
-        Dictionary<Creature, SimCreatureState> creatures,
-        HashSet<Creature>? removedCreatures,
-        Dictionary<Player, SimPlayerCombatState> playerCombatStates)
+        SimCreatureState[] creatures,
+        Creature[] removedCreatures,
+        (Player Player, SimPlayerCombatState State)[] playerCombatStates)
     {
         CombatState = combatState;
         _creatures = creatures;
@@ -99,7 +94,7 @@ internal sealed class CombatPredictionState
 
     // SimulatedCombatState updates its allies/enemies rosters, but PlayerCreatures is an
     // immutable root projection and can still contain a removed player-side summon.
-    public IReadOnlyList<Creature> PlayerCreatures => _removedCreatures is not { Count: > 0 }
+    public IReadOnlyList<Creature> PlayerCreatures => _removedCreatures.Length == 0
         ? CombatState.PlayerCreatures
         : [.. ExcludeRemoved(CombatState.PlayerCreatures)];
 
@@ -109,25 +104,30 @@ internal sealed class CombatPredictionState
 
     public SimCreatureState GetCreature(Creature creature)
     {
-        if (!_creatures.TryGetValue(creature, out var state))
-        {
-            if (CombatState is ICombatPredictionRootCaptureBoundary boundary)
-                boundary.AssertCanCaptureCreature(creature);
-            state = new SimCreatureState(creature);
-            _creatures.Add(creature, state);
-        }
+        foreach (SimCreatureState state in _creatures)
+            if (ReferenceEquals(state.Creature, creature))
+                return state;
+        return CaptureCreature(creature);
+    }
 
+    private SimCreatureState CaptureCreature(Creature creature)
+    {
+        ArgumentNullException.ThrowIfNull(creature);
+        if (CombatState is ICombatPredictionRootCaptureBoundary boundary)
+            boundary.AssertCanCaptureCreature(creature);
+        var state = new SimCreatureState(creature);
+        _creatures = [.. _creatures, state];
         return state;
     }
 
     public Creature? GetOsty(Player player)
         => CombatState is ICombatPredictionPetState pets
             ? pets.GetOsty(player)
-            : player.Osty;
+            : throw new InvalidOperationException("预测状态缺少宠物快照。");
 
     public bool IsHittable(Creature creature)
     {
-        if (_removedCreatures?.Contains(creature) == true || !GetCreature(creature).IsAlive)
+        if (!IsAttachedToCombat(creature) || !GetCreature(creature).IsAlive)
             return false;
         return CombatState is ICombatPredictionCreatureSemantics semantics
             ? semantics.IsHittable(creature)
@@ -145,7 +145,12 @@ internal sealed class CombatPredictionState
     /// 正确行为，见 <c>SimulatedCombatState.CanReceivePredictedPowers</c>。
     /// </remarks>
     public bool IsAttachedToCombat(Creature creature)
-        => _removedCreatures?.Contains(creature) != true;
+    {
+        foreach (Creature removed in _removedCreatures)
+            if (ReferenceEquals(removed, creature))
+                return false;
+        return true;
+    }
 
     public IReadOnlyList<Creature> GetOpponentsOf(Creature creature)
         => !RequiresRemovedCreatureFiltering
@@ -167,7 +172,7 @@ internal sealed class CombatPredictionState
     // the first death, which dominates long multi-enemy searches. Keep the fallback for combat
     // state implementations that cannot update their own roster.
     private bool RequiresRemovedCreatureFiltering
-        => _removedCreatures is { Count: > 0 } && CombatState is not ICombatPredictionRosterSink;
+        => _removedCreatures.Length != 0 && CombatState is not ICombatPredictionRosterSink;
 
     public IReadOnlyList<AbstractModel> IterateHookListeners()
     {
@@ -178,16 +183,21 @@ internal sealed class CombatPredictionState
 
     public SimPlayerCombatState GetPlayerCombatState(Player player)
     {
-        if (!_playerCombatStates.TryGetValue(player, out var state))
-        {
-            if (CombatState is ICombatPredictionRootCaptureBoundary boundary)
-                boundary.AssertCanCapturePlayer(player);
-            var liveState = player.PlayerCombatState
-                ?? throw new InvalidOperationException($"Player {player.Creature.Name} has no combat state to simulate.");
-            state = new SimPlayerCombatState(liveState);
-            _playerCombatStates.Add(player, state);
-        }
+        foreach (var slot in _playerCombatStates)
+            if (ReferenceEquals(slot.Player, player))
+                return slot.State;
+        return CapturePlayer(player);
+    }
 
+    private SimPlayerCombatState CapturePlayer(Player player)
+    {
+        ArgumentNullException.ThrowIfNull(player);
+        if (CombatState is ICombatPredictionRootCaptureBoundary boundary)
+            boundary.AssertCanCapturePlayer(player);
+        var liveState = player.PlayerCombatState
+            ?? throw new InvalidOperationException($"Player {player.Creature.Name} has no combat state to simulate.");
+        var state = new SimPlayerCombatState(liveState);
+        _playerCombatStates = [.. _playerCombatStates, (player, state)];
         return state;
     }
 
@@ -195,7 +205,8 @@ internal sealed class CombatPredictionState
     {
         if (Creatures.Contains(creature))
         {
-            (_removedCreatures ??= []).Add(creature);
+            if (IsAttachedToCombat(creature))
+                _removedCreatures = [.. _removedCreatures, creature];
             if (CombatState is ICombatPredictionRosterSink roster)
                 roster.RemoveCreatureFromPrediction(creature);
         }
@@ -212,7 +223,7 @@ internal sealed class CombatPredictionState
             _ = GetCreature(creature);
         foreach (Player player in CombatState.Players)
         {
-            if (player.Osty is { } osty)
+            if (GetOsty(player) is { } osty)
                 _ = GetCreature(osty);
             GetPlayerCombatState(player).MaterializeRoot();
         }
@@ -233,18 +244,21 @@ internal sealed class CombatPredictionState
 
     private IEnumerable<Creature> ExcludeRemoved(IEnumerable<Creature> creatures)
     {
-        return creatures.Where(creature => _removedCreatures?.Contains(creature) != true);
+        return creatures.Where(IsAttachedToCombat);
     }
 
     internal CombatPredictionState Fork(PredictionForkContext context)
     {
-        Dictionary<Creature, SimCreatureState> creatures = new(_creatures.Count);
-        foreach ((Creature creature, SimCreatureState state) in _creatures)
-            creatures.Add(creature, state.Fork(context));
+        var creatures = new SimCreatureState[_creatures.Length];
+        for (int i = 0; i < creatures.Length; i++)
+            creatures[i] = _creatures[i].Fork(context);
 
-        Dictionary<Player, SimPlayerCombatState> players = new(_playerCombatStates.Count);
-        foreach ((Player player, SimPlayerCombatState state) in _playerCombatStates)
-            players.Add(player, state.Fork(context));
+        var players = new (Player, SimPlayerCombatState)[_playerCombatStates.Length];
+        for (int i = 0; i < players.Length; i++)
+        {
+            var slot = _playerCombatStates[i];
+            players[i] = (slot.Player, slot.State.Fork(context));
+        }
 
         if (CombatState is not ICombatPredictionForkableState forkableCombatState)
         {
@@ -253,11 +267,7 @@ internal sealed class CombatPredictionState
                 $"{nameof(ICombatPredictionForkableState)}.");
         }
         ICombatState combatState = forkableCombatState.Fork(context);
-        CombatPredictionState fork = new(
-            combatState,
-            creatures,
-            _removedCreatures is null ? null : new HashSet<Creature>(_removedCreatures),
-            players);
+        CombatPredictionState fork = new(combatState, creatures, _removedCreatures, players);
         context.Register(this, fork);
         return fork;
     }

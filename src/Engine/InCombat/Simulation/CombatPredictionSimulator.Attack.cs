@@ -110,6 +110,7 @@ internal sealed partial class CombatPredictionSimulator
             return;
         }
 
+        using var action = BeginAttackCommand(attacker);
         BeginAttackContext(attackCommand);
         bool completed = false;
         try
@@ -175,7 +176,7 @@ internal sealed partial class CombatPredictionSimulator
 
         if (attackCommand.IsSingleTargeted)
         {
-            return [attackCommand._singleTarget!];
+            return [attackCommand.SingleTarget!];
         }
 
         if (attackCommand.IsMultiTargeted)

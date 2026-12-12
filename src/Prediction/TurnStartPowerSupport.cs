@@ -117,11 +117,11 @@ internal static partial class TurnStartPowerSupport
         }
         switch (power)
         {
-            case YahPower yah when participants.Contains(yah.Owner):
-                yah.GetInternalData<YahPower.Data>().triggeredThisTurn = false;
+            case TaintedPower tainted when participants.Contains(tainted.Owner):
+                combat.SetPowerAmount(tainted, 0);
                 break;
             case LullabyPower lullaby when participants.Contains(lullaby.Owner):
-                lullaby._proccdThisTurn = false;
+                lullaby.GetInternalData<LullabyPower.Data>().paidCompletions.Clear();
                 break;
             case HardenedShellPower shell:
                 simulator.StateStore
@@ -191,7 +191,6 @@ internal static partial class TurnStartPowerSupport
                     CardModel? selected = simulator.Rng.CombatCardSelection.NextItem(combat.TarotPool);
                     if (selected is null) continue;
                     PredictedCard tarot = PredictedCard.Create(selected, player);
-                    if (index < mythic.DynamicVars["Upgraded"].IntValue) tarot.Upgrade();
                     simulator.AddGeneratedCardToCombat(tarot, PileType.Hand, player);
                     if (simulator.HasPendingChoice) { simulator.RejectExecutionContinuation(); return true; }
                 }

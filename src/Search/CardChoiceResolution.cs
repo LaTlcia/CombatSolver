@@ -231,15 +231,16 @@ internal static partial class CardChoiceSupport
         {
             Begone => CanonicalModels.Card<MinionStrike>(),
             Charge => CanonicalModels.Card<MinionDiveBomb>(),
+            Florescence => CanonicalModels.Card<TheShot>(),
             Guards => CanonicalModels.Card<MinionSacrifice>(),
             Seance => CanonicalModels.Card<Soul>(),
             _ => throw new InvalidOperationException($"卡牌 {source.Id.Entry} 没有选牌变换定义。"),
         };
-        bool upgrade = source.IsUpgraded && source is Begone or Charge or Guards;
+        bool upgrade = source.IsUpgraded && source is Begone or Charge or Florescence or Guards;
         return TransformCards(simulator, selected, replacement, upgrade);
     }
 
-    private static bool ReplaceTransformedCard(
+    internal static bool ReplaceTransformedCard(
         CombatPredictionSimulator simulator,
         PredictedCard original,
         PredictedCard replacement,
@@ -280,7 +281,8 @@ internal static partial class CardChoiceSupport
     {
         replacement.MutablePreview.HasBeenRemovedFromState = false;
         replacement.NotifyHookListenerStructureChanged();
-        pile.Insert(Math.Min(index, pile.Cards.Count), replacement);
+        simulator.InsertCombatCard(pile, Math.Min(index, pile.Cards.Count), replacement,
+            simulator.State.GetPlayerCombatState(replacement.Preview.Owner));
         var generation = simulator.History.CardGenerated(
             replacement,
             replacement.Preview.Owner,

@@ -10,7 +10,12 @@ internal static partial class AfterPlayerTurnStartMirrors
     private static partial void RegisterVanilla(
         MethodMirrorRegistry<AbstractModel, AfterPlayerTurnStartMirrorContext> registry, string hook)
     {
-        if (hook == nameof(AbstractModel.AfterPlayerTurnStartLate))
+        if (hook == nameof(AbstractModel.AfterPlayerTurnStartEarly))
+        {
+            registry.Register<HappyFlower>(ApplyFlower);
+            registry.Register<FakeHappyFlower>(ApplyFlower);
+        }
+        else if (hook == nameof(AbstractModel.AfterPlayerTurnStartLate))
         {
             registry.Register<BloodVial>(ApplyRelic);
             registry.Register<BathTowel>(ApplyRelic);
@@ -43,7 +48,12 @@ internal static partial class AfterPlayerTurnStartMirrors
             registry.Register<ToastyMittens>(ApplyRelic);
             registry.Register<VexingPuzzlebox>(ApplyRelic);
         }
-        // 0.111.0 的原版正式模型没有 Early 有效覆写；不把普通或 Late 效果搬到这里。
+    }
+
+    private static void ApplyFlower(RelicModel flower, AfterPlayerTurnStartMirrorContext context)
+    {
+        if (!flower.IsMelted && flower.Owner == context.Player)
+            RequireCombat(context).GrantPendingFlowerEnergy(context.Simulator, flower);
     }
 
     private static void ApplyPower(PowerModel power, AfterPlayerTurnStartMirrorContext context)

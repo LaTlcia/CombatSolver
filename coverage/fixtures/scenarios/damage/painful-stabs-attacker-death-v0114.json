@@ -1,0 +1,37 @@
+{
+  "scenarioId": "ATTACKER-DEATH-114",
+  "enemyCurrentHp": 999,
+  "additionalMonsterIds": [
+    "FOGMOG"
+  ],
+  "monsterMoveChecks": [
+    {
+      "monsterId": "FuzzyWurmCrawler",
+      "moveId": "FIRST_ACID_GOOP",
+      "enemyHpBefore": 1,
+      "clearAllPowersBeforeMove": true,
+      "clearPlayerPilesBeforeMove": true,
+      "playerHpBefore": 50,
+      "expectedPlayerPileCards": {
+        "Discard:WOUND": 1
+      },
+      "powersBeforeMove": [
+        {
+          "powerId": "PAINFUL_STABS_POWER",
+          "target": "CheckedEnemy",
+          "amount": 1
+        },
+        {
+          "powerId": "THORNS_POWER",
+          "target": "Player",
+          "amount": 3
+        }
+      ],
+      "expectedAbsentEnemyPowers": [
+        "PAINFUL_STABS_POWER"
+      ]
+    }
+  ],
+  "exitOnComplete": true,
+  "stopAfterInitialSetupAssertion": true
+}

@@ -1,7 +1,8 @@
 using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Powers;
-using MegaCrit.Sts2.Core.ValueProps;
+using MegaCrit.Sts2.Core.Entities.Creatures;
 using CombatSolver.Engine.InCombat.Simulation;
 
 namespace CombatSolver;
@@ -12,68 +13,127 @@ internal sealed partial class CombatBeamSolver
         CombatPredictionSimulator simulator,
         SimulatedCombatState simulatedCombat,
         SimPlayerCombatState playerState,
-        SimCreatureState simulatedPlayer,
         int roundIndex,
         ISet<uint> processedEnemyDeaths,
         ref int shufflesCrossed,
-        TurnStartChoiceCursor roundChoices,
         bool takingExtraTurn,
         RoundReplayCheckpointCapture? capture = null)
     {
         simulatedCombat.SetActionChoiceTiming(PlanChoiceTiming.PlayerTurnStart);
         using SearchMeasurementScope _ = _run.Performance.Measure(SearchMetricPhase.RoundPlayerStart);
-        simulatedCombat.CurrentSide = CombatSide.Player;
-        if (!takingExtraTurn)
-            simulatedCombat.RoundNumber++;
-        simulatedCombat.AdvancePlayerTurn(_player);
-        simulatedCombat.BeginSideTurn(_player.Creature);
-        simulatedCombat.SnapshotPowerAmountsAtTurnStart([_player.Creature]);
-
-        if (!CombatSolver.Engine.InCombat.Mirrors.HookMirrors.BeforeSideTurnStart(
-                simulator, simulatedCombat.CurrentSide, [_player.Creature]))
-        {
+        if (!StartPlayerSide(simulator, simulatedCombat, [_player], takingExtraTurn, out var participants) ||
+            !ResetPlayerEnergy(simulator, simulatedCombat, playerState, _player))
             return SearchBoundaryReason.PendingChoice;
-        }
-
-        if (simulatedPlayer.Block > 0)
-        {
-            if (simulatedCombat.ShouldClearBlock(_player.Creature, out AbstractModel? preventer))
-                simulatedPlayer.DamageBlock(simulatedPlayer.Block, ValueProp.Move);
-            else
-                PersistentRelicSupport.TriggerAfterPreventingBlockClear(
-                    simulator,
-                    preventer,
-                    _player.Creature);
-        }
-        if (!CorePowerSupport.TriggerAfterBlockCleared(
-                simulator,
-                simulatedCombat,
-                _player.Creature))
-        {
-            return SearchBoundaryReason.PendingChoice;
-        }
-
-        if (PersistentRelicSupport.ShouldPlayerResetEnergy(simulatedCombat, _player))
-            playerState.LoseEnergy(playerState.Energy);
-        playerState.GainEnergy(PersistentPowerSupport.GetModifiedMaxEnergy(simulatedCombat, _player)
-            + simulatedCombat.ConsumeEnergyNextTurn(_player));
-        if (simulatedCombat.HasPendingChoice
-            || !PersistentPowerSupport.TriggerAfterEnergyReset(simulator, simulatedCombat, _player))
-        {
-            return SearchBoundaryReason.PendingChoice;
-        }
-        TurnStartRelicSupport.TriggerAfterEnergyReset(simulator, simulatedCombat, _player);
-        if (simulatedCombat.HasPendingChoice)
-            return SearchBoundaryReason.PendingChoice;
-        TurnStartRelicSupport.TriggerAfterEnergyResetLate(simulator, simulatedCombat, _player);
-        if (simulatedCombat.HasPendingChoice)
-            return SearchBoundaryReason.PendingChoice;
-        var progress = new PlayerStartProgress(_player, _startTurnNumber + roundIndex + 1,
+        var progress = new PlayerStartProgress(_player, participants, _startTurnNumber + roundIndex + 1,
             rootSetup: false, takingExtraTurn, processedEnemyDeaths, shufflesCrossed, simulator.ShuffleEventCount);
         SearchBoundaryReason result = ContinuePlayerStart(simulator, simulatedCombat, progress,
             PlayerStartStage.BeforeHand, this, capture, _run.Performance);
         shufflesCrossed = progress.ShufflesCrossed;
         return result;
+    }
+
+    internal static bool StartTeamPlayerTurn(CombatPredictionSimulator simulator, SimulatedCombatState combat,
+        IReadOnlyList<Player> starting, bool extraTurn, ISet<uint> deaths)
+    {
+        if (!StartPlayerSide(simulator, combat, starting, extraTurn, out var creatures)) return false;
+        var living = starting.Where(p => simulator.State.GetCreature(p.Creature).IsAlive).ToArray();
+        var responses = new TeamTurnStartResponses(deaths);
+        foreach (var player in living)
+        {
+            var state = simulator.State.GetPlayerCombatState(player);
+            state.Phase = PlayerTurnPhase.Start;
+            if (!ResetPlayerEnergy(simulator, combat, state, player)) return false;
+            combat.PrepareBeforeHandDraw(simulator, player, combat.ActiveExecutionChoices);
+            if (combat.HasPendingChoice)
+            {
+                if (!responses.Park(simulator, combat, player, TeamResumePoint.BeforeHand)) return false;
+                continue;
+            }
+            if (!ContinueTeamSetup(simulator, combat, player, responses, TeamResumePoint.BeforeHand)) return false;
+        }
+        if (!combat.TriggerSideTurnStart(simulator, CombatSide.Player, creatures, true, extraTurn) ||
+            !CorePowerSupport.ApplyEnemyDeathPowers(simulator, combat, combat.KnownEnemies, deaths)) return false;
+        foreach (var player in living)
+        {
+            EnchantmentLifecycleSupport.TriggerAfterTurnStartOrbs(simulator, player);
+            if (combat.HasPendingChoice) return false;
+        }
+        foreach (var player in living)
+            if (!responses.IsWaiting(player) && !ContinueTeamSetup(simulator, combat, player, responses,
+                TeamResumePoint.AfterPlayerStart, sideStarted: true)) return false;
+        return responses.Publish(simulator, combat);
+    }
+
+    // SetupPlayerTurn and RunAutoPrePlayPhase share the native seat's choice context.
+    // A resumed setup runs its own tail after the global side/orb barrier, once only.
+    internal static bool ContinueTeamSetup(CombatPredictionSimulator simulator, SimulatedCombatState combat,
+        Player player, TeamTurnStartResponses responses, TeamResumePoint completed, bool sideStarted = false)
+    {
+        var cursor = combat.ActiveExecutionChoices;
+        if (completed == TeamResumePoint.BeforeHand)
+        {
+            PowerLifecycleSupport.ResolvePowerAmountChanges(simulator, combat);
+            if (combat.HasPendingChoice) return false;
+            int count = PersistentPowerSupport.ConsumeModifiedHandDraw(combat, player, CombatManager.baseHandDrawCount);
+            int start = simulator.History.Entries.Count;
+            using (combat.BeginCardExecutionScope(responses.Deaths))
+                simulator.Draw(player, count, fromHandDraw: true);
+            TriggeredPowerSupport.CompensateHistorySince(simulator, combat, start);
+            if (combat.HasPendingChoice) return responses.Park(simulator, combat, player, TeamResumePoint.HandDraw);
+            completed = TeamResumePoint.HandDraw;
+        }
+        if (completed == TeamResumePoint.HandDraw)
+        {
+            using (combat.BeginCardExecutionScope(responses.Deaths))
+                combat.TriggerAfterPlayerTurnStart(simulator, player.Creature, cursor);
+            if (combat.HasPendingChoice) return responses.Park(simulator, combat, player, TeamResumePoint.AfterPlayerStart);
+            completed = TeamResumePoint.AfterPlayerStart;
+        }
+        if (sideStarted && completed == TeamResumePoint.AfterPlayerStart && simulator.State.GetCreature(player.Creature).IsAlive)
+        {
+            combat.TriggerAutoPrePlayEarly(simulator, player, combat.GetPlayerTurnNumber(player), cursor, responses.Deaths);
+            if (combat.HasPendingChoice) return responses.Park(simulator, combat, player, TeamResumePoint.AutoPrePlay);
+        }
+        return true;
+    }
+
+    private static bool StartPlayerSide(CombatPredictionSimulator simulator, SimulatedCombatState combat,
+        IReadOnlyList<Player> starting, bool extraTurn, out Creature[] participants)
+    {
+        combat.CurrentSide = CombatSide.Player;
+        if (!extraTurn) combat.RoundNumber++;
+        // Vanilla freezes the side before callbacks. Extra turns include only their selected players.
+        participants = extraTurn ? starting.Select(p => p.Creature).ToArray() : combat.Allies.ToArray();
+        foreach (var player in starting) combat.AdvancePlayerTurn(player);
+        foreach (var creature in participants) combat.BeginSideTurn(creature);
+        combat.SnapshotPowerAmountsAtTurnStart(participants);
+        if (!Engine.InCombat.Mirrors.HookMirrors.BeforeSideTurnStart(simulator, CombatSide.Player, participants))
+            return false;
+        foreach (var creature in participants) TeamRoundTransition.ClearBlock(simulator, combat, creature);
+        foreach (var creature in participants)
+            if (!CorePowerSupport.TriggerAfterBlockCleared(simulator, combat, creature)) return false;
+        return true;
+    }
+
+    private static bool ResetPlayerEnergy(CombatPredictionSimulator simulator, SimulatedCombatState simulatedCombat,
+        SimPlayerCombatState playerState, Player player)
+    {
+        if (PersistentRelicSupport.ShouldPlayerResetEnergy(simulatedCombat, player))
+            playerState.LoseEnergy(playerState.Energy);
+        playerState.GainEnergy(PersistentPowerSupport.GetModifiedMaxEnergy(simulatedCombat, player)
+            + simulatedCombat.ConsumeEnergyNextTurn(player));
+        if (simulatedCombat.HasPendingChoice
+            || !PersistentPowerSupport.TriggerAfterEnergyReset(simulator, simulatedCombat, player))
+        {
+            return false;
+        }
+        TurnStartRelicSupport.TriggerAfterEnergyReset(simulator, simulatedCombat, player);
+        if (simulatedCombat.HasPendingChoice)
+            return false;
+        TurnStartRelicSupport.TriggerAfterEnergyResetLate(simulator, simulatedCombat, player);
+        if (simulatedCombat.HasPendingChoice)
+            return false;
+        return true;
     }
 
     private RoundReplayCheckpoint? _roundReplayCheckpoint;
@@ -117,9 +177,8 @@ internal sealed partial class CombatBeamSolver
                 withoutSourceCombat.SetAmount<StratagemPower>(_player.Creature, 0);
                 using RoundReplayCheckpointCapture inactive = new(parent);
                 inactive.CaptureBeforeHandDraw(this, withoutSource, withoutSourceCombat,
-                    new TurnStartChoiceCursor(null), new ForkableSet<uint>(), 0,
-                    takingExtraTurn: false, sideTurnStartTriggeredEarly: false,
-                    drawCount: 5, willShuffle: true);
+                    new TurnStartChoiceCursor(null), new PlayerStartProgress(_player, [_player.Creature],
+                        parent.Turn, false, false, new ForkableSet<uint>(), 0, 0) { DrawCount = 5, WillShuffle = true });
                 if (inactive.HasCheckpoint)
                     throw new InvalidOperationException("Inactive shuffle-choice source displaced the post-draw prefix.");
             }
@@ -182,6 +241,7 @@ internal sealed partial class CombatBeamSolver
         SearchNode parent,
         CombatPredictionSimulator simulator,
         ForkableSet<uint> deaths,
+        Creature[] participants,
         int shufflesCrossed,
         bool takingExtraTurn,
         bool sideTurnStartTriggeredEarly,
@@ -189,6 +249,7 @@ internal sealed partial class CombatBeamSolver
     {
         private CombatPredictionSimulator? _simulator = simulator;
         private ForkableSet<uint>? _deaths = deaths;
+        public Creature[] Participants { get; } = participants;
         public int ShufflesCrossed { get; } = shufflesCrossed;
         public int? HandDrawCount { get; } = handDrawCount;
         public bool TakingExtraTurn { get; } = takingExtraTurn;
@@ -237,10 +298,9 @@ internal sealed partial class CombatBeamSolver
         }
         public void CaptureBeforeHandDraw(CombatBeamSolver owner, CombatPredictionSimulator simulator,
             SimulatedCombatState combat, TurnStartChoiceCursor cursor,
-            ISet<uint> deaths, int shufflesCrossed, bool takingExtraTurn,
-            bool sideTurnStartTriggeredEarly, int drawCount, bool willShuffle)
+            PlayerStartProgress progress)
         {
-            if (!willShuffle || !simulator.IsInProgress || combat.PlayerTurnEndRequested
+            if (!progress.WillShuffle || !simulator.IsInProgress || combat.PlayerTurnEndRequested
                 || combat.HasPendingChoice)
                 return;
             ReachedHandDrawShuffle = true;
@@ -255,15 +315,14 @@ internal sealed partial class CombatBeamSolver
                 if (power.Amount > 0 && ReferenceEquals(power.Owner, owner._player.Creature)
                     && sources.Contains(power.Id.Entry))
                 {
-                    CaptureCore(owner, simulator, combat, cursor, deaths, shufflesCrossed,
-                        takingExtraTurn, sideTurnStartTriggeredEarly, drawCount);
+                    CaptureCore(owner, simulator, combat, cursor, progress, progress.DrawCount);
                     return;
                 }
             }
         }
         public void Capture(CombatBeamSolver owner, CombatPredictionSimulator simulator,
             SimulatedCombatState combat, TurnStartChoiceCursor cursor,
-            ISet<uint> deaths, int shufflesCrossed, bool takingExtraTurn, bool sideTurnStartTriggeredEarly)
+            PlayerStartProgress progress)
         {
             if (!simulator.IsInProgress || combat.PlayerTurnEndRequested)
                 return;
@@ -279,13 +338,11 @@ internal sealed partial class CombatBeamSolver
             if (!owner._run.HasObservedPostDrawRoundChoice
                 && combat.GetAmount<ToolsOfTheTradePower>(owner._player.Creature) <= 0)
                 return;
-            CaptureCore(owner, simulator, combat, cursor, deaths, shufflesCrossed,
-                takingExtraTurn, sideTurnStartTriggeredEarly, handDrawCount: null);
+            CaptureCore(owner, simulator, combat, cursor, progress, handDrawCount: null);
         }
         private void CaptureCore(CombatBeamSolver owner, CombatPredictionSimulator simulator,
             SimulatedCombatState combat, TurnStartChoiceCursor cursor,
-            ISet<uint> deaths, int shufflesCrossed, bool takingExtraTurn,
-            bool sideTurnStartTriggeredEarly, int? handDrawCount)
+            PlayerStartProgress progress, int? handDrawCount)
         {
             if (_checkpoint != null)
                 throw new InvalidOperationException("Round prefix captured twice.");
@@ -299,8 +356,8 @@ internal sealed partial class CombatBeamSolver
                 owner._run.RoundReplayPrefixCaptures++;
                 using var measure = owner._run.Performance.Measure(SearchMetricPhase.Fork);
                 var fork = simulator.ForkStableExecutionPrefix();
-                _checkpoint = new(parent, fork, ((ForkableSet<uint>)deaths).Fork(),
-                    shufflesCrossed, takingExtraTurn, sideTurnStartTriggeredEarly, handDrawCount);
+                _checkpoint = new(parent, fork, ((ForkableSet<uint>)progress.Deaths).Fork(), progress.Participants,
+                    progress.ShufflesCrossed, progress.TakingExtraTurn, progress.SideStarted, handDrawCount);
             }
             finally
             {
@@ -332,7 +389,7 @@ internal sealed partial class CombatBeamSolver
         try
         {
             using var measure = _run.Performance.Measure(SearchMetricPhase.RoundPlayerStart);
-            var progress = new PlayerStartProgress(_player, _startTurnNumber + roundIndex + 1,
+            var progress = new PlayerStartProgress(_player, checkpoint.Participants, _startTurnNumber + roundIndex + 1,
                 rootSetup: false, checkpoint.TakingExtraTurn, deaths, shufflesCrossed, simulator.ShuffleEventCount)
             {
                 SideStarted = checkpoint.SideTurnStartTriggeredEarly,

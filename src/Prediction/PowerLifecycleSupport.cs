@@ -15,18 +15,10 @@ namespace CombatSolver;
 
 internal static class PowerLifecycleSupport
 {
-    public static int SemanticallyRelevantAmountOnTurnStart(PowerModel power)
-        => power is DrawCardsNextTurnPower or SummonNextTurnPower or HelloWorldPower or GodByrdPower
-            ? power.AmountOnTurnStart
-            : 0;
-
     // These native duration counters consume this flag. Other debuffs (e.g. Poison)
     // can carry it after application without ever consulting it during settlement.
     public static bool UsesNativeDurationSkip(Type type)
         => type == typeof(WeakPower) || type == typeof(VulnerablePower) || type == typeof(FrailPower);
-
-    public static bool SemanticallyRelevantSkipNextDurationTick(PowerModel power)
-        => UsesNativeDurationSkip(power.GetType()) && power.SkipNextDurationTick;
 
     public static void UpdateSurroundedForTarget(
         CombatPredictionSimulator simulator,
@@ -135,12 +127,14 @@ internal static class PowerLifecycleSupport
         while (true)
         {
             SimulatedPowerAmountChange[] changes = combat.DrainPowerAmountChanges();
-            if (changes.Length == 0)
+            if (changes.Length == 0 || combat.HasOnlyScalarPowers())
                 return;
             foreach (SimulatedPowerAmountChange change in changes)
             {
-                foreach (PowerModel listener in combat.EffectivePowers().ToArray())
+                var listeners = combat.EffectivePowers();
+                for (int i = 0; i < listeners.Count; i++)
                 {
+                    PowerModel listener = listeners[i];
                     if (listener.Amount <= 0)
                         continue;
                     switch (listener)
@@ -151,14 +145,14 @@ internal static class PowerLifecycleSupport
                             break;
                         case SleightOfFleshPower when change.Delta != 0
                             && change.Power.GetTypeForAmount(change.Delta) == PowerType.Debuff
-                            && change.Power.Owner.IsEnemy
+                            && change.Owner.IsEnemy
                             && ReferenceEquals(change.Applier, listener.Owner)
                             && change.Power is not ITemporaryPower:
                             using (simulator.PushDamageSource(
                                 CombatDamageSource.For(CombatDamageSourceKind.Power, nameof(SleightOfFleshPower))))
                             {
                                 simulator.Damage(
-                                    change.Power.Owner,
+                                    change.Owner,
                                     listener.Amount,
                                     ValueProp.Unpowered,
                                     listener.Owner);

@@ -32,7 +32,9 @@ internal static class FrostOrbMirrors
         if (context.Simulator.HasPendingChoice)
             return completedTargets;
 
-        if (!orb.Owner.Creature.HasPower<HibernatePower>())
+        if (!(context.State.CombatState is SimulatedCombatState branch
+            ? branch.GetAmount<HibernatePower>(orb.Owner.Creature) > 0
+            : orb.Owner.Creature.HasPower<HibernatePower>()))
         {
             return completedTargets;
         }

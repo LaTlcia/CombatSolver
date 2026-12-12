@@ -85,19 +85,25 @@ internal static class ModifyBlockMultiplicativeMirrors
 
         SimulatedCombatState combat = context.State.CombatState as SimulatedCombatState
             ?? throw new InvalidOperationException("Unmovable prediction requires SimulatedCombatState.");
-        int earlierEvents = combat.GetBlockCardsPlayedThisTurn(power.Owner)
-            - context.Simulator.GetPoweredBlockEvents(context.CardPlay);
-        return earlierEvents < power.Amount ? 2m : 1m;
+        int earlierPlays = combat.GetBlockCardsPlayedThisTurn(power.Owner);
+        if (context.CardPlay is { } play && play.Player.Creature == power.Owner && context.Simulator.GavePoweredBlock(play))
+            earlierPlays--;
+        return earlierPlays < power.Amount ? 2m : 1m;
     }
 
     private static decimal HandleMultiplayerScaling(
         MultiplayerScalingModel _,
         ModifyBlockMultiplicativeMirrorContext context)
     {
-        int playerCount = context.State.CombatState.Players.Count;
-        if (playerCount != 1)
-            throw new NotSupportedException($"CombatSolver only supports single-player combat, found {playerCount} players.");
-        return 1m;
+        if ((!context.Target.IsPrimaryEnemy && !context.Target.IsSecondaryEnemy)
+            || !context.Props.IsPoweredCardOrMonsterMoveBlock())
+            return 1m;
+
+        int count = context.State.CombatState.Players.Count;
+        if (count <= 2) return count;
+        var combat = context.State.CombatState as SimulatedCombatState
+            ?? throw new InvalidOperationException("Multiplayer block scaling requires a combat snapshot.");
+        return count * MultiplayerScalingModel.GetMultiplayerScaling(combat.Encounter, combat.CurrentActIndex);
     }
 
     private static decimal HandlePaelsLegion(

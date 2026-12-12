@@ -1,3 +1,4 @@
+using MegaCrit.Sts2.Core.Models.Powers;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Models;
 using CombatSolver.Engine.Common;
@@ -37,7 +38,9 @@ internal sealed partial class SimulatedCombatState
             _cardsExhaustedThisTurn = _cardsExhaustedThisTurn?.Fork(),
             _doomAppliersThisTurn = _doomAppliersThisTurn?.Fork(),
             _unblockedDamageThisTurn = _unblockedDamageThisTurn?.Fork(),
+            _incomingAttack = _incomingAttack?.Fork(),
             _cumulativeHpLost = _cumulativeHpLost?.Fork(),
+            _directKillHpLost = _directKillHpLost?.Fork(),
             _recoveredHp = _recoveredHp?.Fork(),
             _poweredAttackHitsThisTurn = _poweredAttackHitsThisTurn?.Fork(),
             _cardsDiscardedThisTurn = _cardsDiscardedThisTurn?.Fork(),
@@ -80,6 +83,8 @@ internal sealed partial class SimulatedCombatState
             _potionUses = _potionUses?.Fork(),
             _outstandingStolenGold = _outstandingStolenGold,
             _outstandingStolenCards = _outstandingStolenCards,
+            HopperForecast = HopperForecast,
+            _hopperDeckSlots = _hopperDeckSlots,
             _longTermResourceValue = _longTermResourceValue,
             _growthRewards = _growthRewards,
             _brightestFlameMaxHpSpent = _brightestFlameMaxHpSpent,
@@ -112,8 +117,8 @@ internal sealed partial class SimulatedCombatState
             foreach (((MegaCrit.Sts2.Core.Entities.Creatures.Creature owner, Type type), PowerModel power) in _powers)
                 fork._powers.Add((owner, type), ForkPower(power, context));
         }
-        if (_powerListenerOrder is not null)
-            fork._powerListenerOrder = _powerListenerOrder.Select(context.RequireRemap).ToList();
+        ForkCompactPowers(fork, context);
+        fork._powerListenerOrder = ForkPowerOrder(context);
 
         if (_nightmareSelections is not null)
         {
@@ -137,22 +142,7 @@ internal sealed partial class SimulatedCombatState
         fork._dampenOriginalUpgrades = ForkDampenCards(context);
         fork._lastAttackThisTurn = ForkHistoryCourseCards(_lastAttackThisTurn, context);
         fork._lastAttackPreviousTurn = ForkHistoryCourseCards(_lastAttackPreviousTurn, context);
-        if (_registeredCombatCards is not null)
-        {
-            // 观察者只往卡上写一个回调，不读也不写任何被 ForkCard 改动的状态，
-            // 所以可以和分叉同一趟走完：卡的顺序、ForkCard 的调用序列都不变。
-            // Generation/transformation first registers one card before removing a replacement.
-            // One spare slot prevents that first insertion from copying the entire forked list.
-            List<PredictedCard> registeredCombatCards = new(
-                _registeredCombatCards.Count == 0 ? 0 : _registeredCombatCards.Count + 1);
-            foreach (PredictedCard card in _registeredCombatCards)
-            {
-                PredictedCard forkedCard = ForkCard(card, context);
-                registeredCombatCards.Add(forkedCard);
-                fork.ObserveCardMutations(forkedCard);
-            }
-            fork._registeredCombatCards = registeredCombatCards;
-        }
+        ForkRegisteredCombatCards(fork, context);
         fork._generatedCombatCards = ForkCardList(_generatedCombatCards, context);
 
         if (_orbitEnergyRemainders is not null)
@@ -179,7 +169,7 @@ internal sealed partial class SimulatedCombatState
     {
         // CardModifier membership cannot change which Power models are active. Preserve this
         // independently invalidated projection even when listener arrays must stay conservative.
-        if (_effectivePowers is not null)
+        if (_compactPowerCount == 0 && _effectivePowers is not null)
             fork._effectivePowers = RemapCachedPowers(_effectivePowers, context);
 
         // BaseLib CardModifier membership lives in an opaque side table and can change
@@ -189,23 +179,38 @@ internal sealed partial class SimulatedCombatState
         if (!CanReuseHookListenerCache)
             return;
 
-        if (_baseHookListenerPrefix is not null)
-            fork._baseHookListenerPrefix = RemapCachedModels(_baseHookListenerPrefix, context);
+        // Base Power entries are the captured identities, never the branch's cloned
+        // listeners. Pile wrappers need no mapping here. Orbs and continuation
+        // previews do, so they retain the full reference walk.
+        if (!context.HasNonPowerModelMapping)
+        {
+            fork._baseHookListenerPrefix = _baseHookListenerPrefix;
+            fork._baseHookListeners = _baseHookListeners;
+            fork._listenerPlan = _listenerPlan;
+        }
+        else
+        {
+            if (_baseHookListenerPrefix is not null)
+                fork._baseHookListenerPrefix = RemapCachedModels(_baseHookListenerPrefix, context);
+            if (_baseHookListeners is not null)
+                fork._baseHookListeners = _baseHookListeners is ConcatenatedListenerView baseView
+                    && ReferenceEquals(baseView.Prefix, _baseHookListenerPrefix)
+                    && fork._baseHookListenerPrefix is { } basePrefix
+                    ? new ConcatenatedListenerView(basePrefix, RemapCachedModels(baseView.Suffix, context))
+                    : RemapCachedModels(_baseHookListeners, context);
+        }
+
+        // The base list contains frozen identities, not the effective branch
+        // models. Never force a deferred Power just to restore a derived cache.
+        if (_compactPowerCount != 0)
+            return;
+
         if (_effectiveHookListenerPrefix is not null)
             fork._effectiveHookListenerPrefix = ReferenceEquals(_effectiveHookListenerPrefix, _baseHookListenerPrefix)
                 ? fork._baseHookListenerPrefix : RemapCachedModels(_effectiveHookListenerPrefix, context);
         if (_activeHookListenerPrefix is not null)
             fork._activeHookListenerPrefix = ReferenceEquals(_activeHookListenerPrefix, _effectiveHookListenerPrefix)
                 ? fork._effectiveHookListenerPrefix : RemapCachedModels(_activeHookListenerPrefix, context);
-
-        if (_baseHookListeners is not null)
-        {
-            fork._baseHookListeners = _baseHookListeners is ConcatenatedListenerView baseView
-                && ReferenceEquals(baseView.Prefix, _baseHookListenerPrefix)
-                && fork._baseHookListenerPrefix is { } basePrefix
-                ? new ConcatenatedListenerView(basePrefix, RemapCachedModels(baseView.Suffix, context))
-                : RemapCachedModels(_baseHookListeners, context);
-        }
 
         if (_effectiveHookListeners is not null)
         {
@@ -338,9 +343,9 @@ internal sealed partial class SimulatedCombatState
             data.numberOfCardsPlayedSinceApplied = original.numberOfCardsPlayedSinceApplied;
             data.cardsBeingPlayed.AddRange(original.cardsBeingPlayed.Select(context.RequireRemap));
         }
-        if (source is MegaCrit.Sts2.Core.Models.Powers.YahPower yah)
-            ((MegaCrit.Sts2.Core.Models.Powers.YahPower)fork).GetInternalData<MegaCrit.Sts2.Core.Models.Powers.YahPower.Data>().triggeredThisTurn =
-                yah.GetInternalData<MegaCrit.Sts2.Core.Models.Powers.YahPower.Data>().triggeredThisTurn;
+        if (source is LullabyPower lullaby)
+            fork.GetInternalData<LullabyPower.Data>().paidCompletions.UnionWith(
+                lullaby.GetInternalData<LullabyPower.Data>().paidCompletions);
         if (source is MegaCrit.Sts2.Core.Models.Powers.ImpaledPower impaled)
         {
             var copy = (MegaCrit.Sts2.Core.Models.Powers.ImpaledPower)fork;

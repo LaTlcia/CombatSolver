@@ -78,7 +78,7 @@ internal static partial class StrategicHpRecoveryBound
 
     // Native Vital Spark only attaches Tainted to skills and applies TaintedPower.
     // Tainted has no OnPlay callback; TaintedPower only adds powered attack damage
-    // and removes itself after the enemy turn. Neither can restore player HP.
+    // and expires before the owner's next participating turn. Neither can restore player HP.
     // Slither only randomizes this card's energy cost on draw. Inky only applies Weak.
     // Neither generates cards or restores HP; other attachments stay unknown.
     private static bool HasCertifiedRemainingAttachments(CardModel card)

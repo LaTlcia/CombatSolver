@@ -157,13 +157,6 @@ internal sealed partial class SolverLoopGroup : PanelContainer
         _badgeLabel.SizeFlagsVertical = SizeFlags.ShrinkCenter;
         _badge.AddChild(_badgeLabel);
 
-        Actions.AddChild(_badge);
-        Actions.ChildEnteredTree += child =>
-        {
-            if (child != _badge)
-                Actions.MoveChild(_badge, -1);
-        };
-
         SolverLocaleRefresh.Bind(this, () =>
         {
             _badgeLabel.Text = SolverText.Format($"循环 ×{run.Repetitions}");

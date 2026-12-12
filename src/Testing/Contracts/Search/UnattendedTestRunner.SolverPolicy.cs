@@ -28,9 +28,9 @@ internal sealed partial class UnattendedTestRunner
             int MaxCardBranchesPerNode) expected = preset switch
         {
             SolverPerformancePreset.Low => (60_000, 45, 60_000, 24),
-            SolverPerformancePreset.Medium => (120_000, 60, 120_000, 32),
-            SolverPerformancePreset.High => (180_000, 90, 250_000, 48),
-            SolverPerformancePreset.VeryHigh => (300_000, 135, 500_000, 72),
+            SolverPerformancePreset.Medium => (120_000, 60, 1_200_000, 32),
+            SolverPerformancePreset.High => (180_000, 90, 2_000_000, 48),
+            SolverPerformancePreset.VeryHigh => (300_000, 135, 4_000_000, 72),
             _ => throw new ArgumentOutOfRangeException(nameof(preset)),
         };
         if (snapshot.Profile.SoftTimeBudgetMilliseconds != expected.SoftTimeBudgetMilliseconds

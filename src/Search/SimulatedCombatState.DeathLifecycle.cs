@@ -188,8 +188,8 @@ internal sealed partial class SimulatedCombatState
                 if (moveId == "REVIVE_MOVE")
                 {
                     SimCreatureState state = simulator.State.GetCreature(creature);
-                    state.CurrentHp = state.MaxHp;
                     SetDeathPhase(creature, PredictedDeathPhase.None);
+                    simulator.Heal(creature, state.MaxHp - state.CurrentHp);
                 }
                 break;
         }
@@ -237,8 +237,8 @@ internal sealed partial class SimulatedCombatState
         hp = (int)Creature.ScaleHpForMultiplayer(hp, Encounter, Players.Count, _currentActIndex);
         SimCreatureState state = simulator.State.GetCreature(creature);
         state.SetMaxHp(hp);
-        state.CurrentHp = hp;
         SetDeathPhase(creature, PredictedDeathPhase.None);
+        simulator.Heal(creature, hp);
         if (respawns == 1)
         {
             Apply<PainfulStabsPower>(creature, 1, creature);
@@ -252,7 +252,12 @@ internal sealed partial class SimulatedCombatState
     }
 
     private void SetDeathPhase(Creature creature, PredictedDeathPhase phase)
-        => (_deathPhases ??= [])[creature] = phase;
+    {
+        if (phase == PredictedDeathPhase.None)
+            _deathPhases?.Remove(creature);
+        else
+            (_deathPhases ??= [])[creature] = phase;
+    }
 
     // One entry per creature that has started dying. Enough headroom for a full enemy roster plus
     // summons; anything larger falls back to the heap rather than growing the stack frame.

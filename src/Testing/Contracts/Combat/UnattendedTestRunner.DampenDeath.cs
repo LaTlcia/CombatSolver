@@ -59,6 +59,8 @@ internal sealed partial class UnattendedTestRunner
         SetEnergy(player, 3);
         string cardId = _request.ScenarioId.EndsWith("-SCYTHE", StringComparison.Ordinal) ? "THE_SCYTHE" : "CLAW";
         await InjectCardAsync(combat, player, new UnattendedCardInjection { CardId = cardId, Pile = "Hand", UpgradeLevels = 1 });
+        await InjectCardAsync(combat, player, new UnattendedCardInjection { CardId = "DINGY_DAGGER", Pile = "Hand", UpgradeLevels = 3 });
+        var dagger = FindActualHandCard(player, "DINGY_DAGGER", 0);
         var caster = combat.Enemies.Single(e => e.Monster!.Id.Entry == "MAGI_KNIGHT");
         await CreatureCmd.SetCurrentHp(caster, 1);
         var dampen = await PowerCmd.Apply<DampenPower>(new BlockingPlayerChoiceContext(), player.Creature, 1, caster, null)
@@ -67,6 +69,11 @@ internal sealed partial class UnattendedTestRunner
         var root = CombatRootSnapshot.Capture(combat);
         var simulator = root.ForkSimulator();
         var shadow = (SimulatedCombatState)simulator.State.CombatState;
+        var simulatedDagger = simulator.State.FindCard(dagger)!;
+        if (dagger.CurrentUpgradeLevel != 0 || simulatedDagger.Preview.CurrentUpgradeLevel != 0)
+            throw new InvalidOperationException("Dampen must remove all three dagger upgrades.");
+        CardCmd.Upgrade(dagger);
+        simulator.Upgrade(simulatedDagger);
         var card = FindActualHandCard(player, cardId, 0);
         PlaySimulatedCard(simulator, shadow, simulator.State.FindCard(card)!, caster, combat.Enemies.ToArray());
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(10));
@@ -77,6 +84,8 @@ internal sealed partial class UnattendedTestRunner
         var other = combat.Enemies.First(e => !ReferenceEquals(e, caster));
         AssertSnapshotEqual(CaptureSimulated(simulator, shadow, player, other), CaptureActual(combat, player, other),
             _request.ScenarioId, "CasterDeathBeforeCardGrowth");
+        if (dagger.CurrentUpgradeLevel != 4 || simulatedDagger.Preview.CurrentUpgradeLevel != 4)
+            throw new InvalidOperationException("Dampen must restore three prior upgrades on top of one gained in combat.");
         _completedChecks.Add($"Dampen:NativeCasterDeath:UpgradeBeforeGrowth:{cardId}:FullStateAndRng");
     }
 }

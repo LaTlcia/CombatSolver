@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "scenarioId": "SMART-PAID-OPENING",
+  "characterId": "IRONCLAD",
+  "encounterId": "FUZZY_WURM_CRAWLER_WEAK",
+  "seed": "SMARTPAID",
+  "enemyCurrentHp": 12,
+  "initialEnemyMoveIds": ["FIRST_ACID_GOOP"],
+  "initialPlayerHp": 30,
+  "initialPlayerMaxHp": 80,
+  "initialPlayerEnergy": 1,
+  "clearPlayerHand": true,
+  "clearPlayerPiles": true,
+  "powers": [{ "powerId": "STRENGTH_POWER", "target": "Enemy", "amount": 15 }],
+  "cards": [
+    { "cardId": "STRIKE_IRONCLAD", "pile": "Hand" },
+    { "cardId": "STRIKE_IRONCLAD", "pile": "Draw" }
+  ],
+  "potions": [{ "potionId": "FIRE_POTION" }]
+}

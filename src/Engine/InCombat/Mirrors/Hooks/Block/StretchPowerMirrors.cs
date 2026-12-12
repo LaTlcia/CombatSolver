@@ -12,7 +12,7 @@ internal static class StretchPowerMirrors
 {
     internal static void Before(StretchPower power, BeforeCardPlayedMirrorContext context)
     {
-        if (context.CardPlay.Player.Creature != power.Owner || !context.PreviewCard.GainsBlock) return;
+        if (context.CardPlay.Player.Creature != power.Owner || !GainsBlock(context.PreviewCard)) return;
         var state = context.StateStore.Get<State>(power);
         if (state.Play is not null) return;
         state.Play = context.CardPlay;
@@ -24,11 +24,13 @@ internal static class StretchPowerMirrors
         if (context.CardSource?.Preview.Owner != power.Owner.Player || !context.Props.IsPoweredCardOrMonsterMoveBlock()) return 0;
         var state = context.StateStore.Get<State>(power);
         if (state.Play is not null && !ReferenceEquals(state.Play, context.CardPlay)) return 0;
-        if (context.CardPlay is null) return power.Amount;
+        if (context.CardPlay is null) return GainsBlock(context.CardSource!.Preview) ? power.Amount : 0;
         if (state.Play is null || state.Play.Player != context.CardSource!.Preview.Owner) return 0;
         state.GaveBlock = true;
-        return power.Amount;
+        return state.StartingAmount;
     }
+
+    private static bool GainsBlock(CardModel card) => card.GainsBlock || card.Enchantment?.GainsBlock == true;
 
     internal static void After(StretchPower power, AfterCardPlayedMirrorContext context)
         => Complete(context.Simulator, power, context.StateStore.Get<State>(power), context.CardPlay, true);

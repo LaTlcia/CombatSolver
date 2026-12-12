@@ -21,8 +21,11 @@ internal sealed class MirroredHookListenerFilter(bool enabled)
 
     private static readonly Guid AuditedWindowsCardGetterHotfixMvid = new("9d417b39-1d40-4fc7-b993-28acdc29e151");
 
+    // v0.115.0: HasBeenRemovedFromState, Affliction and Enchantment remain ldarg.0/ldfld/ret.
+    private static readonly Guid AuditedCardGetter115 = new("28a8de2d-31d6-4d10-8f3c-1ca84787b1b3");
+
     internal static bool IsAuditedCardGetterModule(Guid mvid)
-        => mvid == AuditedCardGetterMvid || mvid == AuditedCardGetterHotfixMvid
+        => mvid == AuditedCardGetter115 || mvid == AuditedCardGetterMvid || mvid == AuditedCardGetterHotfixMvid
             || mvid == AuditedWindowsCardGetterHotfixMvid;
 
     private static readonly MethodInfo[] ProjectionReadMethods =
@@ -122,6 +125,8 @@ internal sealed class MirroredHookListenerFilter(bool enabled)
         [nameof(AbstractModel.AfterArrowImpaled)] = MirroredHookMask.AdditionalCallbacks,
         [nameof(AbstractModel.AfterArrowDislodged)] = MirroredHookMask.AdditionalCallbacks,
         [nameof(AbstractModel.ModifyPreBlockDamageTarget)] = MirroredHookMask.AdditionalCallbacks,
+        [nameof(AbstractModel.ModifyUnblockedDamageTarget)] = MirroredHookMask.AdditionalCallbacks,
+        [nameof(AbstractModel.AfterModifyingHpLostBeforeOsty)] = MirroredHookMask.AdditionalCallbacks,
         [nameof(AbstractModel.ModifyDamageMultiplicativeLate)] = MirroredHookMask.AdditionalCallbacks,
         [nameof(AbstractModel.AfterModifyingBlockAmount)] = MirroredHookMask.AfterModifyingBlockAmount,
         [nameof(AbstractModel.AfterModifyingCardPlayCount)] = MirroredHookMask.AfterModifyingCardPlayCount,
@@ -181,14 +186,33 @@ internal sealed class MirroredHookListenerFilter(bool enabled)
     // The immutable decision is shared by its forks; no model or live state is cached.
     internal static MirroredHookListenerFilter Capture()
         => new(!BaseHooks.Append(NativeKeywordHook).Any(method =>
-            Harmony.GetPatchInfo(method) is { } patches && patches.Owners.Count != 0));
+            Harmony.GetPatchInfo(method) is { } patches && patches.Owners.Count != 0
+            && !IsKeywordQueryScope(method, patches)));
+
+    // The audited transpiler only scopes the existing listener enumeration by query ID.
+    // Use the same proof for dispatch and continuation identity: a native replay worker
+    // has no RitsuLib patches. Never exempt a second patch or a modified transpiler.
+    private static readonly Guid KeywordScopeRuntime0621 = new("c07166b2-49ce-47b4-a557-66da00a8fe65");
+
+    private static bool IsKeywordQueryScope(MethodInfo method, Patches patches)
+        => method == NativeKeywordHook && IsAuditedCardGetterModule(method.Module.ModuleVersionId) && patches is
+            {
+                Prefixes.Count: 0, Postfixes.Count: 0, Transpilers.Count: 1, Finalizers.Count: 0,
+                InnerPrefixes.Count: 0, InnerPostfixes.Count: 0
+            }
+            && patches.Transpilers[0].PatchMethod is { Name: "Transpiler" } target
+            && target.DeclaringType?.FullName == "STS2RitsuLib.Performance.Patches.HookListenerIndexPatches+HookMethodQueryScopePatch"
+            && (target.Module.ModuleVersionId == PredictionRitsuCapabilityAudit.AuditedRuntimeMvid0619
+                || method.Module.ModuleVersionId == AuditedCardGetter115 && target.Module.ModuleVersionId == KeywordScopeRuntime0621)
+            && !PredictionPlayerPotionCallbackAudit.IsPatched(target);
 
     internal static string? CaptureLivePatchStamp()
     {
         StringBuilder? text = null;
         foreach (MethodInfo method in BaseHooks.Append(NativeKeywordHook).Concat(ProjectionReadMethods))
         {
-            if (Harmony.GetPatchInfo(method) is not { } patches || patches.Owners.Count == 0)
+            if (Harmony.GetPatchInfo(method) is not { } patches || patches.Owners.Count == 0
+                || IsKeywordQueryScope(method, patches))
                 continue;
             text ??= new StringBuilder();
             text.Append(method.DeclaringType?.FullName).Append('.').Append(method.Name).Append('=');
@@ -196,6 +220,8 @@ internal sealed class MirroredHookListenerFilter(bool enabled)
             AppendPatchGroup(text, 'X', patches.Postfixes);
             AppendPatchGroup(text, 'T', patches.Transpilers);
             AppendPatchGroup(text, 'F', patches.Finalizers);
+            AppendPatchGroup(text, 'p', patches.InnerPrefixes);
+            AppendPatchGroup(text, 'x', patches.InnerPostfixes);
             text.Append(';');
         }
         return text is null

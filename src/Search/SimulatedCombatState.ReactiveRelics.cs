@@ -176,6 +176,9 @@ internal sealed partial class SimulatedCombatState
                      .SelectMany(RelicsOf)
                      .Where(relic => !relic.IsMelted && participants.Contains(relic.Owner.Creature)))
         {
+            // A hand effect can knock out a participant before this native hook starts.
+            if (!simulator.State.GetPlayerCombatState(relic.Owner).HooksActive)
+                continue;
             switch (relic)
             {
                 case JossPaper value:

@@ -46,7 +46,34 @@ internal abstract class SearchGcScope(
         Volatile.Write(ref _lifecycleCompleted, 1);
     }
 
-    public abstract void Dispose();
+    private int _users = 1, _closed;
+    internal IDisposable Join()
+    {
+        while (true)
+        {
+            int count = Volatile.Read(ref _users);
+            ObjectDisposedException.ThrowIf(count == 0 || Volatile.Read(ref _closed) != 0, this);
+            if (Interlocked.CompareExchange(ref _users, count + 1, count) == count) return new Participant(this);
+        }
+    }
+
+    private sealed class Participant(SearchGcScope owner) : IDisposable
+    {
+        private SearchGcScope? _owner = owner;
+        public void Dispose() => Interlocked.Exchange(ref _owner, null)?.Release();
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _closed, 1) == 0) Release();
+    }
+
+    private void Release()
+    {
+        if (Interlocked.Decrement(ref _users) == 0) Exit();
+    }
+
+    protected abstract void Exit();
 }
 
 /// <summary>Runtime API calls and observed region transitions, not CLR generation-count deltas.</summary>

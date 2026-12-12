@@ -84,9 +84,8 @@ internal sealed partial class CombatBeamSolver
                 PowerAmountGain<SongPathPower>(parent, child),
                 FoolCountTag(child, CardTag.Cho),
                 incoming),
-            "TUNE" => PowerPerTurnResourcePotential(
-                PowerAmountGain<TunePower>(parent, child) * energyUnit,
-                Math.Min(turns, FoolCountTag(child, CardTag.Ki))),
+            "TUNE" => Math.Min(FoolUpgradableCards(child),
+                SaturatingProduct(PowerAmountGain<TunePower>(parent, child), FoolRemainingKiTriggers(child, turns))),
             "VIOLENT_CHORD" => PowerPerTriggerDamagePotential(
                 child,
                 SaturatingProduct(PowerAmountGain<ViolentChordPower>(parent, child), enemies),
@@ -139,6 +138,17 @@ internal sealed partial class CombatBeamSolver
             (int)Math.Min(int.MaxValue, (long)Math.Max(0, baseDamage) * Math.Max(0, percent) / 100));
 
     // ---- 共用冻结事实：只读分支快照，不修改任何状态 ----
+
+    private int FoolUpgradableCards(SearchNode node)
+        => PowerLiveCards(node).Count(card => card.Preview.IsUpgradable);
+
+    private int FoolRemainingKiTriggers(SearchNode node, int futureTurns)
+    {
+        var combat = (SimulatedCombatState)node.Snapshot.Simulator.State.CombatState;
+        bool kiAvailableInHand = !combat.PlayedMelody(_player, CardTag.Ki)
+            && PowerHandCards(node).Any(card => card.Preview.Tags.Contains(CardTag.Ki));
+        return Math.Min(FoolCountTag(node, CardTag.Ki), futureTurns + (kiAvailableInHand ? 1 : 0));
+    }
 
     private int FoolCountTag(SearchNode node, CardTag tag)
         => PowerLiveCards(node).Count(card => card.Preview.Tags.Contains(tag));
