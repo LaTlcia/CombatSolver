@@ -186,3 +186,10 @@ dotnet build CombatSolver.csproj -c Release -p:CopyModOnBuild=false
 CombatSolver 由 **Torch1230 和贡献者**开发，采用 [MIT License](LICENSE)。内置模拟核心经原作者授权，使用并改造了 **hotwords123** 的 [Random Foreseer](https://github.com/hotwords123/StS2.RandomForeseer) 中与战斗状态、牌堆、随机数、分支复制、历史和效果模拟相关的实现。运行时无需安装 Random Foreseer，CombatSolver 也不分发其程序集。
 
 请在分发二进制时保留 [LICENSE](LICENSE) 和 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，其中记录了原作者署名、代码来源与许可。感谢 hotwords123 及所有贡献者。
+
+## 关于本项目 / 致谢
+
+本项目最初 Fork 自 [CombatSolver](https://github.com/Torch1230/CombatSolver)（由 [@Torch1230 和贡献者](https://github.com/Torch1230) 创建）。
+由于后续对整体架构与核心逻辑进行了大幅重构，且发展方向与原项目有所不同，本仓库已脱离原 Fork 网络并作为独立项目维护。感谢原作者的早期工作与启发。
+
+> 如遇到本项目相关问题，请直接在本仓库提交 Issue，勿前往原仓库反馈。
