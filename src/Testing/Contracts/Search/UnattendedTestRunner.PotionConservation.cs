@@ -33,6 +33,21 @@ internal sealed partial class UnattendedTestRunner
                 .VerifyPotionConservationForTesting(potion, neededForKill, expectOmission));
             _completedChecks.Add($"PotionConservation:{potion}:forced={forced}:neededForKill={neededForKill}:omitted={expectOmission}");
         }
+
+        await InjectCardAsync(combat, player, new() { CardId = "SECRET_WEAPON", Pile = "Hand" });
+        foreach (var item in player.Potions.ToArray()) item.Discard();
+        InjectPotionForTest(player, "DROPLET_OF_PRECOGNITION");
+        var choiceRoot = CombatRootSnapshot.Capture(combat);
+        var choiceNames = SolverDisplayNames.Capture(combat);
+        var choicePolicy = SolverController.CaptureSearchPolicy(SolverSettings.Capture(), combat, false, null) with
+        {
+            PotionPolicy = SolverPotionPolicy.Smart,
+            PotionStrategy = new(SolverPotionPolicy.Smart, []),
+        };
+        var choiceDamage = BattleDamageTracker.Observe(combat);
+        await Task.Run(() => new CombatBeamSolver(choiceRoot, choiceNames, choiceDamage, choicePolicy, CancellationToken.None)
+            .VerifyOmissionChoicesForTesting());
+        _completedChecks.Add("PotionConservation:targeted-replay:card+potion+stale-tokens+value-cache");
     }
     private async Task AssertTeamPotionConservationAsync(CombatState combat)
     {
@@ -80,12 +95,15 @@ internal sealed partial class CombatBeamSolver
             int trials = 8;
             if (TryConserveSmartPotion(node, () => true, ref trials) != null || trials != 8)
                 throw new InvalidOperationException("Expired search performed an omission trial");
+            int expanded = _run.Expanded, transitions = _run.TransitionCount;
             var kept = TryConserveSmartPotion(node, () => false, ref trials);
             try
             {
                 if ((kept != null) != expected || kept != null && (!IsSimulatedVictory(kept) || kept.PotionCount != 0 ||
                     kept.Snapshot.CumulativePlayerHpLost != node.Snapshot.CumulativePlayerHpLost || kept.Turn != node.Turn))
                     throw new InvalidOperationException($"Wrong omission decision for {potion}, expected {expected}");
+                if (_run.Expanded != expanded || expected && !_includeTurnSetup && _run.TransitionCount - transitions != 2)
+                    throw new InvalidOperationException($"Expected one transition per suffix action for {potion}");
             }
             finally { kept?.Snapshot.ReleaseSimulator(); }
         }
@@ -94,13 +112,98 @@ internal sealed partial class CombatBeamSolver
         void Step(PlanActionKind kind)
         {
             var children = BuildTrajectoryChildren(node);
+            if (node.ActionCount == 0)
+            {
+                var random = new Random(17);
+                if (children.Count < 2 || children.Any(IsSimulatedVictory))
+                    throw new InvalidOperationException("Resource probe requires nonlethal alternatives.");
+                _ = ChooseIlsChild(children, node, random, 2, false, null, null, true,
+                    role: IlsRole.Explore, resourceWalk: true);
+                if (random.Next() != new Random(17).Next())
+                    throw new InvalidOperationException("A deterministic resource probe changed the next exploration cut.");
+            }
             var chosen = children.FirstOrDefault(n => n.Action?.Kind == kind &&
                 (kind != PlanActionKind.PlayCard || n.Action.CardId == "STRIKE_IRONCLAD"));
             ReleaseDroppedSnapshots(children, chosen == null ? [] : [chosen]);
             if (chosen == null) throw new InvalidOperationException($"Fixture missing {kind} for {potion}");
+            if (node.ActionCount == 0)
+            {
+                var action = chosen.Action!;
+                foreach (var invalid in new[]
+                {
+                    action with { TargetIndex = action.TargetIndex + 1 },
+                    action with { TargetCombatId = null },
+                    action with { CardStateOccurrence = action.CardStateOccurrence + 1 },
+                    action with { Turn = action.Turn + 1 },
+                })
+                    if (ReplayOmissionStep(node, invalid) != null)
+                        throw new InvalidOperationException("Accepted a stale directed replay action");
+                VerifyReleasedValueHeads(node, chosen);
+            }
             node.Snapshot.ReleaseSimulator();
             node = chosen;
         }
+    }
+
+    private static void VerifyReleasedValueHeads(SearchNode rootNode, SearchNode child)
+    {
+        Span<double> scores = stackalloc double[2];
+        CombatValueGuidance.RankSolo([rootNode, child], scores, IlsRole.Rescue);
+        double original = scores[0];
+        var raw = rootNode.Snapshot.ValueHeads ?? throw new InvalidOperationException("Missing solo value heads");
+        rootNode.Snapshot.ReleaseSimulator();
+        var risky = rootNode with { HasPredictionRisk = true };
+        CombatValueGuidance.RankSolo([rootNode, risky], scores, IlsRole.Rescue);
+        if (scores[0] != original || scores[1] != 0 || !CombatValueGuidance.HasSoloValue(rootNode))
+            throw new InvalidOperationException("Lost released-node value or ranked an unsafe branch");
+        CombatValueGuidance.RankSolo([rootNode, child], scores, IlsRole.Conserve);
+        double expected = CombatValueGuidance.Score(raw.WinLogit, raw.Loss, IlsRole.Conserve);
+        double tail = CombatValueGuidance.Score(-13, 4, IlsRole.Conserve);
+        if (tail <= CombatValueGuidance.Score(-14, 4, IlsRole.Conserve)
+            || tail <= CombatValueGuidance.Score(-13, 5, IlsRole.Conserve))
+            throw new InvalidOperationException("Boss-scale forecasts must retain both cost and survival gradients.");
+        if (scores[0] != expected || ChooseIlsCut([rootNode, risky, rootNode, child], new Random(1), 2, IlsRole.Conserve) != 1)
+            throw new InvalidOperationException("Cut ranking did not use the released-node heads for Conserve");
+    }
+
+    internal void VerifyOmissionChoicesForTesting()
+    {
+        var snapshot = Replay([]);
+        SearchNode start = new(null, 0, 0, 0, snapshot.Turn, SearchRouteTraits.None, 0, snapshot.Score, snapshot.StateKey,
+            snapshot.HasRisk, snapshot.BoundaryReason, false, null, snapshot, CombatProgressState.Capture(snapshot));
+        var controls = BuildTrajectoryChildren(start);
+        try
+        {
+            foreach (var kind in new[] { PlanActionKind.PlayCard, PlanActionKind.UsePotion })
+            {
+                var control = controls.First(c => c.Action?.Kind == kind && c.Action.Choice?.Cards.Count == 1);
+                var action = control.Action!;
+                var choice = action.Choice!;
+                var token = choice.Cards[0];
+                int transitions = _run.TransitionCount;
+                var direct = ReplayOmissionStep(start, action)
+                    ?? throw new InvalidOperationException($"Rejected a legal {kind} choice");
+                try
+                {
+                    AssertIncrementalEquivalent(action, [action], direct.Snapshot, control.Snapshot);
+                    if (_run.TransitionCount != transitions + 1)
+                        throw new InvalidOperationException($"Replayed {kind} siblings");
+                }
+                finally { direct.Snapshot.ReleaseSimulator(); }
+                foreach (var invalid in new[]
+                {
+                    choice with { Cards = [] },
+                    choice with { Cards = [token with { StateKey = token.StateKey + "!" }] },
+                    choice with { Cards = [token with { SourceOccurrence = token.SourceOccurrence + 1 }] },
+                    choice with { Cards = [token with { OptionOccurrence = token.OptionOccurrence + 1 }] },
+                    choice with { Cards = [token, token] },
+                    choice with { ContextId = "obsolete" },
+                })
+                    if (ReplayOmissionStep(start, action with { Choice = invalid }) != null)
+                        throw new InvalidOperationException($"Accepted an invalid {kind} choice");
+            }
+        }
+        finally { ReleaseDroppedSnapshots(controls, []); snapshot.ReleaseSimulator(); }
     }
 }
 

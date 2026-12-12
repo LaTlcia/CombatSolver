@@ -27,7 +27,7 @@ internal sealed partial class CombatBeamSolver
             CombatValueGuidance.RankSolo(path, values, role);
             int worst = -1;
             for (int i = 1; i < path.Count - 1; i++)
-                if (values[i] != 0 && (worst < 0 || values[i] < values[worst])) worst = i;
+                if (CombatValueGuidance.HasSoloValue(path[i]) && (worst < 0 || values[i] < values[worst])) worst = i;
             if (worst > 0) return worst - 1;
         }
         return AdaptiveIlsSchedule.ChooseCut(path, random, attempt,
@@ -84,12 +84,12 @@ internal sealed partial class CombatBeamSolver
         bool owned = !ReferenceEquals(branch, prefix);
         try
         {
+            if (branch.StateKey != prefix.StateKey)
+                throw new InvalidOperationException("省药复核的前缀回放改变了状态。");
             foreach (var action in suffix)
             {
                 if (stop() || branch.IsTerminal) return null;
-                var children = BuildTrajectoryChildren(branch);
-                var chosen = children.Find(child => SameIlsMove(child.Action, action));
-                ReleaseDroppedSnapshots(children, chosen == null ? [] : [chosen]);
+                var chosen = ReplayOmissionStep(branch, action);
                 if (chosen == null) return null;
                 if (owned) branch.Snapshot.ReleaseSimulator();
                 branch = chosen;
@@ -100,6 +100,87 @@ internal sealed partial class CombatBeamSolver
             return branch;
         }
         finally { if (owned) branch.Snapshot.ReleaseSimulator(); }
+    }
+
+    private SearchNode? ReplayOmissionStep(SearchNode parent, PlanAction action)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (parent.IsTerminal || parent.HasPredictionRisk || parent.BoundaryReason != SearchBoundaryReason.None
+            || action.Turn != parent.Turn || !parent.Snapshot.Simulator.IsInProgress
+            || action.NestedChoicesBeforePrimary < 0
+            || action.NestedChoicesBeforePrimary > (action.NestedChoices?.Count ?? 0)) return null;
+
+        // Resolve one physical action using the same legality and potion-policy gates as expansion.
+        // A changed hand may move the card's ID occurrence, but never its state occurrence.
+        var plan = new ExpansionPlan(parent, CardNameFirst: true);
+        PlanAction? current = null;
+        switch (action.Kind)
+        {
+            case PlanActionKind.PlayCard:
+                foreach (var card in EnumeratePlannedCardActions(plan, enumeratePhysicalCards: true, requested: action))
+                {
+                    if (card.RequiresUnsupportedExistingChoice && action.Choice == null) return null;
+                    current = card.Action;
+                    break;
+                }
+                break;
+            case PlanActionKind.UsePotion:
+                foreach (var potion in EnumeratePlannedPotionActions(plan, action))
+                {
+                    if (PotionChoiceSupport.RequiresChoice(potion.Potion) != (action.Choice != null)) return null;
+                    current = potion.Action;
+                    break;
+                }
+                break;
+            case PlanActionKind.EndTurn:
+                if (action.Choice != null || action.NestedChoices is { Count: > 0 }) return null;
+                current = new PlanAction(PlanActionKind.EndTurn, parent.Turn);
+                break;
+        }
+        if (current == null || current.CardUpgradeLevel != action.CardUpgradeLevel
+            || current.CardEnchantmentId != action.CardEnchantmentId || current.ReplayCount != action.ReplayCount)
+            return null;
+        current = current with
+        {
+            Choice = action.Choice,
+            NestedChoices = action.NestedChoices,
+            NestedChoicesBeforePrimary = action.NestedChoicesBeforePrimary,
+            TurnStartChoices = action.TurnStartChoices,
+        };
+        if (!SameIlsMove(current, action)) return null;
+
+        var snapshot = ReplayPlannedChoiceBranch(parent, current, validateSelections: true);
+        if (snapshot == null) return null;
+        bool transferred = false;
+        try
+        {
+            if (snapshot.BoundaryReason != SearchBoundaryReason.None || snapshot.HasRisk || snapshot.PlayerDead
+                || !GrowthCostPolicy.AllowsBrightestFlame(policy.BrightestFlameMaxHpLossLimit,
+                    root.InitialBrightestFlameMaxHpSpent, snapshot.BrightestFlameMaxHpSpent)
+                || action.Kind != PlanActionKind.EndTurn && action.EndsPlayerTurn != (snapshot.Turn > parent.Turn))
+                return null;
+            if (action.TurnStartChoices is { Count: > 0 } choices)
+            {
+                if (action.Kind != PlanActionKind.EndTurn && !action.EndsPlayerTurn) return null;
+                foreach (var choice in choices)
+                    if (choice is { Effect: PlanChoiceEffect.ApplyKnowledgeCurse, Timing: PlanChoiceTiming.EnemyTurn }
+                        && !KnowledgeDemonChoiceSupport.Consumed(
+                            (SimulatedCombatState)parent.Snapshot.Simulator.State.CombatState,
+                            (SimulatedCombatState)snapshot.Simulator.State.CombatState, choice))
+                        return null;
+            }
+            var child = action.Kind switch
+            {
+                PlanActionKind.PlayCard => CreatePlannedCardChild(parent, current, snapshot),
+                PlanActionKind.UsePotion => CreatePlannedPotionChild(parent, current, snapshot),
+                _ => CreatePlannedEndTurnChild(parent, current, snapshot),
+            };
+            if (child.IsTerminal || child.Turn > parent.Turn)
+                child = child with { Outcome = CreateUncomparedTurnOutcome(child) };
+            transferred = true;
+            return child;
+        }
+        finally { if (!transferred) snapshot.ReleaseSimulator(); }
     }
 
     private static readonly Lazy<HashSet<string>> PowerCardIds = new(() => ModelDb.AllCards
@@ -129,6 +210,7 @@ internal sealed partial class CombatBeamSolver
             // simulated victories determine the final route.
             if (move.Kind == PlanActionKind.PlayCard && PowerCardIds.Value.Contains(move.CardId))
                 result += 7 * Math.Clamp(before.EnemyHp / 25.0, 1, 6);
+            result += after.TacticalChoicePrior;
             result += Math.Max(0, after.OstyHp - before.OstyHp) * 1.5;
             int extraCards = Math.Max(0, after.HandCount - before.HandCount
                 + (move.Kind == PlanActionKind.PlayCard ? 1 : 0));
@@ -142,7 +224,7 @@ internal sealed partial class CombatBeamSolver
 
     private static SearchNode ChooseIlsChild(List<SearchNode> children, SearchNode parent,
         Random random, int style, bool perturb, PlanAction? oldMove, PlanAction? hint, bool valueLongSetup, SearchNode? preferred = null,
-        IlsRole role = IlsRole.Primary)
+        IlsRole role = IlsRole.Primary, bool resourceWalk = false)
     {
         // One randomly chosen alternative at the cut; then a deterministic repair.
         if (perturb)
@@ -179,11 +261,13 @@ internal sealed partial class CombatBeamSolver
             {
                 IlsRole.Rescue => -2d * Math.Max(0, child.Snapshot.PlayerHp - child.Snapshot.ProjectedPlayerHp),
                 IlsRole.Conserve => -2d * (child.PotionStrategicCost - parent.PotionStrategicCost),
-                IlsRole.Explore => 6d * (random.NextDouble() - .5),
+                // Resource probes already sample an explicit perturbation above.
+                // Per-sibling jitter here would also shift every subsequent cut.
+                IlsRole.Explore when !resourceWalk => 6d * (random.NextDouble() - .5),
                 _ => 0
             };
             var rank = (!(child.Snapshot.PlayerDead || child.HasPredictionRisk),
-                IlsRepairScore(parent, child, style, valueLongSetup) + bias + (guided > 0 ? prior[i] : 0) + (pressure?.Scores[i] ??
+                IlsRepairScore(parent, child, style, valueLongSetup) + bias + child.Snapshot.ActionPrior + (guided > 0 ? prior[i] : 0) + (pressure?.Scores[i] ??
                     CandidatePressure.Scalar(Math.Clamp(child.Snapshot.PlayerHp, 0, 2048), 0,
                         Math.Clamp(child.Snapshot.PlayerHp - child.Snapshot.ProjectedPlayerHp, 0, 2048),
                         parent.Snapshot.EnemyHp - child.Snapshot.EnemyHp)),

@@ -52,11 +52,16 @@ internal sealed partial class SimulatedCombatState
             return 0;
         if (creature.Monster is DecimillipedeSegment)
         {
-            bool hasSurvivingSegment = GetTeammatesOf(creature)
-                .Any(candidate => candidate != creature
+            var teammates = GetTeammatesOf(creature);
+            for (int i = 0; i < teammates.Count; i++)
+            {
+                var candidate = teammates[i];
+                if (candidate != creature
                     && GetAmount<ReattachPower>(candidate) > 0
-                    && _deathPhases?.GetValueOrDefault(candidate) != PredictedDeathPhase.PermanentlyDead);
-            return hasSurvivingSegment ? Math.Max(0, GetAmount<ReattachPower>(creature)) : 0;
+                    && _deathPhases?.GetValueOrDefault(candidate) != PredictedDeathPhase.PermanentlyDead)
+                    return Math.Max(0, GetAmount<ReattachPower>(creature));
+            }
+            return 0;
         }
         if (creature.Monster is TestSubject)
             return RemainingTestSubjectFormHp(creature, currentHp: 0);

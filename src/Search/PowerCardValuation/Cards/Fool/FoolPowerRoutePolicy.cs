@@ -26,7 +26,7 @@ internal static class FoolPowerRoutePolicy
             "SIMPLETON" => PowerCommitmentFamily.AutoPlayEngine,
             "SONG_PATH" => PowerCommitmentFamily.DefenseEfficiency
                 | PowerCommitmentFamily.BlockTriggerEngine,
-            "TUNE" => PowerCommitmentFamily.HandEngine,
+            "TUNE" => PowerCommitmentFamily.DamageEngine,
             "VIOLENT_CHORD" => PowerCommitmentFamily.DamageEngine,
             "YAH" => PowerCommitmentFamily.EnergyEngine,
             _ => PowerCommitmentFamily.None,
@@ -102,7 +102,7 @@ internal static class FoolPowerRoutePolicy
                 PowerRoutePriority.Core,
                 RequirePositiveProjection: true,
                 PreferDedicatedSearch: true),
-            // 有叽旋律牌和可升级牌时保护。
+            // 首张叽旋律增加瞄准，需有射击牌兑现。
             "TUNE" => new(
                 PowerRoutePriority.Normal,
                 RequirePositiveProjection: true),

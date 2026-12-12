@@ -59,15 +59,16 @@ internal static partial class WorkerPortfolio
 
     private static SolverResult SolveWithWorkers(Task<WorkerRequest?> capture, int childCount, int primaryReserve,
         CombatRootSnapshot root, SolverDisplayNames names, BattleDamageSnapshot damage,
-        SearchPolicySnapshot policy, CancellationToken token, Action<SolverProgress>? progress, bool refining,
-        SearchSeedSequence seeds, WorkerActivity activity)
+        SearchPolicySnapshot policy, CancellationToken token, CancellationToken auxiliaryToken,
+        Action<SolverProgress>? progress, bool refining,
+        SearchSeedSequence seeds, WorkerActivity activity, Action<WinCost>? primaryVictory)
     {
         int totalMs = policy.BudgetOverrideMilliseconds ?? policy.Profile.SoftTimeBudgetMilliseconds;
         int totalNodes = policy.Profile.MaxExpandedNodes;
         if (Entry.IsPreCombatWorker || childCount <= 0 || totalNodes <= childCount || totalMs <= MinimumWorkerWindowMs)
         {
             var local = CombatSearchCoordinator.Solve(root, names, damage, policy, token, progress);
-            activity.AddTransitions(local.TotalTransitionCount);
+            RecordPrimary(local);
             return local;
         }
 
@@ -86,7 +87,7 @@ internal static partial class WorkerPortfolio
         {
             var primaryPolicy = policy with { PrimaryIlsNodeLimit = () => ProvenOptimal(bestChild) ? 0 : primaryLimit };
             var work = CombatSearchCoordinator.Solve(root, names, damage, primaryPolicy, token, OnPrimaryProgress);
-            activity.AddTransitions(work.TotalTransitionCount);
+            RecordPrimary(work);
             if (work.ResultScope == SolverResultScope.SearchCompletion)
                 AdmitChildren((int)Math.Min(totalNodes, work.TotalExpandedNodes), true,
                     work.CompleteVictoryCost.HasValue, ProvenOptimal(work));
@@ -94,7 +95,7 @@ internal static partial class WorkerPortfolio
 
             // An early primary stall leaves the children their original wall-clock window.
             // A pinned UI selection owns its route, even if a newer member subsequently wins.
-            while (policy.Interaction?.CurrentTakeoverRequest == null && Remaining() > 0
+            while (!auxiliaryToken.IsCancellationRequested && Remaining() > 0
                 && !ProvenOptimal(work) && !ProvenOptimal(bestChild))
             {
                 token.ThrowIfCancellationRequested();
@@ -104,8 +105,9 @@ internal static partial class WorkerPortfolio
                     DrainVictories(); // callbacks publish before Completion
                     break;
                 }
-                token.WaitHandle.WaitOne(Math.Min(25, Remaining()));
+                auxiliaryToken.WaitHandle.WaitOne(Math.Min(25, Remaining()));
             }
+            token.ThrowIfCancellationRequested();
             var selected = work;
             if (policy.Interaction?.CurrentTakeoverRequest is { Kind: SearchTakeoverKind.AdoptRoute, RouteAdoptionSeed: { } pinned })
                 selected = pinned.Materialize().ForNewRequest(SolverResultScope.RouteAdoption, work);
@@ -136,11 +138,20 @@ internal static partial class WorkerPortfolio
 
         bool ProvenOptimal(SolverResult? result) => result?.ProvedIlsOptimum == true || WinCost.PolicyOptimal(result?.CompleteVictoryCost);
 
+        void RecordPrimary(SolverResult result)
+        {
+            activity.AddTransitions(result.TotalTransitionCount);
+            // Final selection replays the plan even when the progress throttle
+            // suppressed its first victory. Credit it before merging OS workers.
+            if (result.ResultScope == SolverResultScope.SearchCompletion && result.CompleteVictoryCost is { } cost)
+                primaryVictory?.Invoke(cost);
+        }
+
         long ReportedChildNodes() => lanes.Sum(lane => Math.Clamp(lane.Session.ExpandedNodes ?? 0, 0, share));
 
         void AdmitChildren(int consumed, bool primaryFinished, bool hasVictory, bool provedOptimal)
         {
-            if (admissionAttempted || policy.Interaction?.CurrentTakeoverRequest != null ||
+            if (admissionAttempted || auxiliaryToken.IsCancellationRequested ||
                 !HasWorkerWindow(Remaining(), (long)Elapsed().TotalMilliseconds, primaryFinished, hasVictory, provedOptimal, refining)) return;
             if (!capture.IsCompletedSuccessfully || capture.Result is not { } template ||
                 template.RootState != root.ContinuationStamp.StateText ||
@@ -160,7 +171,7 @@ internal static partial class WorkerPortfolio
                     TimeMs = Remaining(), DeadlineTimestamp = deadline, IlsSeedCount = SearchSeedSequence.BlockSize };
                 var mailbox = new Mailbox();
                 var trace = activity.Request();
-                if (WorkerProcess.TryStart(request, token, mailbox.Offer, out var session, trace))
+                if (WorkerProcess.TryStart(request, auxiliaryToken, mailbox.Offer, out var session, trace))
                     lanes.Add((session!, mailbox, trace));
             }
             // Debit only accepted workers. Both admission and the ILS limit check run on the primary thread.
@@ -185,10 +196,10 @@ internal static partial class WorkerPortfolio
         {
             foreach (var lane in lanes)
             {
-                if (ProvenOptimal(bestChild) || Remaining() <= 0 || policy.Interaction?.CurrentTakeoverRequest != null) return;
+                if (ProvenOptimal(bestChild) || Remaining() <= 0 || auxiliaryToken.IsCancellationRequested) return;
                 var bytes = lane.Mailbox.Take();
                 if (bytes == null) continue;
-                using var verification = CancellationTokenSource.CreateLinkedTokenSource(token);
+                using var verification = CancellationTokenSource.CreateLinkedTokenSource(auxiliaryToken);
                 verification.CancelAfter(Remaining());
                 SolverResult checkedRoute;
                 try
@@ -207,7 +218,7 @@ internal static partial class WorkerPortfolio
                 }
                 // A replay can spend its last millisecond in a non-interruptible model call.
                 token.ThrowIfCancellationRequested();
-                if (ProvenOptimal(bestChild) || Remaining() <= 0 || policy.Interaction?.CurrentTakeoverRequest != null) return;
+                if (ProvenOptimal(bestChild) || Remaining() <= 0 || auxiliaryToken.IsCancellationRequested) return;
                 if (bestChild != null)
                 {
                     checkedRoute = SolverResult.SelectVictory(checkedRoute, bestChild);

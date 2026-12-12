@@ -74,6 +74,8 @@ internal static class PredictionRitsuHealingAudit
     // Only events reachable between the frozen root and combat settlement.
     // Query the published topic table instead of constructing every generic
     // dispatch method for each root. Registration can leave empty topics behind.
+    // 0.6.21 replay buffers and one-shot subscriptions still publish observers
+    // or wrapped handlers in these two tables until the subscription is disposed.
     private static readonly FieldInfo? Observers = typeof(RitsuLibFramework).GetField("_lifecycleObservers", Static);
     private static readonly FieldInfo? Topics = typeof(RitsuLibFramework).GetField("LifecycleTopics", Static);
     private static readonly Type[] CombatEvents =
@@ -136,7 +138,7 @@ internal static class PredictionRitsuHealingAudit
         foreach (var registry in Registries)
             if (registry.Rejection(validate: false) is { } rejection)
                 return rejection;
-        return runtime == PredictionRitsuCapabilityAudit.AuditedRuntimeMvid0619 ? LifecycleRejection() : null;
+        return PredictionRitsuCapabilityAudit.UsesDirectRegistry(runtime) ? LifecycleRejection() : null;
     }
 
     internal static void ValidateGlobalListeners()

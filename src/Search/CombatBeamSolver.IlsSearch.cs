@@ -13,7 +13,7 @@ internal sealed partial class CombatBeamSolver
             // The process portfolio reserves nodes from lane zero, independently
             // of the in-process pool. Include its debit in every admission check.
             int reserved = lane.Capacity - limit;
-            return lane.LimitFor(_run.Expanded + reserved) - reserved;
+            return lane.LimitFor(_run.Expanded + reserved, _run.TransitionCount) - reserved;
         }
     }
 
@@ -92,10 +92,29 @@ internal sealed partial class CombatBeamSolver
         var protectedWalks = new List<SearchNode>?[playableRoots.Length];
         var resourceVisits = new int[playableRoots.Length];
         int protectedVisits = 0, stepDownVisits = 0, crossTurnStepDownWins = 0, guidedVisits = 0;
+        int protectedSetups = 0, suffixRepairs = 0;
+        bool renewed = false;
+        SearchNode? spendReference = null;
+        int spendVisits = 0;
         SearchNode? guidedStart = null;
         var openingPrior = !_includeTurnSetup && _fixedPrefixActions.Count == 0 ? policy.ExternalPrior : null;
         int? optimalAtExpansion = null;
         bool policyOptimal = false;
+        bool useJoint = options.Enabled(IlsFeatures.Joint) && !anneal;
+        var joint = new IlsJointTrack();
+        var macros = !anneal && options.Enabled(IlsFeatures.Opening)
+            ? CreateOpeningMacros(playableRoots, options, clock) : null;
+        // The main lane, exact domains and diagnostic paths always expand the full action set.
+        bool auxiliary = usePrefixTree && !collectProof && _ilsProofRootCards == null && options.LossFirst
+            && options.Role != IlsRole.Primary
+            && !CombatValueGuidance.DisableForEvaluation && !policy.VerifyIncrementalSearch
+            && policy.Diagnostics.PathObserver == null && root.SupportsLocalLanes && !root.CapturedBaseLibCardModifiers;
+#if OFFLINE_SEARCH_EXPERIMENTS
+        auxiliary &= turns == null;
+#endif
+        var prior = auxiliary ? PolicyExpansion.For(options) : null;
+        _run.Policy = prior;
+        BeginIlsTurnCache();
         try
         {
             foreach (SearchNode seed in roots.Where(n => n.IsTerminal))
@@ -173,8 +192,23 @@ internal sealed partial class CombatBeamSolver
                 // All tracks debit the same parent/transition ledger. Restricted edges never enter the proof cache.
                 int visit = resourceVisits[rootSlot]++;
                 bool warmup = openingIncumbents != null && openingPass < 2;
+                OpeningFamily? openingFamily = null;
+                if (!warmup && macros != null && turnPath == null)
+                {
+                    turnPath = macros.Take(Children, ShouldStop);
+                    if (ShouldStop())
+                    {
+                        turnPath?[^1].Snapshot.ReleaseSimulator();
+                        break;
+                    }
+                    if (turnPath != null)
+                    {
+                        openingFamily = macros.LastFamily;
+                        if (useJoint) joint.ConsiderOpening(turnPath);
+                    }
+                }
                 int protectionPeriod = options.Role == IlsRole.Conserve ? 2 : 4;
-                if (smart && !warmup && visit % protectionPeriod == (openingIncumbents == null ? 0 : 2 % protectionPeriod)
+                if (turnPath == null && smart && !warmup && visit % protectionPeriod == (openingIncumbents == null ? 0 : 2 % protectionPeriod)
                     && (root.SearchablePotionCount > 0 || _lossFirstBest?.PotionCount > 0))
                 {
                     protectedVisits++;
@@ -187,18 +221,30 @@ internal sealed partial class CombatBeamSolver
                     attempts++;
                     continue;
                 }
-                if (guidedStart != null && !warmup)
+                if (turnPath == null && guidedStart != null && !warmup)
                 {
                     guidedVisits++;
                     ResourceWalk(guidedStart, int.MaxValue, [], false, 2);
                     guidedStart = null;
                     if (ShouldStop()) break;
                 }
-                if (smart && !warmup && visit % 4 == 3 && _lossFirstBest is { } repairWin
+                if (turnPath == null && smart && !warmup && visit % 4 == 3 && _lossFirstBest is { } repairWin
                     && VictoryValue(repairWin).OptionalPotions is > 0 and var potionCount
                     && OptionalPotionPrefix(repairWin, stepDownVisits) is { } repair)
                 {
-                    ResourceWalk(repair, potionCount - 1, [], stepDownVisits > 0, stepDownVisits % 3, countCheaperWins: true);
+                    if (!ReferenceEquals(spendReference, repairWin))
+                    {
+                        spendReference = repairWin;
+                        spendVisits = 0;
+                    }
+                    if (auxiliary && stepDownVisits % 2 == 0 && spendVisits < 6 * potionCount &&
+                        TryRepairSpend(repairWin, suffixRepairs, potionCount, spendVisits >= 3 * potionCount))
+                    {
+                        spendVisits++;
+                        suffixRepairs++;
+                    }
+                    else
+                        ResourceWalk(repair, potionCount - 1, [], stepDownVisits > 0, stepDownVisits % 3, countCheaperWins: true);
                     stepDownVisits++;
                     attempts++;
                     continue;
@@ -206,19 +252,49 @@ internal sealed partial class CombatBeamSolver
                 bool probe = openingIncumbents != null && openingPass == 0;
                 if (openingIncumbents != null) current = openingIncumbents[rootSlot];
                 int localAttempt = openingIncumbents == null || extraVisit ? startAttempt : Math.Max(0, openingPass - 1);
-                int style = options.Role switch
+                // Joint repairs and real next-turn openings use the ordinary suffix rollout,
+                // terminal comparison and potion audit. A partial probe cannot evict a win.
+                if (useJoint && turnPath == null && playableRoots.Length == 1 &&
+                    joint.TryRepair(this, playableRoots[rootSlot], current, _lossFirstBest, options,
+                        localAttempt, Children, ShouldStop, out var proposal))
                 {
-                    IlsRole.Rescue => localAttempt % 3 == 2 ? 1 : 0,
-                    IlsRole.Conserve => 2,
-                    IlsRole.Explore => (localAttempt + 1) % 3,
-                    _ => localAttempt % 3
+                    if (proposal is not { Count: > 1 }) { stalled++; attempts++; continue; }
+                    turnPath = proposal;
+                }
+                int style = openingFamily switch
+                {
+                    OpeningFamily.Engine => 2,
+                    OpeningFamily.Guard => 0,
+                    _ => options.Role switch
+                    {
+                        IlsRole.Rescue => localAttempt % 3 == 2 ? 1 : 0,
+                        IlsRole.Conserve => 2,
+                        IlsRole.Explore => (localAttempt + 1) % 3,
+                        _ => localAttempt % 3
+                    }
                 };
+                // A low-cost setup deserves a complete trial without spending the
+                // remaining inventory. These restricted edges stay out of the proof tree.
+                if (smart && turnPath is { Count: > 1 } && turnPath[^1].Turn > _startTurnNumber &&
+                    (options.Role == IlsRole.Conserve || openingFamily == OpeningFamily.Engine && options.Role == IlsRole.Explore))
+                {
+                    var start = turnPath[^1];
+                    turnPath.RemoveAt(turnPath.Count - 1);
+                    protectedSetups++;
+                    turnPath = ResourceWalk(start, 0, turnPath, false, style);
+                    if (turnPath == null || !turnPath[^1].IsTerminal)
+                    {
+                        attempts++;
+                        stalled++;
+                        continue;
+                    }
+                }
                 // Open with three independent repairs; subsequent moves modify an incumbent.
                 bool mutate = turnPath == null && (localAttempt >= 3 || earliestTurn.HasValue) && current is { Count: > 1 };
                 IlsMove? move = null;
                 if (mutate && tree != null)
                 {
-                    schedule ??= new IlsMoveSchedule(current!, tree);
+                    schedule ??= new IlsMoveSchedule(current!, tree, interleave: useJoint);
                     move = schedule.Next(random);
                     if (move == null && schedule.Covered)
                     {
@@ -234,7 +310,7 @@ internal sealed partial class CombatBeamSolver
                 List<SearchNode>? prefix = openingProbes != null && openingPass == 1 ? openingProbes[rootSlot] : null;
                 var path = turnPath ?? prefix ?? (mutate ? current!.GetRange(0, cut) : []);
                 SearchNode anchor = turnPath != null || prefix != null ? path[^1] : mutate ? current![cut] : playableRoots[rootSlot];
-                if (anchor.IsTerminal) { attempts++; stalled++; continue; }
+                if (turnPath == null && anchor.IsTerminal) { attempts++; stalled++; continue; }
                 SearchNode node = anchor;
                 if (turnPath == null && prefix == null) path.Add(node);
                 bool reuseSuffix = mutate && style != 1 && options.Role != IlsRole.Explore;
@@ -400,6 +476,8 @@ internal sealed partial class CombatBeamSolver
         }
         finally
         {
+            _run.Policy = null;
+            EndIlsTurnCache();
             foreach (SearchNode seed in roots) seed.Snapshot.ReleaseSimulator();
         }
         if (openingExpansions != null)
@@ -421,12 +499,14 @@ internal sealed partial class CombatBeamSolver
         string stopReason = _exhaustiveNoVictory ? "proved_loss" : policyOptimal ? "policy_optimal_reached" : lossTargetReached ? "proven_fastest_floor" : certified ? "certified" : hitTarget ? "target"
             : interrupted ? "interrupted" : timedOut ? "time" : _ilsActionBudgetReached ? "action_budget"
             : _run.Expanded >= EffectiveIlsNodeLimit ? "nodes" : exhausted ? "neighborhood" : "stall";
+        string summary = $"{joint.Summary} protected_setups={protectedSetups} {macros?.Summary} {IlsTurnCacheSummary}{prior?.Summary} spend_repairs={suffixRepairs}";
+        policy.LocalLane?.ReportStop(stopReason, attempts, restarts, accepted, summary);
         policy.Diagnostics.Info($"[CombatSolver/Test] ILS_RUN seed={options.Seed} attempts={attempts} " +
             $"zero_track={protectedVisits} step_down={stepDownVisits} step_down_cross_turn_wins={crossTurnStepDownWins} guided={guidedVisits} after_optimum={(optimalAtExpansion.HasValue ? _run.Expanded - optimalAtExpansion : null)} accepted={accepted} anneal={anneal} uphill={acceptedUphill} plateau={acceptedPlateau} first_win_ms={firstWinMs} first_win_transitions={firstWinTransitions} " +
             $"first_win_loss={firstWinLoss} cached_visits={cacheHits} cached_parents={tree?.Count ?? openingCache?.Count ?? 0} " +
             $"proof_attempts={proofAttempts} proof_expanded={certificateExpansions} loss_floor={lossFloor} earliest_floor_turn={earliestTurn} " +
             $"survival_extensions={survivalExtensions} first_extension_attempt={firstExtensionAttempt} base_stall={options.StallLimit} survival_stall={survivalStallLimit} " +
-            $"survival_restarts={restarts} last_seed={activeSeed} stop={stopReason}");
+            $"survival_restarts={restarts} last_seed={activeSeed} stop={stopReason} {summary}");
 #if OFFLINE_SEARCH_EXPERIMENTS
         if (turns != null) policy.Diagnostics.Info($"[CombatSolver/Test] TURN_ILS {turns.Summary}");
 #endif
@@ -456,10 +536,14 @@ internal sealed partial class CombatBeamSolver
         bool TryRestart()
         {
             if (!options.RestartAfterDeath || !hasAlternative || ShouldStop()) return false;
-            // Only a rescue request earns additional starts to improve a verified win.
-            // _lossFirstBest is request-wide and remains eligible if a later start times out.
-            if (restarts >= policy.IlsSeedCount - 1) return false;
-            bool refiningWin = restarts > 0 && _lossFirstBest != null;
+            // A paid or high-loss win may stall far before the deadline. Reuse
+            // the existing seed reservation for one more auxiliary start, with
+            // a fully widened action set. Never replace the incumbent on timeout.
+            if (renewed || restarts >= policy.IlsSeedCount - 1) return false;
+            renewed = restarts == 0 && auxiliary && _lossFirstBest is { } paid
+                && IlsJointTrack.ExpensiveWin(playableRoots[0], paid, VictoryValue(paid));
+            if (renewed) prior?.CompleteWidth();
+            bool refiningWin = renewed || restarts > 0 && _lossFirstBest != null;
             if (!refiningWin && (!sawDeath || sawSurvival || firstWinMs.HasValue)) return false;
 
             // Add an odd Weyl increment on 31 bits. System.Random maps opposite
@@ -479,6 +563,7 @@ internal sealed partial class CombatBeamSolver
                 Array.Clear(openingProbes!);
             }
             attemptsBeforeStart = attempts;
+            joint.ResetReference();
             fairOpeningVisits = 0;
             stalled = 0;
             sawDeath = exhausted = false;
@@ -499,6 +584,48 @@ internal sealed partial class CombatBeamSolver
 #else
             return false;
 #endif
+        }
+
+        // A cheaper win is a new proposal, never a claim of exact equivalence
+        // to the original bottle audit. Keep each valid suffix action, then
+        // repair from the first changed decision with no more optional spending.
+        bool TryRepairSpend(SearchNode winner, int pass, int count, bool bridge)
+        {
+            int skip = pass % count;
+            for (var step = winner; step.Parent is { } prefix && step.Action is { } move; step = prefix)
+            {
+                if (move.Kind != PlanActionKind.UsePotion || OptionalUses(step) == OptionalUses(prefix) || skip-- > 0)
+                    continue;
+                var branch = RefreshReleasedFallback(prefix);
+                try
+                {
+                    if (branch.StateKey != prefix.StateKey)
+                        throw new InvalidOperationException("Potion repair changed the anchor state.");
+                    var actions = winner.Actions;
+                    for (int i = step.ActionCount; i < actions.Count; i++)
+                    {
+                        if (ShouldStop() || branch.IsTerminal) break;
+                        var action = actions[i];
+                        // After testing all repair styles, also try the legal
+                        // subsequence without the card the bottle supplied or
+                        // funded. Never bypass a failed choice or a turn change.
+                        if (bridge && action.Turn == branch.Turn && action.Kind == PlanActionKind.PlayCard
+                            && !EnumeratePlannedCardActions(new(branch, true), true, action).Any()) continue;
+                        var next = ReplayOmissionStep(branch, action);
+                        if (next == null) break;
+                        branch.Snapshot.ReleaseSimulator();
+                        branch = next;
+                    }
+                    if (!ShouldStop())
+                    {
+                        if (branch.IsTerminal) Observe(branch);
+                        else ResourceWalk(branch, 0, [], false, pass / count % 3, countCheaperWins: true);
+                    }
+                }
+                finally { branch.Snapshot.ReleaseSimulator(); }
+                return true;
+            }
+            return false;
         }
 
         // Alternate the first optional use and the most expensive one. Reopen the
@@ -544,10 +671,11 @@ internal sealed partial class CombatBeamSolver
                 {
                     if (live.StateKey != node.StateKey) throw new InvalidOperationException("Resource repair changed the anchor state.");
                     if (!beforeParent(live, 1, completed.Count)) { interrupted = true; break; }
-                    var children = BuildTrajectoryChildren(live, allowOptionalPotions: OptionalUses(live) < optionalLimit);
+                    var children = BuildIlsChildren(node, live, allowOptionalPotions: OptionalUses(live) < optionalLimit);
                     SearchNode? chosen = null;
                     try
                     {
+                        if (useJoint) CardChoiceSupport.CaptureTacticalPriors(children, _player);
                         foreach (var child in children)
                         {
                             Observe(child);
@@ -558,7 +686,8 @@ internal sealed partial class CombatBeamSolver
                         afterParent(live, 1, completed.Count);
                         if (children.Count == 0 || ShouldStop()) break;
                         bool vary = perturb && live.Turn >= perturbTurn && live.Turn <= start.Turn + 1;
-                        chosen = ChooseIlsChild(children, live, random, style, vary, null, null, true);
+                        chosen = ChooseIlsChild(children, live, random, style, vary, null, null, true,
+                            role: options.Role, resourceWalk: true);
                         if (vary) perturbTurn = live.Turn + 1;
                         path.Add(chosen);
                         node = chosen;
@@ -611,18 +740,22 @@ internal sealed partial class CombatBeamSolver
                 if (!beforeParent(live, 1, completed.Count)) { interrupted = true; return null; }
 #if OFFLINE_SEARCH_EXPERIMENTS
                 bool complete = false;
-                List<SearchNode> children = turns == null ? BuildTrajectoryChildren(live) : BuildTurnChildren(live, out complete);
+                List<SearchNode> children = turns == null ? BuildIlsChildren(key, live) : BuildTurnChildren(live, out complete);
                 if (complete) completeTurnParents.Add(key);
 #else
-                List<SearchNode> children = BuildTrajectoryChildren(live);
+                List<SearchNode> children = BuildIlsChildren(key, live);
 #endif
                 try
                 {
+                    if (useJoint) CardChoiceSupport.CaptureTacticalPriors(children, _player);
                     if (options.RestartAfterDeath && !hasAlternative)
                         hasAlternative = children.Count(child => !child.IsTerminal) > 1;
-                    tree?.Remember(this, key, live, children);
-                    if (key.ActionCount < 4)
-                        openingCache?.Remember(this, key, live, children);
+                    if (prior is not { Partial: true })
+                    {
+                        tree?.Remember(this, key, live, children);
+                        if (key.ActionCount < 4)
+                            openingCache?.Remember(this, key, live, children);
+                    }
                     foreach (SearchNode child in children)
                     {
 #if OFFLINE_SEARCH_EXPERIMENTS
@@ -651,6 +784,8 @@ internal sealed partial class CombatBeamSolver
 
         void Observe(SearchNode child)
         {
+            if (child.Turn == _startTurnNumber + 1 && child.Parent?.Turn == _startTurnNumber && !child.HasPredictionRisk)
+                policy.LocalLane?.ObserveOpening(child.StateKey);
             maxTurn = Math.Max(maxTurn, child.Turn);
             if (child.Score > bestPartial.Score) bestPartial = child;
             if (child.IsTerminal || child.Turn > child.Parent?.Turn)

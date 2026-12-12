@@ -18,9 +18,14 @@ internal sealed partial class CombatBeamSolver
     private const int MaximumBaseCycleFamilyActionHorizon = 64;
     private const int MaximumCycleFamilyActionHorizon = 512;
 
-    private SearchNode AttachCycleSchedulingEvidence(SearchNode child)
+    // The turn table stores this immutable projection only when the parent's
+    // commitment also matches. All path-specific evidence below is rebuilt.
+    private readonly record struct CachedTurnProjection(PowerCommitment? Commitment);
+
+    private SearchNode AttachCycleSchedulingEvidence(SearchNode child, CachedTurnProjection? projection = null)
     {
-        AttachPowerCommitment(child);
+        if (projection is { } cached) child.PowerCommitment = cached.Commitment;
+        else AttachPowerCommitment(child);
         child = AttachOrderedMutationLineage(child);
         child = AttachCycleEvidence(child);
         AttachPropagatedCycleExitProbe(child);

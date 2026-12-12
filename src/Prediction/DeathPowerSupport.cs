@@ -95,11 +95,11 @@ internal static class DeathPowerSupport
                                  .Where(candidate => candidate.Owner == dead && candidate.Amount > 0)
                                  .ToArray())
                     {
-                        HeistPower heist = combat.AddPowerInstance<HeistPower>(
+                        combat.AddPowerInstance<HeistPower>(
                             fat,
                             thievery.DynamicVars.Gold.IntValue,
-                            dead);
-                        heist._target = thievery.Target;
+                            dead,
+                            thievery.Target);
                     }
                     MonsterSpawnSupport.Spawn<SneakyGremlin>(simulator, combat, dead, "sneaky");
                     MonsterSpawnSupport.AddCreated(simulator, combat, dead, fat);

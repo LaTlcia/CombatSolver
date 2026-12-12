@@ -1,5 +1,4 @@
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Players;
@@ -229,19 +228,35 @@ internal sealed partial class UnattendedTestRunner
             || !ReferenceEquals(second[0], childPower))
             throw new InvalidOperationException("Shared hook layouts retained branch receivers or were not reused.");
 
-        // Distinct two-type sequences provide more keys than slots. A collision
-        // must retain the exact type sequence on both replacements.
+        // Four sequences sharing one set must survive a cold lookup from another
+        // lane. The fifth evicts only one shared entry, not the owning lane's L1.
         AbstractModel[][] collision = FindHookLayoutCollision(models);
-        foreach (AbstractModel[] source in collision.Concat(collision))
+        var isolated = new MirroredHookListenerFilter(enabled: true);
+        MirroredHookListenerLayout Lookup(AbstractModel[] source)
         {
             MirroredHookListenerLayout? layout = null;
-            filter.Filter(source, ref layout);
+            isolated.Filter(source, ref layout);
             if (layout is null || !layout.Matches(source))
                 throw new InvalidOperationException("A shared hook-layout hash collision aliased runtime types.");
+            return layout;
         }
+        const int ways = MirroredHookListenerFilter.SharedLayoutWays;
+        var cached = collision.Take(ways).Select(Lookup).ToArray();
+        _ = Lookup(collision[0]);
+        Task.Factory.StartNew(() =>
+        {
+            for (int index = 0; index < ways; index++)
+                if (!ReferenceEquals(cached[index], Lookup(collision[index])))
+                    throw new InvalidOperationException("A cold lane rebuilt a resident hook layout.");
+            _ = Lookup(collision[ways]);
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).GetAwaiter().GetResult();
+        if (!ReferenceEquals(cached[0], Lookup(collision[0]))
+            || isolated.Statistics != new HookLayoutCacheStatistics(ways + 2, ways + 1, 1, 0))
+            throw new InvalidOperationException("Set eviction discarded the lane-local layout or miscounted collisions.");
 
         Parallel.For(0, 64, index =>
         {
+            _ = Lookup(collision[index % collision.Length]);
             AbstractModel[] source = [models[index], external];
             var result = (MirroredHookListenerSnapshot)filter.Filter(source);
             if (!result.Layout.Matches(source)
@@ -254,20 +269,19 @@ internal sealed partial class UnattendedTestRunner
     private static AbstractModel[][] FindHookLayoutCollision(AbstractModel[] models)
     {
         AbstractModel[] distinct = models.DistinctBy(model => model.GetType()).ToArray();
-        Dictionary<int, AbstractModel[]> slots = [];
+        Dictionary<int, List<AbstractModel[]>> sets = [];
         foreach (AbstractModel first in distinct)
         {
             foreach (AbstractModel second in distinct)
             {
-                uint hash = unchecked(2u * 16777619u
-                    ^ (uint)RuntimeHelpers.GetHashCode(first.GetType()));
-                hash = unchecked(hash * 16777619u
-                    ^ (uint)RuntimeHelpers.GetHashCode(second.GetType()));
-                int slot = (int)(hash & (MirroredHookListenerFilter.SharedLayoutSlots - 1));
                 AbstractModel[] source = [first, second];
-                if (slots.TryGetValue(slot, out AbstractModel[]? previous))
-                    return [previous, source];
-                slots.Add(slot, source);
+                int set = (int)(MirroredHookListenerFilter.LayoutHash(source)
+                    & (MirroredHookListenerFilter.SharedLayoutSets - 1));
+                if (!sets.TryGetValue(set, out var bucket))
+                    sets[set] = bucket = [];
+                bucket.Add(source);
+                if (bucket.Count > MirroredHookListenerFilter.SharedLayoutWays)
+                    return [.. bucket];
             }
         }
         throw new InvalidOperationException("Hook-layout collision fixture requires more type pairs than slots.");

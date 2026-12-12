@@ -19,6 +19,11 @@ internal sealed partial class UnattendedTestRunner
         SetEnergy(player, 3);
         for (int index = 0; index < 4; index++)
             await InjectCardAsync(combat, player, new UnattendedCardInjection { CardId = "DEFEND_REGENT", Pile = "Hand" });
+        var beforeApplication = CombatRootSnapshot.Capture(combat);
+        var predicted = beforeApplication.ForkSimulator();
+        var predictedState = (SimulatedCombatState)predicted.State.CombatState;
+        OrbitPower created = predictedState.AddPowerInstance<OrbitPower>(player.Creature, 1, player.Creature);
+        predictedState.AdvanceOrbitEnergy(created, 2);
         var powerModel = await PowerCmd.Apply<OrbitPower>(new BlockingPlayerChoiceContext(), player.Creature, 1, player.Creature, null)
             ?? throw new InvalidOperationException("Native Orbit was not applied.");
         await powerModel.AfterEnergySpent(player.PlayerCombatState!.Hand.Cards[0], 2);
@@ -38,6 +43,14 @@ internal sealed partial class UnattendedTestRunner
         StateFingerprint beforeFingerprint = Fingerprint(simulator);
         if (beforeStamp != ContinuationStamp.CaptureLive(combat))
             throw new InvalidOperationException("Captured Orbit remainder differs from native continuation.");
+        if (powerModel.Target != null || created.Target != null || created.Owner != powerModel.Owner
+            || created.Applier != powerModel.Applier || Stamp(predicted) != beforeStamp
+            || Stamp(predicted.Fork()) != beforeStamp)
+            throw new InvalidOperationException("New Orbit ownership or continuation differs from native Apply.");
+        var theft = (SimulatedCombatState)predicted.Fork().State.CombatState;
+        HeistPower heist = theft.AddPowerInstance<HeistPower>(enemy, 1, enemy, player.Creature);
+        if (heist.Target != player.Creature || heist.Owner != enemy || heist.Applier != enemy)
+            throw new InvalidOperationException("Explicit theft target was not retained.");
         var fork = simulator.Fork();
         var forkState = (SimulatedCombatState)fork.State.CombatState;
         OrbitPower childPower = forkState.EffectivePowers().OfType<OrbitPower>().Single();
@@ -63,6 +76,6 @@ internal sealed partial class UnattendedTestRunner
         var recaptured = CombatRootSnapshot.Capture(combat).ForkSimulator();
         if (Stamp(recaptured) != Stamp(simulator))
             throw new InvalidOperationException("Orbit remainder changed on root recapture.");
-        _completedChecks.Add("Orbit:NativeRefunds:ForkIsolation:NewInstance:Recapture:FingerprintAndContinuation");
+        _completedChecks.Add("Orbit:NativeApplyTarget:NativeRefunds:ForkIsolation:NewInstance:Recapture:FingerprintAndContinuation");
     }
 }

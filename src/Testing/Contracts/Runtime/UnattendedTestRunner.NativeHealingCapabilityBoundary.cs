@@ -79,6 +79,9 @@ internal sealed partial class UnattendedTestRunner
         if (PredictionRitsuCapabilityAudit.CaptureHealingRejection(runtimeMvidOverrideForTest: Guid.NewGuid()) != "ritsu-capability-version"
             || PredictionRitsuCapabilityAudit.CaptureHealingRejection(sharedMvidOverrideForTest: Guid.NewGuid()) != "ritsu-capability-version")
             throw new InvalidOperationException("Unaudited Ritsu capability MVID did not revoke finite healing certificate.");
+        if (PredictionRitsuCapabilityAudit.CaptureHealingRejection(
+            PredictionRitsuCapabilityAudit.AuditedRuntimeMvid0621, ExactEndgameHost.Shared) != "ritsu-capability-version")
+            throw new InvalidOperationException("Mixed RitsuLib 0.6.21 Runtime / 0.6.19 Shared pair was certified.");
         PredictionRitsuCapabilityAudit.Validate();
         string Stamp(CombatPredictionSimulator simulator) => DescribeContinuationContractState(simulator, root, player);
         string parentBefore = Stamp(parent), liveBefore = ContinuationStamp.CaptureLive(live).StateText;

@@ -1,5 +1,6 @@
 using System.Reflection;
 using HarmonyLib;
+using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Localization.DynamicVars;
 using MegaCrit.Sts2.Core.Models;
 using STS2RitsuLib.Cards.DynamicVars;
@@ -13,6 +14,18 @@ internal static class NativeModelCloneConcurrency
     [ThreadStatic] private static object? _scope;
     [ThreadStatic] private static Dictionary<Type, bool>? _types;
     [ThreadStatic] private static bool _metadataSafe;
+    [ThreadStatic] private static long _independentCount;
+    [ThreadStatic] private static long _lockedCount;
+
+    // Lane diagnostics take deltas on the calling thread. Count completed model
+    // copies, including the compact Power path, without contending across lanes.
+    internal static (long Independent, long Locked) SnapshotCounts() => (_independentCount, _lockedCount);
+
+    internal static void RecordClone(bool locked)
+    {
+        if (locked) _lockedCount++;
+        else _independentCount++;
+    }
 
     public static bool CanCloneIndependently(AbstractModel source)
     {
@@ -31,7 +44,7 @@ internal static class NativeModelCloneConcurrency
         };
         if (variables == null)
             return false;
-        foreach (var variable in DynamicVarSetAccess.Values(variables))
+        foreach (var (_, variable) in new DynamicVarSetAccess.EntryEnumerable(variables))
         {
             if (variable.GetType().Assembly != typeof(AbstractModel).Assembly)
                 return false;
@@ -70,12 +83,17 @@ internal static class NativeModelCloneConcurrency
             && (!BaseLibCloneConcurrency.IsRequired || HasDefaultPowerInitialization(typeof(PowerModel))
                 && HasConcurrentVariableMetadata());
 
-    // RitsuLib 0.6.19 replaces the LINQ construction with a private, pre-sized
+    // RitsuLib 0.6.19 and 0.6.21 replace LINQ with a private, pre-sized
     // dictionary. Each entry still passes through DynamicVar.Clone, followed by
-    // native owner initialization. Any additional patch invalidates this proof.
+    // native owner initialization. The cost patch clones each modifier into a
+    // fresh list. Inspect the replacement helper as well as the transpiler.
     private static bool HasAuditedSetClone()
+        => HasAuditedClone(typeof(DynamicVarSet), "DynamicVarSetClonePatch", "CreateClonedDynamicVarSet")
+            && HasExactPatches(AccessTools.Method(typeof(DynamicVarSet), nameof(DynamicVarSet.InitializeWithOwner)), [], []);
+
+    private static bool HasAuditedClone(Type owner, string patchType, string helper)
     {
-        MethodInfo? method = AccessTools.Method(typeof(DynamicVarSet), "Clone");
+        MethodInfo? method = AccessTools.Method(owner, "Clone");
         if (method == null)
             return false;
         Patches? patches = Harmony.GetPatchInfo(method);
@@ -86,16 +104,21 @@ internal static class NativeModelCloneConcurrency
             return false;
         if (patches.Transpilers.Count == 0)
             return true;
-        const string patchType = "STS2RitsuLib.Performance.Patches.CardCloneAndSerializationPatches+DynamicVarSetClonePatch";
+        const string container = "STS2RitsuLib.Performance.Patches.CardCloneAndSerializationPatches";
         return patches.Transpilers.Count == 1
-            && PredictionPlayerPotionCallbackAudit.IsReviewedRitsuPatch(patches.Transpilers[0], patchType, "Transpiler");
+            && PredictionPlayerPotionCallbackAudit.IsReviewedRitsuPatch(patches.Transpilers[0], container + "+" + patchType, "Transpiler")
+            && patches.Transpilers[0].PatchMethod.DeclaringType?.DeclaringType?.GetMethod(helper,
+                BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly) is { } replacement
+            && !PredictionPlayerPotionCallbackAudit.IsPatched(replacement);
     }
 
-    // The 0.6.19 preview prefix checks thread-local debug depth and can only
+    // The 0.6.19/0.6.21 preview prefix checks thread-local debug depth and can only
     // clear the new clone's observer fields. No shared preview state is written.
     private static bool HasAuditedCardClone(Type type)
     {
         const string stage = "DeepCloneFields";
+        if (!HasAuditedClone(typeof(CardEnergyCost), "CardEnergyCostClonePatch", "CloneLocalModifiers"))
+            return false;
         if (UsesUnpatchedStage(type, stage, typeof(CardModel)))
             return true;
         if (type.GetMethod(stage, BindingFlags.Instance | BindingFlags.NonPublic)?.DeclaringType != typeof(CardModel))
@@ -104,7 +127,10 @@ internal static class NativeModelCloneConcurrency
         return patches is { Prefixes.Count: 1, Postfixes.Count: 0, Transpilers.Count: 0, Finalizers.Count: 0 }
             && patches.InnerPrefixes.Count == 0 && patches.InnerPostfixes.Count == 0
             && PredictionPlayerPotionCallbackAudit.IsReviewedRitsuPatch(patches.Prefixes[0],
-                "STS2RitsuLib.Diagnostics.DebugTools.RitsuDebugCardPreviewClonePatch", "Prefix");
+                "STS2RitsuLib.Diagnostics.DebugTools.RitsuDebugCardPreviewClonePatch", "Prefix")
+            && patches.Prefixes[0].PatchMethod.Module.GetType("STS2RitsuLib.Diagnostics.DebugTools.RitsuDebugCardPreviewCloner")
+                ?.GetMethod("get_IsCloning", BindingFlags.NonPublic | BindingFlags.Static) is { } depth
+            && !PredictionPlayerPotionCallbackAudit.IsPatched(depth);
     }
 
     private static bool HasDefaultPowerInitialization(Type type)
@@ -117,12 +143,14 @@ internal static class NativeModelCloneConcurrency
     {
         Type? baseLibCopy = AccessTools.TypeByName("BaseLib.Extensions.DynamicVarExtensions+CloneTooltips");
         Type? ritsuCopy = AccessTools.TypeByName("STS2RitsuLib.Cards.Patches.DynamicVarTooltipClonePatch");
-        if (baseLibCopy == null || ritsuCopy == null)
+        if (baseLibCopy == null || ritsuCopy == null
+            || !PredictionRitsuCapabilityAudit.IsReviewedPatchModule(ritsuCopy.Module))
             return false;
         MethodInfo copy = AccessTools.Method(baseLibCopy, "Copy");
         MethodInfo ritsuPostfix = AccessTools.Method(ritsuCopy, "Postfix");
         return HasAuditedSetClone()
             && HasExactPatches(AccessTools.Method(typeof(DynamicVar), "Clone"), [], [copy, ritsuPostfix])
+            && !PredictionPlayerPotionCallbackAudit.IsPatched(ritsuPostfix)
             && HasExactPatches(copy,
                 [AccessTools.Method(typeof(BaseLibDynamicVarCloneMetadataPatch), "Prefix")], [])
             && HasExactPatches(AccessTools.Method(typeof(DynamicVarTooltipRegistry), "CopyTo"),

@@ -39,7 +39,7 @@ internal sealed partial class CombatBeamSolver
             "SERRATED_ARROWS" => shoots > 0 && FoolCountNonShootAttacks(child) >= 2,
             "SIMPLETON" => remainingTurns > 1 && PowerHandCards(child).Length <= 3,
             "SONG_PATH" => FoolCountTag(child, CardTag.Cho) >= 2,
-            "TUNE" => FoolUpgradableCards(child) > 0 && FoolRemainingKiTriggers(child, Math.Max(0, remainingTurns - 1)) > 0,
+            "TUNE" => shoots > 0 && FoolRemainingKiTriggers(child, Math.Max(0, remainingTurns - 1)) > 0,
             "VIOLENT_CHORD" => FoolCountTag(child, CardTag.Wah) is var wah
                 && (wah >= 2 || wah >= 1 && enemies >= 2),
             "YAH" => shoots > 0 && remainingTurns > 1,

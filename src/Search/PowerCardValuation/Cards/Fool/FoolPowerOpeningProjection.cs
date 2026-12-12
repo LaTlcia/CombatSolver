@@ -84,8 +84,10 @@ internal sealed partial class CombatBeamSolver
                 PowerAmountGain<SongPathPower>(parent, child),
                 FoolCountTag(child, CardTag.Cho),
                 incoming),
-            "TUNE" => Math.Min(FoolUpgradableCards(child),
-                SaturatingProduct(PowerAmountGain<TunePower>(parent, child), FoolRemainingKiTriggers(child, turns))),
+            "TUNE" => shoots > 0 ? PowerPerTriggerDamagePotential(
+                child,
+                PowerAmountGain<TunePower>(parent, child),
+                FoolRemainingKiTriggers(child, turns)) : 0,
             "VIOLENT_CHORD" => PowerPerTriggerDamagePotential(
                 child,
                 SaturatingProduct(PowerAmountGain<ViolentChordPower>(parent, child), enemies),
@@ -138,9 +140,6 @@ internal sealed partial class CombatBeamSolver
             (int)Math.Min(int.MaxValue, (long)Math.Max(0, baseDamage) * Math.Max(0, percent) / 100));
 
     // ---- 共用冻结事实：只读分支快照，不修改任何状态 ----
-
-    private int FoolUpgradableCards(SearchNode node)
-        => PowerLiveCards(node).Count(card => card.Preview.IsUpgradable);
 
     private int FoolRemainingKiTriggers(SearchNode node, int futureTurns)
     {

@@ -167,6 +167,22 @@ internal sealed partial class UnattendedTestRunner
         {
             switch (Request.ScenarioId)
             {
+                case "SOLO-TURN-CACHE": await _runner.AssertIlsTurnCacheAsync(combat, combat.Players.Single()); break;
+                case "ILS-OPENING-MACROS": await _runner.AssertOpeningMacrosAsync(combat, combat.Players.Single()); break;
+                case "SOLO-POLICY-WIDENING": await _runner.AssertPolicyExpansionAsync(combat); break;
+                case "SOLO-ILS-JOINT": await _runner.AssertIlsJointContractAsync(combat); break;
+                case "SOLO-LANE-QUOTAS":
+                    await AssertLaneQuotasAsync();
+                    _runner._completedChecks.Add("LaneQuota:PrimaryFloor:RecentWins:NewOpenings:Retirement:Takeover:Generation");
+                    break;
+                case "MODEL-CLONE-CONCURRENCY":
+                    AssertModelCloneConcurrency(combat);
+                    AssertPowerCloneConcurrency(combat);
+                    _runner._completedChecks.Add("ModelCloneConcurrency:PowerCloneConcurrency");
+                    break;
+                case "MIRRORED-HOOK-FILTER": _runner.AssertMirroredHookFilter(combat, combat.Players.Single()); break;
+                case "ORBIT-CAPTURED-ROOT": await _runner.AssertOrbitRootAsync(combat, combat.Players.Single()); break;
+                case "SMART-POTION-CONSERVATION": await _runner.AssertPotionConservationAsync(combat, combat.Players.Single()); break;
                 case "NATIVE-HEALING-CAPABILITY-BOUNDARY":
                     RegisterNativeHealingCapability();
                     await _runner.AssertNativeHealingCapabilityBoundaryAsync(combat, combat.Players.Single());

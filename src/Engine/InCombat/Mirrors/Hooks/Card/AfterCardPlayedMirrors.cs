@@ -704,9 +704,7 @@ internal static class AfterCardPlayedMirrors
             || !combat.IsFirstMelodyPlay(context.CardPlay, CardTag.Ki))
             return;
 
-        var candidates = context.State.GetPlayerCombatState(player).Hand.Cards.Where(card => card.Preview.IsUpgradable);
-        foreach (var card in candidates.TakeRandom(power.Amount, context.Rng.CombatCardSelection))
-            context.Simulator.Upgrade(card);
+        combat.ApplyPowerFromSource(typeof(AimPower), power.Owner, power.Amount, power.Owner, cardSource: null);
     }
 
     private static void ApplyMelodyFirstCount(PowerModel power, AfterCardPlayedMirrorContext c, bool autoPlay)

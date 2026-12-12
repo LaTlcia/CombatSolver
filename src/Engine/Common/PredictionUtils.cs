@@ -42,6 +42,7 @@ internal static class PredictionUtils
                 DetachCardObservers(card);
             InvokeDeepCloneFields(clone);
             InvokeAfterCloned(clone);
+            NativeModelCloneConcurrency.RecordClone(entered);
             return clone;
         }
         finally
@@ -86,6 +87,7 @@ internal static class PredictionUtils
         }
         clone._dynamicVars = copy;
         InvokeAfterCloned(clone);
+        NativeModelCloneConcurrency.RecordClone(locked: false);
         return clone;
     }
 

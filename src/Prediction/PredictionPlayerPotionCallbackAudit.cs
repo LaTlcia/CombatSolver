@@ -18,7 +18,7 @@ internal static class PredictionPlayerPotionCallbackAudit
 {
     private static readonly Guid AuditedGameMvid = new("ad562b4e-7352-4ca2-ae45-0ff44cd284bc");
     private static readonly Guid AuditedGameHotfixMvid = new("101ed96a-a88b-482f-9ea5-9b8f1ad4f4fe");
-    private static readonly Guid AuditedGameMvid01150 = new("28a8de2d-31d6-4d10-8f3c-1ca84787b1b3");
+    internal static readonly Guid AuditedGameMvid01150 = new("28a8de2d-31d6-4d10-8f3c-1ca84787b1b3");
 
     internal static bool IsAuditedGameMvid(Guid mvid)
         => mvid == AuditedGameMvid || mvid == AuditedGameHotfixMvid || mvid == AuditedGameMvid01150;
@@ -64,7 +64,7 @@ internal static class PredictionPlayerPotionCallbackAudit
 
     internal static bool IsReviewedRitsuPatch(Patch patch, string type, string method)
         => patch.PatchMethod is { } target && target.Name == method && target.DeclaringType?.FullName == type
-            && target.Module.ModuleVersionId == PredictionRitsuCapabilityAudit.AuditedRuntimeMvid0619
+            && PredictionRitsuCapabilityAudit.IsReviewedPatchModule(target.Module)
             && !IsPatched(target);
 
     internal static string? Capture(IEnumerable<Player> players)

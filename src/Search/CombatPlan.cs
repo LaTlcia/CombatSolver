@@ -1354,6 +1354,28 @@ internal sealed class SimulationSnapshot(
 
     public bool HasSimulator => _simulator != null;
 
+    // Retaining a cut costs two references. The immutable score survives release
+    // of the original handle. Only an actual restore needs a private handle for Replay.
+    internal readonly struct Frozen(SimulationSnapshot snapshot)
+    {
+        internal SimulationSnapshot Score { get; } = snapshot;
+        internal CombatPredictionSimulator Simulator { get; } = snapshot.Simulator;
+
+        internal SimulationSnapshot Open()
+        {
+            var handle = Score.CopyForCheckpoint();
+            handle._simulator = Simulator;
+            return handle;
+        }
+    }
+
+    internal SimulationSnapshot CopyForCheckpoint() => (SimulationSnapshot)MemberwiseClone();
+
+    // Lane-local ordering metadata survives ReleaseSimulator; never part of the state key.
+    internal (float WinLogit, float Loss)? ValueHeads { get; set; }
+    internal float TacticalChoicePrior { get; set; }
+    internal float ActionPrior { get; set; }
+
     public void ReleaseSimulator(
         [CallerMemberName] string caller = "",
         [CallerLineNumber] int line = 0)

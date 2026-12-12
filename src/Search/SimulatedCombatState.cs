@@ -1770,7 +1770,14 @@ internal sealed partial class SimulatedCombatState
     {
         if (_effectivePowers is not null)
             return _effectivePowers;
-        IReadOnlyList<AbstractModel> listeners = GetEffectiveHookListeners();
+        // Scoring a checkpoint needs Powers only. A proven split places every
+        // Power before the orb/card suffix. Opaque receivers, patched getters
+        // and insertions without a prefix anchor keep the full enumeration.
+        IReadOnlyList<AbstractModel> listeners = CanReuseHookListenerCache
+            && _modHookSubscribers.MirroredHookFilter.CanProjectReceivers
+            && _registeredCombatCards != null && _effectiveHookListeners == null
+            ? EffectivePowerPrefix(GetBaseHookListenerPrefix()) ?? GetEffectiveHookListeners()
+            : GetEffectiveHookListeners();
         if (listeners is ConcatenatedListenerView segmented)
             listeners = segmented.Prefix;
         int listenerCount = listeners.Count;
@@ -1933,16 +1940,8 @@ internal sealed partial class SimulatedCombatState
         }
         // Match the original producer order: materialise branch card/orb piles before
         // resolving the effective Power prefix. Lazy forks can remap model receivers.
-        IReadOnlyList<AbstractModel>? effectivePrefix = _effectiveHookListenerPrefix;
-        if (effectivePrefix is null)
-        {
-            effectivePrefix = _compactPowerCount == 0 && _powers is null && _addedPowerInstances is null
-                ? basePrefix
-                : BuildEffectiveHookListeners(basePrefix, requirePrefixAnchor: true);
-            if (effectivePrefix is null)
-                return null;
-            _effectiveHookListenerPrefix = effectivePrefix;
-        }
+        var effectivePrefix = EffectivePowerPrefix(basePrefix);
+        if (effectivePrefix is null) return null;
         _activeHookListenerPrefix ??= BuildActiveHookListenerPrefix(effectivePrefix);
         IReadOnlyList<AbstractModel> listeners = new ConcatenatedListenerView(_activeHookListenerPrefix, suffix);
         return run && _activeDeckHookListeners.Length != 0
@@ -2072,12 +2071,10 @@ internal sealed partial class SimulatedCombatState
         if (baseListeners is ConcatenatedListenerView segmented)
         {
             bool reused = _effectiveHookListenerPrefix is not null;
-            IReadOnlyList<AbstractModel>? prefix = _effectiveHookListenerPrefix
-                ?? BuildEffectiveHookListeners(segmented.Prefix, requirePrefixAnchor: true);
+            IReadOnlyList<AbstractModel>? prefix = EffectivePowerPrefix(segmented.Prefix);
             _modHookSubscribers.MirroredHookFilter.RecordEffectivePrefix(reused);
             if (prefix is not null)
             {
-                _effectiveHookListenerPrefix = prefix;
                 _modHookSubscribers.MirroredHookFilter.RecordListenerSegmentResult(split: true);
                 _effectiveHookListeners = new ConcatenatedListenerView(prefix, segmented.Suffix);
                 return _effectiveHookListeners;
@@ -2087,6 +2084,10 @@ internal sealed partial class SimulatedCombatState
         _effectiveHookListeners = BuildEffectiveHookListeners(baseListeners, requirePrefixAnchor: false)!;
         return _effectiveHookListeners;
     }
+
+    private IReadOnlyList<AbstractModel>? EffectivePowerPrefix(IReadOnlyList<AbstractModel> prefix)
+        => _effectiveHookListenerPrefix ??= _compactPowerCount == 0 && _powers is null && _addedPowerInstances is null
+            ? prefix : BuildEffectiveHookListeners(prefix, requirePrefixAnchor: true);
 
     private IReadOnlyList<AbstractModel>? BuildEffectiveHookListeners(
         IReadOnlyList<AbstractModel> baseListeners, bool requirePrefixAnchor)

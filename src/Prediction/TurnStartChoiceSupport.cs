@@ -28,6 +28,8 @@ internal sealed class InvalidPlannedChoiceBranchException(string message)
 
 internal sealed class TurnStartChoiceCursor(IReadOnlyList<PlanCardChoice>? choices)
 {
+    // A changed prefix can leave the same prompt but change its legal choices.
+    internal bool ValidateSelections { get; init; }
     internal ulong? NextChooser => _index < _choices.Count ? _choices[_index].Chooser : null;
     private readonly IReadOnlyList<PlanCardChoice> _choices = choices ?? [];
     private readonly Func<TurnStartChoiceRequest, PlanCardChoice?>? _automaticPolicy;
@@ -71,6 +73,7 @@ internal sealed class TurnStartChoiceCursor(IReadOnlyList<PlanCardChoice>? choic
                 $"当前需要 {request.SourceId}/{request.Effect}/{request.SourcePile}；" +
                 $"计划上下文={choice.ContextId}，当前上下文={request.ContextId}。");
         }
+        if (ValidateSelections) ValidateSelection(request, choice);
         _index++;
         return true;
     }
@@ -88,6 +91,7 @@ internal sealed class TurnStartChoiceCursor(IReadOnlyList<PlanCardChoice>? choic
             return choice != null;
         }
         choice = _choices[_index];
+        if (ValidateSelections) ValidateSelection(request, choice);
         _index++;
         return true;
     }
@@ -117,6 +121,40 @@ internal sealed class TurnStartChoiceCursor(IReadOnlyList<PlanCardChoice>? choic
             && choice.SourcePile == request.SourcePile
             && string.Equals(choice.ContextId, request.ContextId, StringComparison.Ordinal)
             && choice.Timing == request.Timing;
+
+    internal static void ValidateSelection(TurnStartChoiceRequest request, PlanCardChoice choice)
+    {
+        var spec = request.Spec ?? throw new InvalidOperationException($"无法核对 {request.SourceId} 的选牌范围。");
+        int min = Math.Min(spec.MinCount, spec.Options.Count);
+        int max = Math.Min(spec.MaxCount, spec.Options.Count);
+        if (!Matches(choice, request) || choice.Cards.Count < min || choice.Cards.Count > max
+            || spec.IsImplicitAllSelection && choice.Cards.Count != spec.Options.Count)
+            throw new InvalidPlannedChoiceBranchException($"选牌来源或数量已变化：{request.SourceId}/{request.Effect}。");
+        for (int i = 0; i < choice.Cards.Count; i++)
+        {
+            var token = choice.Cards[i];
+            var selected = Find(spec.Options, token, token.OptionOccurrence);
+            if (selected == null || CardChoiceSupport.ChoiceCardKey(selected) != token.StateKey
+                || spec.IsImplicitAllSelection && !ReferenceEquals(selected, spec.Options[i])
+                || (spec.SourceCards.Count == 0 ? token.SourceOccurrence != 0
+                    : !ReferenceEquals(selected, Find(spec.SourceCards, token, token.SourceOccurrence))))
+                throw new InvalidPlannedChoiceBranchException($"选牌候选已变化：{token.CardId}#{token.OptionOccurrence}。");
+            for (int j = 0; j < i; j++)
+            {
+                var previous = choice.Cards[j];
+                if (previous.CardId == token.CardId && previous.UpgradeLevel == token.UpgradeLevel
+                    && previous.OptionOccurrence == token.OptionOccurrence)
+                    throw new InvalidPlannedChoiceBranchException($"选牌重复：{token.CardId}#{token.OptionOccurrence}。");
+            }
+        }
+
+        static PredictedCard? Find(IReadOnlyList<PredictedCard> cards, PlanCardToken token, int occurrence)
+        {
+            for (int i = 0; i < cards.Count; i++)
+                if (CardChoiceSupport.MatchesToken(cards[i], token) && occurrence-- == 0) return cards[i];
+            return null;
+        }
+    }
 
     private bool InvokeBeforeNextTake()
     {

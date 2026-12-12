@@ -16,7 +16,8 @@ internal sealed class PlannedCardSelector : ICardSelector
     private Dictionary<(string Id, int Upgrade), int>? _beforeCardCounts;
     private int _index;
 
-    public bool IsConsumed => _index == _choices.Count;
+    internal int Remaining => _choices.Count - _index;
+    public bool IsConsumed => Remaining == 0;
 
     public PlannedCardSelector(PlanCardChoice choice)
         : this([choice])

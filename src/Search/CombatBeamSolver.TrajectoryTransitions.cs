@@ -19,7 +19,8 @@ internal sealed partial class CombatBeamSolver
 
     // Trajectory searches revisit prefixes. Simulate the legal successors of this exact position without
     // charging Beam's shared transposition, dominance or cycle-admission tables.
-    private List<SearchNode> BuildTrajectoryChildren(SearchNode parent, bool enumeratePhysicalCards = false, bool allowOptionalPotions = true)
+    private List<SearchNode> BuildTrajectoryChildren(SearchNode parent, bool enumeratePhysicalCards = false,
+        bool allowOptionalPotions = true, PolicyExpansion? prior = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (parent.IsTerminal || parent.Snapshot.PlayerDead || parent.Snapshot.AllEnemiesDead
@@ -29,14 +30,17 @@ internal sealed partial class CombatBeamSolver
         _run.ReusedNodeSnapshots++;
         _run.Expanded++;
         using ExpansionBatch batch = RentExpansionBatch();
-        var plan = new ExpansionPlan(parent, CardNameFirst: true);
-        foreach (PreparedCardAction action in EnumeratePlannedCardActions(plan, enumeratePhysicalCards))
+        if (prior != null)
+            prior.Expand(this, parent, batch, allowOptionalPotions);
+        else
         {
-            GeneratePreparedCardAction(parent, action, seed: null, replayForkGate: null,
-                batch: batch, allowPendingChoiceDeferral: false);
+            var plan = new ExpansionPlan(parent, CardNameFirst: true);
+            foreach (PreparedCardAction action in EnumeratePlannedCardActions(plan, enumeratePhysicalCards))
+                GeneratePreparedCardAction(parent, action, seed: null, replayForkGate: null,
+                    batch: batch, allowPendingChoiceDeferral: false);
+            if (allowOptionalPotions || _potionStrategy.HasForcedDirectives)
+                GenerateRawPotionCandidates(parent, batch, allowOptionalPotions);
         }
-        if (allowOptionalPotions || _potionStrategy.HasForcedDirectives)
-            GenerateRawPotionCandidates(parent, batch, allowOptionalPotions);
         GenerateRawEndTurnCandidates(parent, batch, publishBaselines: false);
 
         List<SearchNode> children = new(batch.Cards.Count + batch.Potions.Count + batch.EndTurns.Count);
@@ -51,15 +55,6 @@ internal sealed partial class CombatBeamSolver
             while (transferred < children.Count)
             {
                 SearchNode child = children[transferred];
-                // A potion can autoplay a card which requests a new player turn.
-                // The next action must use the turn that the simulator actually reached.
-                if (enumeratePhysicalCards && child.Turn != child.Snapshot.Turn)
-                    child = child with
-                    {
-                        Turn = child.Snapshot.Turn,
-                        Action = child.Action! with { EndsPlayerTurn = child.Snapshot.Turn > parent.Snapshot.Turn },
-                        CombatProgress = parent.CombatProgress.Advance(child.Snapshot),
-                    };
                 // A single walk has no turn-wide comparison set for opportunity-cost estimates.
                 if (child.IsTerminal || child.Turn > parent.Turn)
                     child = child with { Outcome = CreateUncomparedTurnOutcome(child) };

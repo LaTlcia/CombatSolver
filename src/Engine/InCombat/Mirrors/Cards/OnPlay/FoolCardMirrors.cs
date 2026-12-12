@@ -60,7 +60,7 @@ internal static class FoolCardMirrors
         OwnerPower<SerratedArrows, SerratedArrowsPower>(registry, "SerratedArrowsPower");
         OwnerPower<Simpleton, SimpletonPower>(registry, "SimpletonPower");
         OwnerPower<SongPath, SongPathPower>(registry, "SongPathPower");
-        OwnerPower<Tune, TunePower>(registry, "Cards");
+        OwnerPower<Tune, TunePower>(registry, "TunePower");
         OwnerPower<ViolentChord, ViolentChordPower>(registry, "ViolentChordPower");
         OwnerPower<Yah, YahPower>(registry, "Energy");
         OwnerPower<ExplosiveArrows, ExplosiveArrowsPower>(registry, "ExplosiveArrowsPower");

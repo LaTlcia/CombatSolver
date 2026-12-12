@@ -21,11 +21,11 @@
 
 后台只读取根与分支状态；真实战斗对象只用作稳定身份或只读模型元数据。未知语义形成明确边界或失败。
 
-单人 `Runtime/SearchWorkers/WorkerPortfolio.Local.cs` 先保留主路，再按总线程上限、可用许可和根的 `SupportsLocalLanes` 决定是否增加最多三条辅路。主路完成前至少保留一半节点，未准入的配额仍归主路。每路从冻结根分叉模拟器，独占求解器、搜索缓存和种子区间。每个线程单独进入通知隔离，整个请求共用引用计数的 GC 作用域。`Search/IlsOptions.cs` 定义主路、保命、省药和探索策略。辅路胜解先在独立影子状态重放，再经各路邮箱交给主路比较。
+单人 `Runtime/SearchWorkers/WorkerPortfolio.Local.cs` 先保留主路，再按总线程上限、可用许可和根的 `SupportsLocalLanes` 决定是否增加最多三条辅路。主路完成前至少保留一半节点，未准入的配额仍归主路。每路从冻结根分叉模拟器，独占求解器、搜索缓存和种子区间。每个线程单独进入通知隔离，整个请求共用引用计数的 GC 作用域。`Search/IlsOptions.cs` 定义主路、保命、省药和探索策略。辅路胜解先在独立影子状态重放，再经各路邮箱交给主路比较。主路搜索停止后，协调器继续接收已复核的候选。采用请求先锁定路线，再取消本代所有辅路。旧代进度不会覆盖新搜索。
 
 多人由 `Runtime/Multiplayer/TeamLocalPortfolio.cs` 在冻结根的所有者线程创建独立分支，辅路独占 CPU 许可、通知隔离、动作缓存及随机流。每路用原子邮箱保留最新改进，`TeamSearchSession.CheckCandidate` 在独立核验根检查行动、阶段、敌方有效生命、逐席账本与药水。原生胜利终审仍走隔离进程。存在跑局或战斗订阅者、BaseLib 卡牌修饰器或适配的 OnPlay 回调时，该根只走进程内主路。
 
-单人与多人共享 `Search/SearchLaneBudget.cs`。主路至少持有一半预算，辅助通道先取探测份额，余量按最近通过独立重放的改进分片发放，分片后权重衰减。每路归还未使用额度一次。单人计展开节点，多人计联合转移。每次搜索都有共同的墙钟截止时间。
+单人与多人共享 `Search/SearchLaneBudget.cs`。主路至少持有一半预算，辅助通道先取探测份额，余量按最近通过独立重放的改进分片发放，分片后权重衰减。每路归还未使用额度一次。单人计展开节点，多人计联合转移。每次搜索都有共同的墙钟截止时间。单人每 150 毫秒或 1,024 次转移统计一片。新开局指纹只影响配额，不参与状态剪枝。保命与省药路按角色使用同一份快照上的两个原始网络输出。省药复核只重放指定动作，每步重新核对合法目标和选牌凭证。
 
 `WorkerPortfolio` 与 `TeamWorkerPortfolio` 调度跨进程搜索，录像异步准备。`WorkerActivity` 按请求分别统计进程内转移、热池复用和子进程的六个阶段（请求、准入、启动进程、恢复根、启动搜索、完成）。子进程按请求 ID 回报 `ROOT`、`SEARCH` 和 `DONE`。`WorkerProcess` 选择单次进程或 `WarmWorkerPool`。热池按请求占用 CPU，按存活进程计 RSS。`WorkerMemoryBudget` 把启动预留、恢复后的常驻内存和增长余量计入同一游戏实例的 8 GB 水位。单人及团队搜索经 `WorkerFrame` 收发限长帧，守护进程在清空上一局、行动和回调后才发布完成帧。空闲超时、内存越界、取消、异常、父进程退出和引擎退出触发回收。下一战预览和原生胜负复核使用一次性进程。各项指标见[并行搜索与 Worker](performance/ils-workers.md)。
 
@@ -41,7 +41,9 @@
 
 单人和多人共用 `CombatBeamSolver.StartPlayerSide`。普通回合冻结友方全员，额外回合只取获准玩家，选牌续跑和抽牌前缀沿用冻结名单。单人续用戳与团队决策根复用 `ContinuationStamp.AppendPowers`、`FoolStateSupport.AppendState` 和 `SimulatedCombatState.AppendMove`。分享协议 v4 同时隔离发现键、通道与包版本。所有团队结算出口经 `TeamRoundTransition.ValidateSettledBoundary` 检查。
 
-`Search/Acceleration/CandidatePressure` 持有八档压力的标量和 SIMD 公式。团队按每档最低生存余量评分，来伤取父节点模拟结束回合时的格挡前攻击量。`CombatValueFeatures` 提取 64 维分支特征，`CombatValueNetwork` 通过 32 个隐藏单元输出胜率的 logit 与按 40 HP 归一化的预计战损。仅保命、省药辅路用网络引导候选和切点，主路、剪枝、证明和发布比较均不读取网络。
+`Search/Acceleration/CandidatePressure` 持有八档压力的标量和 SIMD 公式。团队按每档最低生存余量评分，来伤取父节点模拟结束回合时的格挡前攻击量。`CombatValueFeatures` 从影子状态提取 64 维特征，`CombatValueNetwork` 输出固定预算的获胜 logit 和胜局战略代价（战损与药水按 40 HP 归一）。`CombatValueGuidance` 用于保命、省药辅助路排序及开局跨回合结算后的比较。权重与着色器接口固定，评分不进入状态键、证明和最终胜路比较。
+
+`CombatBeamSolver.PolicyExpansion` 只在单人辅助路的 ILS 展开中使用。父状态的 40 维投影由同父动作共享，`CombatPolicyFeatures` 读取合法动作、已算费用与目标，`CombatPolicyNetwork` 在 Fork 前以 CPU SIMD 计算动作先验。揭示后才读取选牌结果。`CombatPolicyGuidance` 管理重访宽度、保护动作和对排序的加分。保命与探索通道按重访次数拓宽，省药通道从首次访问起完整展开并保留先验评分，不分配访问表。访问记录只决定宽度，未完整展开的父节点不得写入前缀树或回合出边表。主路、禁药探测、严格增量核验与精确证明保留完整展开。
 
 `Runtime/Acceleration/HardwareAcceleration` 分别测量压力和价值网络在 512、2,048 项时的端到端耗时。自动模式只在对应档位 GPU 更快时派发至少 512 项的批次。价值网络允许合并多路请求，单个请求至少 128 项。`PressureDeviceSession` 的专用线程持有设备、任务副本和权重缓冲，搜索端只消费有效代次内未过期的结果。队列满、超时或设备不可用时由 CPU 完成评分。
 
@@ -96,6 +98,9 @@ token 在发布取消源前捕获，后台不再访问可能已释放的源的 `
 | `SearchRequestPipeline` | 请求级阶段顺序与停止条件 |
 | `SearchPassContext` / `SearchPassResult` | 单轮冻结输入及返回合同 |
 | `CombatBeamSolver.IlsSearch` / `IlsPrefixTree` / `IlsBounds` | 正式搜索的自适应纯 ILS、精确前缀复用与可证明的停止条件。由 CombatSearchCoordinator 单次调度 |
+| `CombatBeamSolver.IlsJoint` / `AdaptiveIlsSchedule` / `CardChoiceSupport.Topdeck` | 同回合连续动作、早期发育参考与控顶排序。跨阶段优先级只影响探索顺序 |
+| `CombatBeamSolver.OpeningMacros` 及其 `Ranking` / `IlsOpeningPool` | 同一请求内分享首回合已结算到下一次可操作时点的不可变动作凭证。接收方逐步重放并核对状态与资源 |
+| `CombatBeamSolver.TurnBoundary` / `SimulatedCombatState.TurnBoundary` / `PredictionStateStore.Boundary` | 单路回合出边缓存与分支检查点。严格比较后在当前父链重建出边，检查点只按前缀身份命中。两者均不构成残局证明 |
 | `CombatBeamSolver.TurnSearch` / `TurnEnumeration` / `TurnFrontier` / `TurnBellman` | 纯 ILS 的离线回合实验，管理 DFS 游标、物理动作覆盖、分型候补与终局回传 |
 | `CombatBeamSolver.PvsSearch` / `PvsWindowSearch` | 离线逐动作加深、前一层主变例排序、期望与探测窗口 |
 | `SearchBudgetLedger` / `SearchRequestWorkTotals` | 请求时间、额度和唯一工作量累计 |
@@ -153,7 +158,9 @@ Smart 药水梯度在主成员耗尽时间时拥有一个独立成员时间：�
 
 `PredictionCardCallbackAudit` 在同一根阶段检查 8 个无参卡牌通知以及已经冻结的暂时离堆所属卡，沿用 subscriber 捕获中的不可变拒绝原因。精确 Tracker 绑定依赖先执行的生命转发门槛；未知来源只撤销回复剪枝，不获得模拟支持。后台和 Fork 不读取委托；此门槛不认证其他卡牌事件、界面信号以及未来注册。
 
-RitsuLib 的最低安装版本和证明准入分别检查。游戏 v0.115.0 与 RitsuLib 0.6.19 的 Runtime、Shared 模块通过了有限回血与精确残局的版本审核。每个根还要检查实际回调、能力来源和补丁组合。对 0.6.21，`MirroredHookListenerFilter.IsKeywordQueryScope` 只认可已审核的单一只读关键词查询补丁，监听筛选和续用戳共用这一判断。此例外不扩大有限回血或残局证明的适用范围。
+镜像 Hook 分发沿用原生监听器顺序。已有分段的列表把 Power 等前缀和卡牌后缀分别查表，避免一种牌序与多个前缀组成大量重复数组。线程一级缓存和根内四路组相联缓存仅持有不可变类型与掩码，命中须逐项比对。接收对象始终来自当前分支。
+
+RitsuLib 的最低安装版本和证明准入分别检查。游戏 v0.115.0 的有限回血与并发克隆支持已审核的 RitsuLib 0.6.19 和 0.6.21 配对。精确残局仍要求 0.6.19。每个根还要检查实际回调、能力来源和补丁组合。对 0.6.21，`MirroredHookListenerFilter.IsKeywordQueryScope` 只认可已审核的单一只读关键词查询补丁，监听筛选和续用戳共用这一判断。此例外不扩大有限回血或残局证明的适用范围。
 
 `PredictionRitsuHealingAudit` 在主线程根捕获与 live 采用边界检查实际启用的 Ritsu 进程级治疗监听器。其他原生 Heal 补丁组合只影响有限回复上界的资格，搜索可按一般策略启动。Fork 不读取运行时注册表。OnPlay 来源审计另外纳入原生战斗生成超集和固定状态/诅咒来源，初始/永久牌组仍然单独覆盖；仅模型身份元数据共享，不扩大任意扩展的语义支持。`PredictionRitsuCapabilityAudit` 同样仅在根/live 读取已存在能力宿主、未识别保存条目与默认注入注册表；不调用工厂，不把可变资格带入后台或 Fork。
 

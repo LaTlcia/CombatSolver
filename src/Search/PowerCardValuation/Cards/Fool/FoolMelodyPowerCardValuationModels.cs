@@ -24,15 +24,10 @@ internal static class FoolMelodyPowerCardValuationModels
             PowerCardPool.Fool,
             FoolPowerRoutePolicy.FamilyFor,
             FoolPowerRoutePolicy.For,
-            Req.RemainingTurns | Req.CurrentTurnCards | Req.FutureCards | Req.Resources,
-            static (card, context) =>
-            {
-                int turnsWithMelody = Math.Min(context.RemainingTurns, MelodyTriggers(in context));
-                int upgrades = PowerCardValuationMath.SaturatingProduct(card.IsUpgraded ? 2 : 1, turnsWithMelody);
-                return new(new PowerCardValuationReward(scaling: upgrades),
-                    PowerCardValueFacts.Penalty(in context, turnsWithMelody),
-                    PowerCardTiming.BeforeCard | PowerCardTiming.CurrentTurn | PowerCardTiming.FutureTurns);
-            }),
+            Req.EnemyHp | Req.RemainingTurns | Req.CurrentTurnCards | Req.FutureCards | Req.Resources,
+            static (card, context) => PowerCardValueFacts.DamagePerTrigger(card, in context, 8, 11,
+                PowerCardValueFacts.TotalAttackPlays(in context) > 0
+                    ? Math.Min(context.RemainingTurns, MelodyTriggers(in context)) : 0)),
         PowerCardModelRegistration.Register<Motif>(
             PowerCardPool.Fool,
             FoolPowerRoutePolicy.FamilyFor,

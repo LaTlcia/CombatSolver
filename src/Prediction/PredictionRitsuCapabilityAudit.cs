@@ -14,6 +14,8 @@ namespace CombatSolver;
 internal static class PredictionRitsuCapabilityAudit
 {
     // Finite healing and the closed endgame are independently reviewed.
+    internal static readonly Guid AuditedRuntimeMvid0621 = new("c07166b2-49ce-47b4-a557-66da00a8fe65");
+    private static readonly Guid AuditedSharedMvid0621 = new("7b832761-3cec-4ba2-b803-720c6f1fc0a0");
     internal static readonly Guid AuditedRuntimeMvid0619 = new("4a93bb17-0e01-4cc5-8e2e-d3d206a9d4f0");
     private static readonly Guid AuditedSharedMvid0619 = new("8398c166-15c1-4171-8000-5200ac98fe21");
     private static readonly Guid AuditedRuntimeMvid0614 = new("387ddce6-a82c-4ac1-9665-bc4799859e10");
@@ -25,7 +27,7 @@ internal static class PredictionRitsuCapabilityAudit
         PropertyInfo EntryValue, FieldInfo? BoxValue, FieldInfo Capabilities, FieldInfo UnknownEntries,
         FieldInfo Modifiers, FieldInfo ModifierLock)
     {
-        // 0.6.19 stores sets directly. Earlier builds wrap both the table and its entries.
+        // 0.6.19 and 0.6.21 store sets directly. Earlier builds wrap both table and entries.
         internal IEnumerable? Entries()
         {
             var host = Collections.GetValue(null);
@@ -42,10 +44,23 @@ internal static class PredictionRitsuCapabilityAudit
     private static readonly Lazy<Metadata?> AuditedMetadata = new(TryCaptureMetadata);
 
     internal static bool IsAuditedRuntimeMvid(Guid mvid)
-        => ReviewedSharedModule(mvid) != null;
+        => ReviewedSharedModule(mvid) is { } expected
+            && (!UsesDirectRegistry(mvid) || typeof(STS2RitsuLib.Const).Module.ModuleVersionId == expected);
+
+    internal static bool UsesDirectRegistry(Guid mvid)
+        => mvid == AuditedRuntimeMvid0619 || mvid == AuditedRuntimeMvid0621;
+
+    // Harmony may also see another copy in a different assembly load context.
+    // Only accept the runtime whose registries and metadata we actually inspect.
+    internal static bool IsReviewedPatchModule(Module module)
+        => module == typeof(ModelCapabilities).Module && UsesDirectRegistry(module.ModuleVersionId)
+            && IsAuditedRuntimeMvid(module.ModuleVersionId);
 
     private static Guid? ReviewedSharedModule(Guid runtime)
-        => runtime == AuditedRuntimeMvid0619 ? AuditedSharedMvid0619
+        => runtime == AuditedRuntimeMvid0621
+            && typeof(AbstractModel).Module.ModuleVersionId == PredictionPlayerPotionCallbackAudit.AuditedGameMvid01150
+                ? AuditedSharedMvid0621
+            : runtime == AuditedRuntimeMvid0619 ? AuditedSharedMvid0619
             : runtime == AuditedRuntimeMvid0614 ? AuditedSharedMvid0614
             : runtime == AuditedRuntimeMvid0606 ? AuditedSharedMvid0606 : null;
 
@@ -59,7 +74,7 @@ internal static class PredictionRitsuCapabilityAudit
             : ReviewedSharedModule(runtime);
         if (expectedShared == null)
             return "ritsu-capability-version";
-        if (AuditedMetadata.Value is not { } metadata)
+        if (AuditedMetadata.Value is not { } metadata || UsesDirectRegistry(runtime) != (metadata.Table == null))
             return "ritsu-capability-layout";
         Guid sharedMvid = sharedMvidOverrideForTest ?? (metadata.Table == null
             ? typeof(STS2RitsuLib.Const).Module.ModuleVersionId : metadata.Collections.FieldType.Module.ModuleVersionId);

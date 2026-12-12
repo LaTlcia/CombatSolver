@@ -339,7 +339,8 @@ internal sealed partial class CombatBeamSolver
         PotionChoiceFrame? potionChoiceFrame = null,
         bool countTransition = true,
         bool allowExecutionCapture = true,
-        ContinuationCapture? continuationCapture = null)
+        ContinuationCapture? continuationCapture = null,
+        bool validateSelections = false)
     {
         _run.WorkPacer.YieldIfNeeded();
         CombatPredictionSimulator simulator;
@@ -423,7 +424,7 @@ internal sealed partial class CombatBeamSolver
                             processedEnemyDeaths, ref shufflesCrossed, action.TurnStartChoices, roundCheckpoint)
                         : AdvanceRound(simulator, simulatedCombat, turn - _startTurnNumber,
                             processedEnemyDeaths, ref shufflesCrossed, action.TurnStartChoices,
-                            roundCheckpointCapture);
+                            roundCheckpointCapture, validateSelections);
                 }
                 finally
                 {
@@ -456,7 +457,8 @@ internal sealed partial class CombatBeamSolver
                 int potionShuffleEvents = potionChoiceFrame?.ShuffleEventsBefore ?? simulator.ShuffleEventCount;
                 int potionHistoryEntryStart = potionChoiceFrame?.HistoryStart ?? simulator.History.Entries.Count;
                 SearchMeasurement potionMeasurement = _run.Performance.Begin();
-                simulatedCombat.BeginActionChoices(action.NestedChoices);
+                simulatedCombat.BeginActionChoices(new TurnStartChoiceCursor(action.NestedChoices)
+                    { ValidateSelections = validateSelections });
                 try
                 {
                     if (potionChoiceFrame == null && !PotionExecutionSupport.Prepare(
@@ -464,6 +466,12 @@ internal sealed partial class CombatBeamSolver
                     {
                         boundary = SearchBoundaryReason.PendingChoice;
                         break;
+                    }
+                    if (validateSelections && action.Choice is { } selection)
+                    {
+                        var spec = PotionChoiceSupport.GetSpec(simulator, potion);
+                        TurnStartChoiceCursor.ValidateSelection(new TurnStartChoiceRequest(
+                            potion.Id.Entry, spec.Effect, spec.SourcePile, spec.MinCount, spec, spec.ContextId), selection);
                     }
                     if (!PotionExecutionSupport.Complete(simulator, simulatedCombat, potion, potionTarget,
                             action.Choice, potionHistoryEntryStart, processedEnemyDeaths))
@@ -488,7 +496,7 @@ internal sealed partial class CombatBeamSolver
                 }
                 simulator.CheckWinCondition(simulatedCombat.GetPlayerTurnNumber(_player));
                 boundary = ResolveRequestedPlayerTurnEnd(
-                    simulator, simulatedCombat, action, processedEnemyDeaths, ref turn, ref shufflesCrossed);
+                    simulator, simulatedCombat, action, processedEnemyDeaths, ref turn, ref shufflesCrossed, validateSelections);
                 LogAnnotatedReplayState(simulator, action, priorActionCount + actionOffset, turn, replayEvidence);
                 continuationCapture?.Observe(this, simulator, priorActionCount + actionOffset, turn, boundary);
                 continue;
@@ -526,7 +534,8 @@ internal sealed partial class CombatBeamSolver
             int shuffleEvents = cardChoiceFrame?.ShuffleEventsBefore ?? simulator.ShuffleEventCount;
             bool capturingChoice = cardChoiceCapture != null && simulator.BeginManualCardChoiceCapture(card);
             SearchMeasurement cardExecutionMeasurement = _run.Performance.Begin();
-            simulatedCombat.BeginActionChoices(ActionChoicesForReplay(action));
+            simulatedCombat.BeginActionChoices(new TurnStartChoiceCursor(ActionChoicesForReplay(action))
+                { ValidateSelections = validateSelections });
             using IDisposable cardExecutionScope =
                 simulatedCombat.BeginCardExecutionScope(processedEnemyDeaths);
             bool cardPlayCompleted;
@@ -577,7 +586,7 @@ internal sealed partial class CombatBeamSolver
             // servicing a requested turn end. A lethal forced-end card never starts a round.
             simulator.CheckWinCondition(simulatedCombat.GetPlayerTurnNumber(_player));
             boundary = ResolveRequestedPlayerTurnEnd(
-                simulator, simulatedCombat, action, processedEnemyDeaths, ref turn, ref shufflesCrossed);
+                simulator, simulatedCombat, action, processedEnemyDeaths, ref turn, ref shufflesCrossed, validateSelections);
             LogAnnotatedReplayState(simulator, action, priorActionCount + actionOffset, turn, replayEvidence);
             if (continuationCapture != null)
             {
@@ -628,14 +637,15 @@ internal sealed partial class CombatBeamSolver
         PlanAction action,
         ForkableSet<uint> processedEnemyDeaths,
         ref int turn,
-        ref int shufflesCrossed)
+        ref int shufflesCrossed,
+        bool validateSelections = false)
     {
         bool requested = combat.ConsumePlayerTurnEndRequest();
         if (!requested || !simulator.IsInProgress)
             return SearchBoundaryReason.None;
         SearchBoundaryReason boundary = AdvanceRound(
             simulator, combat, turn - _startTurnNumber, processedEnemyDeaths,
-            ref shufflesCrossed, action.TurnStartChoices);
+            ref shufflesCrossed, action.TurnStartChoices, validateSelections: validateSelections);
         if (boundary == SearchBoundaryReason.None && !SettleReplayActionBoundary(simulator, combat))
             boundary = SearchBoundaryReason.PendingChoice;
         _ = combat.ConsumePlayerTurnEndRequest();
@@ -731,20 +741,21 @@ internal sealed partial class CombatBeamSolver
         PlanAction action,
         ReplayForkSeed? replayForkSeed = null,
         RoundReplayCheckpointCapture? roundCheckpointCapture = null,
-        CardChoiceReplayCapture? cardChoiceCapture = null)
+        CardChoiceReplayCapture? cardChoiceCapture = null,
+        bool validateSelections = false)
     {
         if (replayForkSeed != null && policy.VerifyIncrementalSearch)
             throw new InvalidOperationException("严格增量回放不能消费并行 Fork seed。");
-        ExecutionChoiceReplayCheckpoint? executionCheckpoint = _executionChoiceReplayCheckpoint?.Matches(parent, action) == true
+        ExecutionChoiceReplayCheckpoint? executionCheckpoint = !validateSelections && _executionChoiceReplayCheckpoint?.Matches(parent, action) == true
             ? _executionChoiceReplayCheckpoint : null;
         ReplayForkSeed? gatedSeed = null;
         ManualCardChoiceFrame? cardChoiceFrame = null;
         PotionChoiceFrame? potionChoiceFrame = null;
-        PotionChoiceReplayCheckpoint? potionCheckpoint = _potionChoiceReplayCheckpoint?.Matches(parent, action) == true
+        PotionChoiceReplayCheckpoint? potionCheckpoint = !validateSelections && _potionChoiceReplayCheckpoint?.Matches(parent, action) == true
             ? _potionChoiceReplayCheckpoint : null;
-        CardChoiceReplayCheckpoint? cardCheckpoint = _cardChoiceReplayCheckpoint?.Matches(parent, action) == true
+        CardChoiceReplayCheckpoint? cardCheckpoint = !validateSelections && _cardChoiceReplayCheckpoint?.Matches(parent, action) == true
             ? _cardChoiceReplayCheckpoint : null;
-        RoundReplayCheckpoint? roundCheckpoint = !policy.VerifyIncrementalSearch
+        RoundReplayCheckpoint? roundCheckpoint = !validateSelections && !policy.VerifyIncrementalSearch
             && _roundReplayCheckpoint?.Matches(parent, action) == true ? _roundReplayCheckpoint : null;
         try
         {
@@ -803,7 +814,9 @@ internal sealed partial class CombatBeamSolver
                     roundCheckpointCapture: roundCheckpointCapture,
                     cardChoiceCapture: cardChoiceCapture,
                     cardChoiceFrame: cardChoiceFrame,
-                    potionChoiceFrame: potionChoiceFrame);
+                    potionChoiceFrame: potionChoiceFrame,
+                    allowExecutionCapture: !validateSelections,
+                    validateSelections: validateSelections);
                 }
                 catch (InvalidPlannedChoiceBranchException error) when (_verifyChoiceContinuationStepsForTesting
                     && (executionCheckpoint != null || cardCheckpoint != null || potionCheckpoint != null))
@@ -862,11 +875,12 @@ internal sealed partial class CombatBeamSolver
     private SimulationSnapshot? ReplayPlannedChoiceBranch(
         SearchNode parent,
         PlanAction action,
-        ReplayForkSeed? replayForkSeed = null)
+        ReplayForkSeed? replayForkSeed = null,
+        bool validateSelections = false)
     {
         try
         {
-            return ReplayAction(parent, action, replayForkSeed);
+            return ReplayAction(parent, action, replayForkSeed, validateSelections: validateSelections);
         }
         catch (InvalidPlannedChoiceBranchException ex)
         {
@@ -975,12 +989,14 @@ internal sealed partial class CombatBeamSolver
         ISet<uint> processedEnemyDeaths,
         ref int shufflesCrossed,
         IReadOnlyList<PlanCardChoice>? turnStartChoices,
-        RoundReplayCheckpointCapture? roundCheckpointCapture = null)
+        RoundReplayCheckpointCapture? roundCheckpointCapture = null,
+        bool validateSelections = false)
     {
         if (!simulator.IsInProgress)
             return SearchBoundaryReason.None;
         SimPlayerCombatState playerState = simulator.State.GetPlayerCombatState(_player);
-        TurnStartChoiceCursor roundChoices = new(RoundChoicesForReplay(turnStartChoices));
+        TurnStartChoiceCursor roundChoices = new(RoundChoicesForReplay(turnStartChoices))
+            { ValidateSelections = validateSelections };
         simulatedCombat.BeginActionChoices(roundChoices);
         simulatedCombat.SetActionChoiceTiming(PlanChoiceTiming.PlayerTurnEnd);
         try

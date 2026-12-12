@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
@@ -47,11 +48,16 @@ internal sealed class MirroredHookListenerFilter(bool enabled)
 
     // This filter belongs to one captured root. Only immutable runtime-type layouts
     // cross branches; receiver models remain exclusively in each returned snapshot.
-    // A direct-mapped table has bounded retention and needs no worker-side lock.
-    internal const int SharedLayoutSlots = 2048;
+    // The thread cache keeps an opaque token, never the owning filter or its root.
+    internal const int SharedLayoutSets = 2048;
+    internal const int SharedLayoutWays = 4;
+    private const int LocalLayoutSlots = 64;
     private const int MaxSharedLayoutLength = 1024;
+    private readonly object _layoutToken = new();
+    [ThreadStatic] private static (object Token, MirroredHookListenerLayout Layout)[]? _localLayouts;
     private readonly MirroredHookListenerLayout?[] _sharedLayouts =
-        enabled ? new MirroredHookListenerLayout?[SharedLayoutSlots] : [];
+        enabled ? new MirroredHookListenerLayout?[SharedLayoutSets * SharedLayoutWays] : [];
+    private readonly int[] _nextVictim = enabled ? new int[SharedLayoutSets] : [];
     private long _sharedHits;
     private long _sharedMisses;
     private long _sharedCollisions;
@@ -192,19 +198,14 @@ internal sealed class MirroredHookListenerFilter(bool enabled)
     // The audited transpiler only scopes the existing listener enumeration by query ID.
     // Use the same proof for dispatch and continuation identity: a native replay worker
     // has no RitsuLib patches. Never exempt a second patch or a modified transpiler.
-    private static readonly Guid KeywordScopeRuntime0621 = new("c07166b2-49ce-47b4-a557-66da00a8fe65");
-
     private static bool IsKeywordQueryScope(MethodInfo method, Patches patches)
         => method == NativeKeywordHook && IsAuditedCardGetterModule(method.Module.ModuleVersionId) && patches is
             {
                 Prefixes.Count: 0, Postfixes.Count: 0, Transpilers.Count: 1, Finalizers.Count: 0,
                 InnerPrefixes.Count: 0, InnerPostfixes.Count: 0
             }
-            && patches.Transpilers[0].PatchMethod is { Name: "Transpiler" } target
-            && target.DeclaringType?.FullName == "STS2RitsuLib.Performance.Patches.HookListenerIndexPatches+HookMethodQueryScopePatch"
-            && (target.Module.ModuleVersionId == PredictionRitsuCapabilityAudit.AuditedRuntimeMvid0619
-                || method.Module.ModuleVersionId == AuditedCardGetter115 && target.Module.ModuleVersionId == KeywordScopeRuntime0621)
-            && !PredictionPlayerPotionCallbackAudit.IsPatched(target);
+            && PredictionPlayerPotionCallbackAudit.IsReviewedRitsuPatch(patches.Transpilers[0],
+                "STS2RitsuLib.Performance.Patches.HookListenerIndexPatches+HookMethodQueryScopePatch", "Transpiler");
 
     internal static string? CaptureLivePatchStamp()
     {
@@ -280,54 +281,89 @@ internal sealed class MirroredHookListenerFilter(bool enabled)
         // and can survive model remapping, value changes and Fork without copying.
         if (layout is null || !layout.Matches(source))
         {
-            int slot = -1;
-            if (source.Count <= MaxSharedLayoutLength)
-            {
-                uint hash = unchecked((uint)source.Count);
-                for (int index = 0; index < source.Count; index++)
-                    hash = unchecked(hash * 16777619u
-                        ^ (uint)RuntimeHelpers.GetHashCode(source[index].GetType()));
-                slot = (int)(hash & (SharedLayoutSlots - 1));
-                MirroredHookListenerLayout? shared = Volatile.Read(ref _sharedLayouts[slot]);
-                // Hashes select a slot only. Exact type order establishes reuse, so
-                // collisions and racing replacement can only cause a cache miss.
-                if (shared is not null && shared.Matches(source))
-                {
-                    Interlocked.Increment(ref _sharedHits);
-                    layout = shared;
-                }
-                else
-                {
-                    Interlocked.Increment(ref _sharedMisses);
-                    if (shared is not null)
-                        Interlocked.Increment(ref _sharedCollisions);
-                    layout = null;
-                }
-            }
-            else
+            if (source.Count > MaxSharedLayoutLength)
             {
                 Interlocked.Increment(ref _sharedBypasses);
-                layout = null;
+                layout = BuildLayout(source, 0);
             }
-            if (layout is null)
-            {
-                var entries = new MirroredHookListenerLayout.Entry[source.Count];
-                MirroredHookMask combined = 0;
-                for (int index = 0; index < source.Count; index++)
-                {
-                    Type type = source[index].GetType();
-                    MirroredHookMask mask = MaskFor(type);
-                    entries[index] = new(type, mask);
-                    combined |= mask;
-                }
-                layout = new(entries, combined);
-                if (slot >= 0)
-                    Volatile.Write(ref _sharedLayouts[slot], layout);
-            }
+            // Changing one Power must not expel an otherwise identical card order.
+            // Cache each physical segment, never the cross product of the two.
+            else if (source is ISegmentedModelList { Prefix.Count: > 0, Suffix.Count: > 0 } parts)
+                layout = new(GetLayout(parts.Prefix), GetLayout(parts.Suffix));
+            else
+                layout = GetLayout(source);
         }
         return layout.HasAny(MirroredHookMask.All)
             ? new MirroredHookListenerSnapshot(source, layout)
             : Array.Empty<AbstractModel>();
+    }
+
+    internal static uint LayoutHash(IReadOnlyList<AbstractModel> source)
+    {
+        uint hash = unchecked((uint)source.Count);
+        for (int index = 0; index < source.Count; index++)
+            hash = unchecked(hash * 16777619u ^ (uint)RuntimeHelpers.GetHashCode(source[index].GetType()));
+        return hash ^ (hash >> 16);
+    }
+
+    private MirroredHookListenerLayout GetLayout(IReadOnlyList<AbstractModel> source)
+    {
+        uint hash = LayoutHash(source);
+        var cache = _localLayouts ??= new (object, MirroredHookListenerLayout)[LocalLayoutSlots];
+        ref var local = ref cache[(hash >> 16) & (LocalLayoutSlots - 1)];
+        // Use different hash bits in each level. Both require the full type sequence,
+        // even if an unrelated layout has the same 32-bit hash.
+        if (ReferenceEquals(local.Token, _layoutToken) && local.Layout.Hash == hash && local.Layout.Matches(source))
+        {
+            Interlocked.Increment(ref _sharedHits);
+            return local.Layout;
+        }
+        int set = (int)(hash & (SharedLayoutSets - 1));
+        int first = set * SharedLayoutWays;
+        MirroredHookListenerLayout? created = null;
+        for (int slot = first; slot < first + SharedLayoutWays; slot++)
+        {
+            MirroredHookListenerLayout? shared = Volatile.Read(ref _sharedLayouts[slot]);
+            if (shared == null)
+            {
+                created ??= BuildLayout(source, hash);
+                shared = Interlocked.CompareExchange(ref _sharedLayouts[slot], created, null);
+                if (shared == null)
+                {
+                    Interlocked.Increment(ref _sharedMisses);
+                    local = (_layoutToken, created);
+                    return created;
+                }
+            }
+            if (shared.Hash == hash && shared.Matches(source))
+            {
+                Interlocked.Increment(ref _sharedHits);
+                local = (_layoutToken, shared);
+                return shared;
+            }
+        }
+        // Full set. Racing replacements can only affect reuse, never receiver identity.
+        created ??= BuildLayout(source, hash);
+        int victim = (Interlocked.Increment(ref _nextVictim[set]) - 1) & (SharedLayoutWays - 1);
+        Volatile.Write(ref _sharedLayouts[first + victim], created);
+        Interlocked.Increment(ref _sharedMisses);
+        Interlocked.Increment(ref _sharedCollisions);
+        local = (_layoutToken, created);
+        return created;
+    }
+
+    private static MirroredHookListenerLayout BuildLayout(IReadOnlyList<AbstractModel> source, uint hash)
+    {
+        var entries = new MirroredHookListenerLayout.Entry[source.Count];
+        MirroredHookMask combined = 0;
+        for (int index = 0; index < source.Count; index++)
+        {
+            Type type = source[index].GetType();
+            MirroredHookMask mask = MaskFor(type);
+            entries[index] = new(type, mask);
+            combined |= mask;
+        }
+        return new(entries, combined, hash);
     }
 
     internal IReadOnlyList<AbstractModel> Filter(IReadOnlyList<AbstractModel> source)
@@ -436,19 +472,46 @@ internal enum MirroredHookMask : ulong
 }
 
 // Immutable type metadata, shared across forks. It never retains any combat models.
-internal sealed class MirroredHookListenerLayout(
-    MirroredHookListenerLayout.Entry[] entries,
-    MirroredHookMask combined)
+internal sealed class MirroredHookListenerLayout
 {
+    private readonly MirroredHookMask _combined;
+    internal uint Hash { get; }
     internal readonly record struct Entry(Type Type, MirroredHookMask Mask);
-    internal Entry[] Entries { get; } = entries;
-    internal bool HasAny(MirroredHookMask mask) => (combined & mask) != 0;
+    internal readonly struct EntryView(Entry[] prefix, Entry[] suffix)
+    {
+        internal readonly Entry[] Prefix = prefix;
+        internal readonly Entry[] Suffix = suffix;
+        internal int Length => Prefix.Length + Suffix.Length;
+        internal ref readonly Entry this[int i] => ref (i < Prefix.Length ? ref Prefix[i] : ref Suffix[i - Prefix.Length]);
+    }
+    internal readonly EntryView Entries;
+
+    internal MirroredHookListenerLayout(Entry[] entries, MirroredHookMask combined, uint hash)
+        => (Entries, _combined, Hash) = (new EntryView(entries, []), combined, hash);
+
+    // Only flat leaves are stored in either cache. This view keeps their native
+    // order without copying entries or retaining any branch receivers.
+    internal MirroredHookListenerLayout(MirroredHookListenerLayout first, MirroredHookListenerLayout second)
+    {
+        Debug.Assert(first.Entries.Suffix.Length == 0 && second.Entries.Suffix.Length == 0);
+        Entries = new(first.Entries.Prefix, second.Entries.Prefix);
+        _combined = first._combined | second._combined;
+    }
+
+    internal bool HasAny(MirroredHookMask mask) => (_combined & mask) != 0;
     internal bool Matches(IReadOnlyList<AbstractModel> source)
     {
-        if (source.Count != Entries.Length)
-            return false;
-        for (int index = 0; index < source.Count; index++)
-            if (source[index].GetType() != Entries[index].Type)
+        if (source.Count != Entries.Length) return false;
+        if (Entries.Suffix.Length == 0) return SameTypes(Entries.Prefix, source);
+        return source is ISegmentedModelList parts &&
+            SameTypes(Entries.Prefix, parts.Prefix) && SameTypes(Entries.Suffix, parts.Suffix);
+    }
+
+    private static bool SameTypes(Entry[] entries, IReadOnlyList<AbstractModel> source)
+    {
+        if (entries.Length != source.Count) return false;
+        for (int index = 0; index < entries.Length; index++)
+            if (source[index].GetType() != entries[index].Type)
                 return false;
         return true;
     }

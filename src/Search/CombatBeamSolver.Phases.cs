@@ -22,6 +22,7 @@ internal sealed partial class CombatBeamSolver
 
     public SolverResult Solve()
     {
+        var clonesAtStart = NativeModelCloneConcurrency.SnapshotCounts();
         SearchRequestWorkTotals? requestWorkTotals = policy.RequestWorkTotals;
         long startedTimestamp = requestWorkTotals == null ? 0 : Stopwatch.GetTimestamp();
         long allocatedBytesAtStart = requestWorkTotals == null
@@ -39,6 +40,10 @@ internal sealed partial class CombatBeamSolver
         }
         finally
         {
+            var clones = NativeModelCloneConcurrency.SnapshotCounts();
+            policy.Diagnostics.Info(
+                $"[CombatSolver/Test] CLONE_COUNTS scope=solver independent_clone_count={clones.Independent - clonesAtStart.Independent} " +
+                $"locked_clone_count={clones.Locked - clonesAtStart.Locked}");
             EmitSmartPotionEligibilityBoundDiagnostics();
             // 最后才扫描标签，避免诊断在候选热路径上枚举整张表。
             var transpositions = _run.TranspositionDiagnostics.Capture(

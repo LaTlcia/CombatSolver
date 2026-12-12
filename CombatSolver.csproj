@@ -51,6 +51,7 @@
     <Compile Remove=".local/**/*.cs" />
     <EmbeddedResource Include="src/Runtime/Acceleration/CandidatePressure.spv" LogicalName="CombatSolver.CandidatePressure.spv" />
     <EmbeddedResource Include="src/Search/Acceleration/CombatValueNet.bin" LogicalName="CombatSolver.CombatValueNet.bin" />
+    <EmbeddedResource Include="src/Search/Acceleration/CombatPolicyNet.bin" LogicalName="CombatSolver.CombatPolicyNet.bin" />
     <EmbeddedResource Include="src/Runtime/Acceleration/ValueNetwork.spv" LogicalName="CombatSolver.ValueNetwork.spv" />
     <EmbeddedResource Include="src/UI/English.json" LogicalName="CombatSolver.UI.English.json" />
     <PackageReference Include="Krafs.Publicizer" Version="2.3.0" PrivateAssets="all" />

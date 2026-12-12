@@ -151,7 +151,7 @@ internal static class PredictionHealthCallbackAudit
 
     private static bool IsSafeRecalculation(MethodInfo method)
     {
-        // Ritsu 0.6.19 replaces only the AllCards enumeration with the indexed
+        // Ritsu 0.6.19/0.6.21 replace only the AllCards enumeration with the indexed
         // enchanted-card subset. The native RecalculateValues call is unchanged.
         const string index = "STS2RitsuLib.Performance.Patches.HookListenerIndexPatches";
         if (Harmony.GetPatchInfo(method) is not { } patches)
@@ -173,11 +173,11 @@ internal static class PredictionHealthCallbackAudit
 
     internal static string? CaptureRitsuDebugPanel(object panel, bool exactEndgame = false)
     {
-        // 0.6.19 QueueRefresh returns before scheduling work while hidden. A visible
+        // 0.6.19/0.6.21 QueueRefresh returns before scheduling work while hidden. A visible
         // browser can rebuild its detail callbacks after the root was captured.
         if (PanelType is null || panel.GetType() != PanelType)
             return "health-detail-layout";
-        if (exactEndgame || PanelType.Module.ModuleVersionId == PredictionRitsuCapabilityAudit.AuditedRuntimeMvid0619)
+        if (exactEndgame || PredictionRitsuCapabilityAudit.UsesDirectRegistry(PanelType.Module.ModuleVersionId))
         {
             if (exactEndgame && PanelType.Module.ModuleVersionId != ExactEndgameHost.Runtime
                 || panel is not CanvasItem item || item.IsInsideTree() && item.IsVisibleInTree()

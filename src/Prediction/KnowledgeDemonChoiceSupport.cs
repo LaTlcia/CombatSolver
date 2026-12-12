@@ -139,4 +139,18 @@ internal static class KnowledgeDemonChoiceSupport
 
     private static string SourceId(Creature source, int counter)
         => $"KNOWLEDGE_DEMON:{source.CombatId ?? uint.MaxValue}:{counter}";
+
+    // Solo curses bypass the shared choice cursor. A changed suffix must still
+    // trigger the exact same enemy and advance its counter exactly once.
+    internal static bool Consumed(SimulatedCombatState before, SimulatedCombatState after, PlanCardChoice choice)
+    {
+        foreach (var enemy in before.Enemies)
+        {
+            if (enemy.Monster?.GetType().Name != "KnowledgeDemon") continue;
+            int counter = before.GetKnowledgeDemonCurseCounter(enemy);
+            if (SourceId(enemy, counter) == choice.SourceId)
+                return after.GetKnowledgeDemonCurseCounter(enemy) == counter + 1;
+        }
+        return false;
+    }
 }

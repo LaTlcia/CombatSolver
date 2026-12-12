@@ -231,8 +231,7 @@ internal static partial class MonsterMoveEffects
         {
             combat.RecordStolenCard(simulator);
             combat.RecordHopperCard(move.Owner, stolen.Preview);
-            SwipePower swipe = combat.AddPowerInstance<SwipePower>(move.Owner, 1, move.Owner);
-            swipe._target = target;
+            SwipePower swipe = combat.AddPowerInstance<SwipePower>(move.Owner, 1, move.Owner, target);
             swipe.StolenCard = stolen.Preview;
         }
     }

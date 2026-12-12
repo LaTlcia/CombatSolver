@@ -11,7 +11,7 @@ internal sealed partial class UnattendedTestRunner
     {
         if (Environment.ProcessorCount < 4) throw new InvalidOperationException("Four CPU slots required.");
         await AssertLaneQuotasAsync();
-        _completedChecks.Add("LaneQuota:primaryFloor:weightedGrants:decay:refund:concurrentCeiling");
+        _completedChecks.Add("LaneQuota:primaryFloor:weightedGrants:decay:refund:concurrentCeiling:soloSlices:lateTakeover");
         combat.Enemies.Single().SetCurrentHpInternal(26);
         var root = TeamDecisionRoot.Capture(combat);
         var oracle = TeamOpeningOracle(root, phaseLimit: 2, victoryOnly: true);
@@ -113,7 +113,7 @@ internal sealed partial class UnattendedTestRunner
         }
     }
 
-    private static async Task AssertLaneQuotasAsync()
+    internal static async Task AssertLaneQuotasAsync()
     {
         var ledger = new SearchLaneBudget(4096, 4, 2048);
         var primary = ledger[0];
@@ -139,5 +139,85 @@ internal sealed partial class UnattendedTestRunner
         })));
         if (counts[0] < primary.Guaranteed || counts.Sum() + 5 != ledger.Capacity)
             throw new InvalidOperationException($"Lost or double-spent a lane grant: {ledger}.");
+        AssertSoloSlices();
+        await AssertLateTakeoverAsync();
+    }
+
+    private static void AssertSoloSlices()
+    {
+        var budget = new SearchLaneBudget(2_000_000, 4, 1_000_000, solo: true);
+        var productive = budget[1];
+        var idle = budget[2];
+        var explorer = budget[3];
+        for (int n = 1; n <= 40; n++)
+            if (idle.LimitFor(0, 1024 * n) == 0)
+                throw new InvalidOperationException("An unsolved root retired an auxiliary lane.");
+        productive.Improved();
+        explorer.ObserveOpening(new(3, 5));
+        idle.ObserveOpening(new(3, 5));
+        productive.LimitFor(0, 1024);
+        explorer.LimitFor(0, 1024);
+        idle.LimitFor(idle.Guaranteed, 41 * 1024);
+        if (budget[0].Guaranteed != 1_000_000 || idle.Guaranteed > 128 ||
+            productive.Limit <= explorer.Limit || explorer.Limit <= idle.Limit)
+            throw new InvalidOperationException($"Slice weights or opening de-duplication failed: {budget}.");
+        for (int n = 42; n <= 80; n++)
+            idle.LimitFor(idle.Guaranteed, n * 1024);
+        if (idle.LimitFor(idle.Guaranteed, 81 * 1024) != idle.Guaranteed)
+            throw new InvalidOperationException("Dominant idle helper kept consuming slices.");
+        idle.Finish(idle.Guaranteed);
+        // One helper left. Keep it while the primary runs, then allow fresh
+        // advances to extend the tail but return unused work after a dry spell.
+        explorer.Finish(0);
+        for (int n = 2; n <= 100; n++)
+            if (productive.LimitFor(0, n * 1024) == 0)
+                throw new InvalidOperationException("The final primary/helper pair was starved.");
+        budget[0].Finish(12);
+        productive.Improved();
+        for (int n = 101; n <= 120; n++)
+            if (productive.LimitFor(0, n * 1024) == 0)
+                throw new InvalidOperationException("A fresh replayed win lost its tail probe.");
+        for (int n = 121; n <= 140; n++) productive.LimitFor(0, n * 1024);
+        if (productive.LimitFor(0, 141 * 1024) != 0)
+            throw new InvalidOperationException("Stale helper did not refund its tail.");
+        productive.ReportStop("nodes", 1, 0, 0);
+        productive.Finish(0);
+        if (!budget.ToString().Contains("1:stop=idle_slices", StringComparison.Ordinal))
+            throw new InvalidOperationException("Lost per-lane stop reason.");
+    }
+
+    private static async Task AssertLateTakeoverAsync()
+    {
+        var interaction = new SearchInteractionState();
+        using var helpers = CancellationTokenSource.CreateLinkedTokenSource(interaction.TakeoverToken);
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = helpers.Token.Register(() => done.TrySetResult());
+        var published = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var seed = new SolverRouteAdoptionSeed(-2, [], () => throw new InvalidOperationException("Eager materialization."));
+        var update = new SolverProgress(1, 1, 0, 0, 17, 0, 100, 0, 0, 0, "正在搜索", RouteAdoptionSeed: seed)
+            { Generation = interaction.TakeoverToken };
+        var coordinator = Task.Run(() =>
+        {
+            // Deliberately block worker completion until the UI pins this late offer.
+            WorkerPortfolio.WaitForLocalLanes(done.Task.WaitAsync(TimeSpan.FromSeconds(2)), helpers.Token, () =>
+            {
+                interaction.PublishProgress(update);
+                published.TrySetResult();
+            });
+            return Stopwatch.GetTimestamp();
+        });
+        await published.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        long click = Stopwatch.GetTimestamp();
+        if (!interaction.RequestAdoptRoute(seed) || !helpers.IsCancellationRequested || interaction.RequestApplyCurrentTurn())
+            throw new InvalidOperationException("Takeover did not synchronously pin and cancel.");
+        interaction.PublishProgress(update with { ExpandedNodes = 29 });
+        long finished = await coordinator;
+        if (Stopwatch.GetElapsedTime(click, finished).TotalMilliseconds >= 100 ||
+            interaction.Progress != update || interaction.CurrentTakeoverRequest?.RouteAdoptionSeed != seed)
+            throw new InvalidOperationException("Post-primary takeover was late or overwritten.");
+        interaction.ResetForSearch();
+        interaction.PublishProgress(update);
+        if (interaction.Progress != null || interaction.TakeoverToken.IsCancellationRequested)
+            throw new InvalidOperationException("A retired worker wrote to the next generation.");
     }
 }

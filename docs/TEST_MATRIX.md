@@ -2,7 +2,8 @@
 
 ## v0.115.0 · 按机制选择用例
 
-- [胜负徽章、关键词补丁和读档](testing/combat-verdict.md#胜负徽章与读档)覆盖模拟胜路与 API 的区别、原生复核失败分类和下一战。RitsuLib 0.6.19 的治疗与残局证明、0.6.21 的只读查询补丁分别按[适配范围](ADAPTATION_VERIFICATION.md)核对。
+- [胜负徽章、关键词补丁和读档](testing/combat-verdict.md#胜负徽章与读档)覆盖模拟胜路与 API 的区别、原生复核失败分类和下一战。RitsuLib 0.6.19 和 0.6.21 的治疗证明、0.6.19 的残局证明及只读查询补丁分别按[适配范围](ADAPTATION_VERIFICATION.md)核对。
+- 单人离线合同使用 `OFFLINE_HARNESS_COMBAT_CONTRACT=1` 和 `--milestone M1`。储君运行 `ORBIT-CAPTURED-ROOT` 及 `NATIVE-HEALING-CALLBACK-BOUNDARY`、`NATIVE-HEALING-CAPABILITY-BOUNDARY`。铁甲战士运行 `MODEL-CLONE-CONCURRENCY`、`MIRRORED-HOOK-FILTER`、`SOLO-LANE-QUOTAS` 及 `SMART-POTION-CONSERVATION`。同样用铁甲战士跑 `SOLO-POLICY-WIDENING`（保命与探索重访拓宽、省药全展开与先验、选牌揭示、保护动作、禁药路线重放、致死后不请求手牌）、`SOLO-ILS-JOINT`（多步、药水解锁与交错顺序）、`ILS-OPENING-MACROS`（跨路二回合开局）和 `SOLO-TURN-CACHE`（置换、碰撞与淘汰）。均用 `FUZZY_WURM_CRAWLER_WEAK`，克隆合同应加载真实 BaseLib 与 RitsuLib 克隆补丁。
 - [多人选牌与并行](testing/combat-verdict.md#团队建根选牌与降损)检查嵌套选择、共享随机数、独立降损重启、预算分配和双 Worker 复用。[多阶段首领与直接致死](testing/combat-verdict.md#多人首领与直接致死)逐席核对复活时点和战损。
 - [并行与硬件日志](performance/ils-workers.md#怎样读跑分和日志)区分进程内各路和跨进程计数。[设备自检](../src/Runtime/Acceleration/PressureDeviceSession.cs)用 65 项检查尾批越界。[跑分](../src/Runtime/Acceleration/HardwareAcceleration.cs)对 512 与 2,048 项各预热一次，取五次中位数。压力分与标量逐项相等，价值网络 GPU 输出必须有限且绝对误差不超过 `1e-4`。
 - 联机分享从 `STEAM-HOST-CONNECTION-SCOPE` 及[双端排查](troubleshooting.md#steam-房间能出牌但分享路线失败)开始。0.51.13 双客户端分别执行本机与采纳路线，走完 9 步后均获胜，额外整场搜索 0 次。重复动作行由 `UI-TEAM-ROUTE-LOOPS` 单独覆盖。

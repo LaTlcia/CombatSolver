@@ -40,6 +40,10 @@ internal sealed partial class UnattendedTestRunner
         PowerModel native = (PowerModel)source.MutableClone();
         if (NativeModelCloneConcurrency.CanCloneIndependently(source))
             throw new InvalidOperationException("Non-isolated Power clone bypassed the framework gate.");
+        var before = NativeModelCloneConcurrency.SnapshotCounts();
+        _ = PredictionUtils.CloneModelForSimulation(source);
+        if (NativeModelCloneConcurrency.SnapshotCounts() != (before.Independent, before.Locked + 1))
+            throw new InvalidOperationException("Non-isolated clone did not record the BaseLib gate.");
         using (SimulationNotificationIsolation.Enter(frozenLane: true))
         {
             if (!NativeModelCloneConcurrency.CanProjectScalarPowers()
@@ -72,11 +76,14 @@ internal sealed partial class UnattendedTestRunner
             try
             {
                 using IDisposable isolation = SimulationNotificationIsolation.Enter(frozenLane: true);
+                var start = NativeModelCloneConcurrency.SnapshotCounts();
                 for (int count = 0; count < 32; count++)
                 {
                     clones[index].Add(PredictionUtils.CloneModelForSimulation(source));
                     clones[index].Add(PredictionUtils.MaterializeScalarPower(source));
                 }
+                if (NativeModelCloneConcurrency.SnapshotCounts() != (start.Independent + 64, start.Locked))
+                    throw new InvalidOperationException("Power clone counters crossed lanes or missed compact copies.");
             }
             catch (Exception error) { errors[index] = error; }
             finally { done.Signal(); }
@@ -100,6 +107,8 @@ internal sealed partial class UnattendedTestRunner
             throw new InvalidOperationException("Concurrent Power clone failed.", failure);
         if (!completedWhileHeld)
             throw new InvalidOperationException("Eligible Power clones waited for the framework lock.");
+        if (NativeModelCloneConcurrency.SnapshotCounts() != (before.Independent, before.Locked + 1))
+            throw new InvalidOperationException("Worker clone counts changed the owning thread's counters.");
         HashSet<object> identities = new(ReferenceEqualityComparer.Instance);
         foreach (PowerModel clone in clones.SelectMany(group => group))
         {
@@ -134,6 +143,7 @@ internal sealed partial class UnattendedTestRunner
             AccessTools.Method(typeof(AbstractModel), "DeepCloneFields"),
             AccessTools.PropertyGetter(typeof(PowerModel), nameof(PowerModel.DynamicVars)),
             AccessTools.Method(typeof(DynamicVarSet), "Clone"),
+            AccessTools.Method(typeof(DynamicVarSet), nameof(DynamicVarSet.InitializeWithOwner)),
             AccessTools.Method(typeof(DynamicVar), "Clone") })
         {
             try

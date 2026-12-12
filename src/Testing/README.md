@@ -15,6 +15,13 @@
 | Regressions/Community/ | 社区问题的独立机制回归 |
 | Regressions/Reports/ | 已固定报告的机制检查与保留的原生已知路线回归 |
 
+单人 ILS 合同使用 `IRONCLAD` 和 `FUZZY_WURM_CRAWLER_WEAK`。在离线宿主设置 `OFFLINE_HARNESS_COMBAT_CONTRACT=1`，用 `--milestone M1` 运行对应的 `scenarioId`。
+
+- [SOLO-POLICY-WIDENING](Contracts/Search/UnattendedTestRunner.PolicyExpansion.cs) 检查保护动作、逐次拓宽、禁药探测、控顶和生成选牌的完整重放。
+- [SOLO-ILS-JOINT](Contracts/Search/UnattendedTestRunner.IlsJoint.cs) 检查 2–4 步替换、药水解锁、控顶和自动出牌跨回合。
+- [ILS-OPENING-MACROS](Contracts/Search/UnattendedTestRunner.OpeningMacros.cs) 比较三类开局在第二回合抽牌后的状态和跨路重放结果。
+- [SOLO-TURN-CACHE](Contracts/Search/UnattendedTestRunner.IlsTurnCache.cs) 检查可交换动作的全部后继、相同散列下的单字段突变、最近检查点及容量淘汰。
+
 团队合同使用 `IRONCLAD` 和 `FUZZY_WURM_CRAWLER_WEAK`，请求设 `schemaVersion=1`、`cards=[]`。以下场景名均以 `TEAM-POTION-JOINT-` 开头。
 
 - [TeamPause](Contracts/Search/UnattendedTestRunner.TeamPause.cs) 的 `PAUSE-START`、`PAUSE-END` 和 `PAUSE-ACTION` 从同一开场、收尾或出牌前缀分叉两份选择，核对响应、历史及随机流。

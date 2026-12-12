@@ -89,6 +89,8 @@ internal sealed partial class CombatBeamSolver
         bool measurePhasePerformance,
         SearchFramePressureSignal framePressureSignal)
     {
+        public IlsTurnCache? TurnCache;
+        public PolicyExpansion? Policy;
 #if OFFLINE_SEARCH_EXPERIMENTS
         public NoveltySearchRun? Novelty;
         public BossTempoRun? BossTempo;

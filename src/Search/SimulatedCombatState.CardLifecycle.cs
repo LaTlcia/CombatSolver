@@ -46,13 +46,15 @@ internal sealed partial class SimulatedCombatState
         }
     }
 
-    public T AddPowerInstance<T>(Creature owner, int amount, Creature? applier = null)
+    public T AddPowerInstance<T>(Creature owner, int amount, Creature? applier = null, Creature? target = null)
         where T : PowerModel
     {
         T power = (T)CanonicalModels.Power<T>().ToMutable();
         power._owner = owner;
         power._applier = applier;
-        power._target = owner;
+        // Native ApplyInternal binds Owner. Only effects that explicitly designate a
+        // separate Target (e.g. stolen cards or gold) set this field.
+        power._target = target;
         power._amount = amount;
         if (power is OrbitPower orbit)
             InitializeOrbit(orbit, 0);

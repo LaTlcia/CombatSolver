@@ -38,7 +38,7 @@ internal sealed partial class CombatBeamSolver
     }
 
     private IEnumerable<PreparedCardAction> EnumeratePlannedCardActions(
-        ExpansionPlan plan, bool enumeratePhysicalCards = false)
+        ExpansionPlan plan, bool enumeratePhysicalCards = false, PlanAction? requested = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         SearchNode node = plan.Parent;
@@ -50,12 +50,15 @@ internal sealed partial class CombatBeamSolver
 
         SimPlayerCombatState playerState = simulator.State.GetPlayerCombatState(_player);
         IReadOnlyList<PredictedCard> hand = playerState.Hand.Cards;
+        PredictedCard? selected = requested == null ? null : FindCardForReplay(hand, requested);
+        if (requested != null && selected == null) yield break;
         int previousPlayableIndex = -1;
         StateFingerprint previousPlayableKey = default;
         for (int handIndex = 0; handIndex < hand.Count; handIndex++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             PredictedCard card = hand[handIndex];
+            if (selected != null && !ReferenceEquals(card, selected)) continue;
             string cardId = card.Preview.Id.Entry;
             int occurrence = 0;
             for (int priorIndex = 0; priorIndex < handIndex; priorIndex++)
@@ -63,7 +66,7 @@ internal sealed partial class CombatBeamSolver
                 if (string.Equals(hand[priorIndex].Preview.Id.Entry, cardId, StringComparison.Ordinal))
                     occurrence++;
             }
-            if (!simulatedCombat.CanPlayCard(simulator, card))
+            if (!simulatedCombat.CanPlayCard(simulator, card, out int energyCost, out int starCost))
                 continue;
             if (!enumeratePhysicalCards)
             {
@@ -97,6 +100,8 @@ internal sealed partial class CombatBeamSolver
             }
             foreach ((int targetIndex, Creature? target) in TargetsFor(card, simulator))
             {
+                if (requested != null && (targetIndex != requested.TargetIndex || target?.CombatId != requested.TargetCombatId))
+                    continue;
                 if (node.ActionCount == 0 && !card.Original.CanPlayTargeting(target))
                     continue;
                 string cardTitle;
@@ -130,7 +135,7 @@ internal sealed partial class CombatBeamSolver
                     card.Preview.Type,
                     target?.CombatId,
                     requiresUnsupportedExistingChoice,
-                    requiredEmptyChoice);
+                    requiredEmptyChoice, handIndex, energyCost, starCost);
             }
         }
     }
@@ -167,7 +172,7 @@ internal sealed partial class CombatBeamSolver
         return false;
     }
 
-    private IEnumerable<PreparedPotionAction> EnumeratePlannedPotionActions(ExpansionPlan plan)
+    private IEnumerable<PreparedPotionAction> EnumeratePlannedPotionActions(ExpansionPlan plan, PlanAction? requested = null)
     {
         SearchNode node = plan.Parent;
         SimulationSnapshot snapshot = node.Snapshot;
@@ -183,6 +188,7 @@ internal sealed partial class CombatBeamSolver
         SimulatedCombatState simulatedCombat = (SimulatedCombatState)simulator.State.CombatState;
         for (int potionSlot = 0; potionSlot < root.PotionSlotCount; potionSlot++)
         {
+            if (requested != null && potionSlot != requested.PotionSlot) continue;
             PotionModel? potion = simulatedCombat.GetPotionAtSlot(_player, potionSlot);
             if (potion == null
                 || !simulatedCombat.IsPotionAvailable(_player, potionSlot)
@@ -194,6 +200,8 @@ internal sealed partial class CombatBeamSolver
 
             foreach ((int targetIndex, Creature? target) in TargetsForPotion(potion, simulator))
             {
+                if (requested != null && (targetIndex != requested.TargetIndex || target?.CombatId != requested.TargetCombatId))
+                    continue;
                 PlanAction baseAction = new(
                     PlanActionKind.UsePotion,
                     node.Turn,
@@ -213,6 +221,11 @@ internal sealed partial class CombatBeamSolver
         SearchNode node,
         PlanAction finalAction,
         SimulationSnapshot finalSnapshot)
+        => CreatePlannedCardChildCore(node, finalAction, finalSnapshot, null);
+
+    private SearchNode CreatePlannedCardChildCore(
+        SearchNode node, PlanAction finalAction, SimulationSnapshot finalSnapshot,
+        CachedTurnProjection? projection)
     {
         bool forcedTurnEnd = finalSnapshot.Turn > node.Turn;
         PlanAction nodeAction = finalAction with { EndsPlayerTurn = forcedTurnEnd };
@@ -225,7 +238,7 @@ internal sealed partial class CombatBeamSolver
             node.ActionCount + 1,
             finalSnapshot.PotionUseCount,
             finalSnapshot.PotionStrategicCost,
-            forcedTurnEnd ? node.Turn + 1 : node.Turn,
+            forcedTurnEnd ? finalSnapshot.Turn : node.Turn,
             node.Traits,
             node.FutureSoldHp,
             score,
@@ -241,7 +254,7 @@ internal sealed partial class CombatBeamSolver
         {
             CumulativeEnemyHpLost = AccumulateEnemyHpLost(node, finalSnapshot),
         };
-        return AttachCycleSchedulingEvidence(child);
+        return AttachCycleSchedulingEvidence(child, projection);
     }
 
     private bool TryResolvePlannedCardChoices(
@@ -279,17 +292,21 @@ internal sealed partial class CombatBeamSolver
     private SearchNode CreatePlannedPotionChild(
         SearchNode node,
         PlanAction finalAction,
-        SimulationSnapshot finalSnapshot)
+        SimulationSnapshot finalSnapshot,
+        CachedTurnProjection? projection = null)
     {
+        // Autoplay can end this turn inside the potion transaction. Stamp the
+        // transition before attaching policy evidence, including on TT reuse.
+        bool forcedTurnEnd = finalSnapshot.Turn > node.Turn;
         bool terminal = finalSnapshot.PlayerDead
             || finalSnapshot.AllEnemiesDead
             || finalSnapshot.BoundaryReason != SearchBoundaryReason.None;
         SearchNode child = new(
-            finalAction,
+            forcedTurnEnd ? finalAction with { EndsPlayerTurn = true } : finalAction,
             node.ActionCount + 1,
             finalSnapshot.PotionUseCount,
             finalSnapshot.PotionStrategicCost,
-            node.Turn,
+            forcedTurnEnd ? finalSnapshot.Turn : node.Turn,
             ClassifyPotionTraits(node.Traits, node.Snapshot, finalSnapshot),
             node.FutureSoldHp,
             ApplySoldHpPenalty(finalSnapshot.Score, node.FutureSoldHp),
@@ -299,11 +316,11 @@ internal sealed partial class CombatBeamSolver
             terminal,
             node,
             finalSnapshot,
-            node.CombatProgress)
+            forcedTurnEnd ? node.CombatProgress.Advance(finalSnapshot) : node.CombatProgress)
         {
             CumulativeEnemyHpLost = AccumulateEnemyHpLost(node, finalSnapshot),
         };
-        return AttachCycleSchedulingEvidence(child);
+        return AttachCycleSchedulingEvidence(child, projection);
     }
 
     private bool TryAdmitPlannedPotionChild(SearchNode child, out bool rejectedByCycle)

@@ -30,7 +30,8 @@ internal sealed partial class CombatBeamSolver
         CardType CardType,
         uint? TargetCombatId,
         bool RequiresUnsupportedExistingChoice,
-        PlanCardChoice? RequiredEmptyChoice);
+        PlanCardChoice? RequiredEmptyChoice,
+        int HandIndex, int EnergyCost, int StarCost);
 
     private readonly record struct PreparedPotionAction(PlanAction Action, PotionModel Potion);
 
@@ -644,13 +645,16 @@ internal sealed partial class CombatBeamSolver
     }
 
 
+    private bool IsRequiredPotion(SearchNode node, PlanAction action)
+        => _potionStrategy.Resolve(action.PotionSlot, action.PotionId) == SolverPotionDirective.Force
+            && !node.Actions.Any(previous => previous.Kind == PlanActionKind.UsePotion &&
+                previous.PotionSlot == action.PotionSlot && previous.PotionId == action.PotionId);
+
     private void GenerateRawPotionCandidates(SearchNode node, ExpansionBatch batch, bool allowOptionalPotions = true)
     {
         foreach (PreparedPotionAction action in PreparePotionActions(node))
         {
-            if (!allowOptionalPotions && (_potionStrategy.Resolve(action.Action.PotionSlot, action.Action.PotionId) != SolverPotionDirective.Force
-                || node.Actions.Any(previous => previous.Kind == PlanActionKind.UsePotion &&
-                    previous.PotionSlot == action.Action.PotionSlot && previous.PotionId == action.Action.PotionId)))
+            if (!allowOptionalPotions && !IsRequiredPotion(node, action.Action))
                 continue;
             if (GeneratePreparedPotionAction(node, action, batch) != null)
                 throw new InvalidOperationException("串行药水展开意外返回了并行选择 frontier。");
@@ -764,6 +768,35 @@ internal sealed partial class CombatBeamSolver
         }
     }
 
+    private SearchNode CreatePlannedEndTurnChild(
+        SearchNode node, PlanAction endAction, SimulationSnapshot endSnapshot,
+        CachedTurnProjection? projection = null)
+    {
+        int nextTurn = endSnapshot.Turn;
+        bool combatEnded = endSnapshot.PlayerDead || endSnapshot.AllEnemiesDead;
+        bool endTerminal = combatEnded || endSnapshot.BoundaryReason != SearchBoundaryReason.None;
+        SearchNode endNode = new(
+            endAction,
+            node.ActionCount + 1,
+            endSnapshot.PotionUseCount,
+            endSnapshot.PotionStrategicCost,
+            nextTurn,
+            ClassifyRoundTransitionTraits(node.Traits, node.Snapshot, endSnapshot),
+            node.FutureSoldHp,
+            ApplySoldHpPenalty(endSnapshot.Score, node.FutureSoldHp),
+            endSnapshot.StateKey,
+            endSnapshot.HasRisk,
+            endSnapshot.BoundaryReason,
+            endTerminal,
+            node,
+            endSnapshot,
+            node.CombatProgress.Advance(endSnapshot))
+        {
+            CumulativeEnemyHpLost = AccumulateEnemyHpLost(node, endSnapshot),
+        };
+        return AttachCycleSchedulingEvidence(endNode, projection);
+    }
+
     private IReadOnlyList<CrossTurnStandPatBaseline>? GenerateRawEndTurnCandidates(
         SearchNode node, ExpansionBatch batch, bool publishBaselines = true,
         IEnumerable<(PlanAction Action, SimulationSnapshot Snapshot)>? resolvedBranches = null)
@@ -778,29 +811,7 @@ internal sealed partial class CombatBeamSolver
             : null;
         foreach ((PlanAction endAction, SimulationSnapshot endSnapshot) in resolvedBranches ?? BuildEndTurnBranches(node, []))
         {
-            int nextTurn = endSnapshot.Turn;
-            bool combatEnded = endSnapshot.PlayerDead || endSnapshot.AllEnemiesDead;
-            bool endTerminal = combatEnded || endSnapshot.BoundaryReason != SearchBoundaryReason.None;
-            SearchNode endNode = new(
-                endAction,
-                node.ActionCount + 1,
-                endSnapshot.PotionUseCount,
-                endSnapshot.PotionStrategicCost,
-                nextTurn,
-                ClassifyRoundTransitionTraits(node.Traits, snapshot, endSnapshot),
-                node.FutureSoldHp,
-                ApplySoldHpPenalty(endSnapshot.Score, node.FutureSoldHp),
-                endSnapshot.StateKey,
-                endSnapshot.HasRisk,
-                endSnapshot.BoundaryReason,
-                endTerminal,
-                node,
-                endSnapshot,
-                node.CombatProgress.Advance(endSnapshot))
-            {
-                CumulativeEnemyHpLost = AccumulateEnemyHpLost(node, endSnapshot),
-            };
-            endNode = AttachCycleSchedulingEvidence(endNode);
+            SearchNode endNode = CreatePlannedEndTurnChild(node, endAction, endSnapshot);
             if (directStandPatBaselines != null
                 && IsComparableCrossTurnOutcome(endSnapshot.BoundaryReason))
             {

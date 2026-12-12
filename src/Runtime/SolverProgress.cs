@@ -32,6 +32,7 @@ internal sealed class SearchInteractionState
     private readonly object _gate = new();
     private int _acceptingTakeover = 1;
     private SearchTakeoverRequest? _takeoverRequest;
+    private CancellationTokenSource _takeover = new();
     private SolverResult? _previousVictory;
     private SolverProgress? _bestVictoryProgress;
 
@@ -44,6 +45,9 @@ internal sealed class SearchInteractionState
 
     public SearchTakeoverRequest? CurrentTakeoverRequest
         => Volatile.Read(ref _takeoverRequest);
+    // Auxiliary search owns no UI result. Stop it at the click, even while
+    // the primary is materializing a route or has already left its ILS loop.
+    internal CancellationToken TakeoverToken => Volatile.Read(ref _takeover).Token;
     public bool CanAcceptTakeover
         => Volatile.Read(ref _acceptingTakeover) != 0;
     public bool IsApplyingCurrentTurn
@@ -75,6 +79,16 @@ internal sealed class SearchInteractionState
     }
 
     public void PublishProgress(SolverProgress progress)
+    {
+        lock (_gate)
+        {
+            if (!CanAcceptTakeover || _takeoverRequest != null ||
+                progress.Generation.CanBeCanceled && progress.Generation != _takeover.Token) return;
+            PublishUnpinned(progress);
+        }
+    }
+
+    private void PublishUnpinned(SolverProgress progress)
     {
         var incumbent = _bestVictoryProgress;
         if (incumbent != null && incumbent.CompleteVictoryCost is { } a && progress.CompleteVictoryCost is { } b)
@@ -132,14 +146,18 @@ internal sealed class SearchInteractionState
 
     public void ResetForSearch()
     {
+        CancellationTokenSource previous;
         lock (_gate)
         {
+            previous = _takeover;
+            Volatile.Write(ref _takeover, new());
             Volatile.Write(ref _takeoverRequest, null);
             Volatile.Write(ref _acceptingTakeover, 1);
+            _previousVictory = null;
+            _bestVictoryProgress = null;
+            Progress = null;
         }
-        _previousVictory = null;
-        _bestVictoryProgress = null;
-        Progress = null;
+        previous.Cancel();
         RenderedProgress = null;
         RenderedRouteAdoptionSeed = null;
         StoppedResult = null;
@@ -170,13 +188,16 @@ internal sealed class SearchInteractionState
 
     private bool RequestTakeover(SearchTakeoverRequest request)
     {
+        CancellationTokenSource taken;
         lock (_gate)
         {
             if (!CanAcceptTakeover || _takeoverRequest != null)
                 return false;
             Volatile.Write(ref _takeoverRequest, request);
-            return true;
+            taken = _takeover;
         }
+        taken.Cancel();
+        return true;
     }
 
     public SolverResult FinalizeWorkerResult(SolverResult result)
@@ -380,6 +401,8 @@ internal sealed record SolverProgress(
     SolverRouteAdoptionSeed? RouteAdoptionSeed = null,
     int RequestBudgetMilliseconds = 0)
 {
+    internal CancellationToken Generation { get; init; }
+
     internal bool ImprovesHopperEvidence(SolverResult? previous) =>
         SolverResult.ImprovesHopperLoss(SpeculativeRoutePreview?.HopperRecoveryLoss, previous?.HopperRecoveryLoss)
         || SolverResult.ImprovesHopperLoss(SpeculativeRoutePreview?.HopperEscapeLoss, previous?.HopperEscapeLoss);

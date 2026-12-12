@@ -79,16 +79,20 @@ internal static partial class CardChoiceSupport
     {
         if (CardChoiceMirrors.TryGetSpec(simulator, card, out CardChoiceSpec registered))
             return registered.Effect;
-        return card.Preview switch
+        return NativeEffect(card.Preview);
+    }
+
+    internal static PlanChoiceEffect? NativeEffect(CardModel card)
+        => card switch
         {
             Abundance or Discovery or Quasar or Splash => PlanChoiceEffect.GenerateToHand,
             SeekerStrike or KiChant or LockedIn or Hologram or Graveblast
                 or SecretWeapon or SecretTechnique or Wish or Dredge or NeowsFury => PlanChoiceEffect.MoveToHand,
             WahKi or Headbutt or CosmicIndifference or ThinkingAhead or Glimmer or PhotonCut => PlanChoiceEffect.MoveToDrawTop,
             TheHermit or Survivor or Acrobatics or DaggerThrow or Prepared or HiddenDaggers => PlanChoiceEffect.Discard,
-            TrueGrit when card.Preview.IsUpgraded => PlanChoiceEffect.Exhaust,
+            TrueGrit when card.IsUpgraded => PlanChoiceEffect.Exhaust,
             BurningPact or Scavenge or Purity or Brand or Cleanse => PlanChoiceEffect.Exhaust,
-            Armaments when !card.Preview.IsUpgraded => PlanChoiceEffect.Upgrade,
+            Armaments when !card.IsUpgraded => PlanChoiceEffect.Upgrade,
             Begone or Charge or Florescence or Guards or Seance => PlanChoiceEffect.Transform,
             DualWield or HeirloomHammer => PlanChoiceEffect.Duplicate,
             Transfigure => PlanChoiceEffect.Modify,
@@ -99,7 +103,6 @@ internal static partial class CardChoiceSupport
             DecisionsDecisions => PlanChoiceEffect.AutoPlayRepeated,
             _ => null,
         };
-    }
 
     public static CardChoiceSpec? GetSpec(CombatPredictionSimulator simulator, PredictedCard playedCard)
     {
@@ -125,7 +128,7 @@ internal static partial class CardChoiceSupport
                 generated.Options);
         }
 
-        return card switch
+        CardChoiceSpec? spec = card switch
         {
             SeekerStrike => BuildSeekerSpec(simulator, playedCard, owner),
             KiChant => Spec(owner, PlanChoiceEffect.MoveToHand, PileType.Draw, 1,
@@ -195,6 +198,12 @@ internal static partial class CardChoiceSupport
                     && !item.Preview.Keywords.Contains(CardKeyword.Unplayable))),
             _ => null,
         };
+        // FromHand checks the outcome after the card's damage and before
+        // reserving a choice id. A killing blow must not record a hand token.
+        if (spec?.SourcePile == PileType.Hand &&
+            (simulator.IsOverOrEnding || simulator.State.GetCreature(card.Owner.Creature).IsDead))
+            return null;
+        return spec;
     }
 
     public static PlanCardChoice BuildAutomaticPolicyChoice(CardChoiceSpec spec)

@@ -138,22 +138,10 @@ internal sealed partial class CombatBeamSolver
     {
         if (fallback.Snapshot.HasSimulator)
             return fallback;
-        SimulationSnapshot? turnSetupRoot = _includeTurnSetup
-            ? ReplayTurnSetup(fallback.GetTurnSetupChoices())
-            : null;
-        SimulationSnapshot snapshot;
-        try
-        {
-            snapshot = Replay(
-                fallback.Actions,
-                turnSetupRoot,
-                _startTurnNumber,
-                priorActionCount: 0);
-        }
-        finally
-        {
-            turnSetupRoot?.ReleaseSimulator();
-        }
+        var snapshot = _run.TurnCache?.Restore(this, fallback) ?? ReplayReleasedPrefix(fallback);
+        snapshot.TacticalChoicePrior = fallback.Snapshot.TacticalChoicePrior;
+        snapshot.ActionPrior = fallback.Snapshot.ActionPrior;
+        snapshot.ValueHeads = fallback.Snapshot.ValueHeads;
         return fallback with
         {
             Score = snapshot.Score,
@@ -165,6 +153,25 @@ internal sealed partial class CombatBeamSolver
                 || snapshot.BoundaryReason != SearchBoundaryReason.None,
             Snapshot = snapshot,
         };
+    }
+
+    private SimulationSnapshot ReplayReleasedPrefix(SearchNode fallback)
+    {
+        SimulationSnapshot? turnSetupRoot = _includeTurnSetup
+            ? ReplayTurnSetup(fallback.GetTurnSetupChoices())
+            : null;
+        try
+        {
+            return Replay(
+                fallback.Actions,
+                turnSetupRoot,
+                _startTurnNumber,
+                priorActionCount: 0);
+        }
+        finally
+        {
+            turnSetupRoot?.ReleaseSimulator();
+        }
     }
 
     private List<SearchNode> RankLongTermResourceWithAncestorRanks(

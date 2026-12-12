@@ -2,6 +2,7 @@ using System.Reflection;
 using CombatSolver.Engine.Common;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Localization.DynamicVars;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Cards;
@@ -91,6 +92,7 @@ internal sealed partial class UnattendedTestRunner
         Harmony harmony = new("CombatSolver.Tests.ModelCloneConcurrency");
         foreach (MethodInfo stage in new[] {
             AccessTools.Method(typeof(CardModel), "DeepCloneFields"),
+            AccessTools.Method(typeof(CardEnergyCost), "Clone"),
             AccessTools.Method(typeof(DynamicVar), "Clone") })
         {
             try

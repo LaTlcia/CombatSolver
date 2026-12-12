@@ -43,6 +43,10 @@ internal sealed partial class UnattendedTestRunner
         if (PredictionRitsuCapabilityAudit.CaptureHealingRejection(exactEndgame: false) is not null ||
             PredictionRitsuHealingAudit.CaptureHealingRejection(exactEndgame: false) is not null)
             throw new InvalidOperationException("Clean general Ritsu healing audit rejected.");
+        bool exactRuntime = typeof(HealHook).Module.ModuleVersionId == ExactEndgameHost.Runtime;
+        if (!exactRuntime && (PredictionRitsuCapabilityAudit.CaptureHealingRejection(exactEndgame: true) != "ritsu-capability-version"
+            || PredictionRitsuHealingAudit.CaptureHealingRejection(exactEndgame: true) != "ritsu-heal-version"))
+            throw new InvalidOperationException("General healing certification widened the closed endgame domain.");
         var root = CombatRootSnapshot.Capture(live);
         var parent = root.ForkSimulator();
         if (!root.UsesComponentHealingCertificate
@@ -105,6 +109,12 @@ internal sealed partial class UnattendedTestRunner
         CheckLifecycle<CurrentHpChangedEvent>();
         CheckLifecycle<CreatureDiedEvent>();
         CheckLifecycle<GoldGainedEvent>();
+        using (RitsuLibFramework.SubscribeLifecycleOnce<CurrentHpChangedEvent>(
+            _ => throw new InvalidOperationException("Capture invoked a one-shot listener."), replayCurrentState: false))
+        {
+            if (PredictionRitsuHealingAudit.CaptureHealingRejection() != "ritsu-lifecycle-listener")
+                throw new InvalidOperationException("One-shot lifecycle observer was not detected.");
+        }
         var listener = new NativeHealingBoundaryListener();
         void CheckRegistry(Type hook, Action register, string reason)
         {
@@ -112,7 +122,8 @@ internal sealed partial class UnattendedTestRunner
             try
             {
                 if (PredictionRitsuHealingAudit.CaptureHealingRejection(exactEndgame: false) != reason
-                    || PredictionRitsuHealingAudit.CaptureHealingRejection(exactEndgame: true) != reason)
+                    || PredictionRitsuHealingAudit.CaptureHealingRejection(exactEndgame: true)
+                        != (exactRuntime ? reason : "ritsu-heal-version"))
                     throw new InvalidOperationException("Missing global registry rejection " + reason);
             }
             finally { restore(); }

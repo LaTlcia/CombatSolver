@@ -53,11 +53,10 @@ internal sealed partial class CombatBeamSolver
     private sealed class IlsMoveSchedule
     {
         private readonly List<(int Cut, SearchNode Node)> alternatives = [];
-        private readonly List<int> remaining = [];
-        private int pass;
+        private readonly AdaptiveIlsSchedule.RepairOrder order;
         public bool Covered { get; private set; } = true;
 
-        public IlsMoveSchedule(List<SearchNode> path, IlsPrefixTree tree)
+        public IlsMoveSchedule(List<SearchNode> path, IlsPrefixTree tree, bool interleave)
         {
             for (int cut = 0; cut + 1 < path.Count; cut++)
             {
@@ -69,21 +68,14 @@ internal sealed partial class CombatBeamSolver
                     alternatives.Add((cut, child));
                 }
             }
+            order = new(alternatives.Count, interleave);
         }
 
         public IlsMove? Next(Random random)
         {
-            if (remaining.Count == 0)
-            {
-                if (pass == 3 || alternatives.Count == 0) return null;
-                for (int i = 0; i < alternatives.Count; i++) remaining.Add(i);
-                pass++;
-            }
-            int index = random.Next(remaining.Count);
-            var (cut, node) = alternatives[remaining[index]];
-            remaining[index] = remaining[^1];
-            remaining.RemoveAt(remaining.Count - 1);
-            return new IlsMove(cut, node, pass - 1);
+            if (order.Next(random) is not { } move) return null;
+            var (cut, node) = alternatives[move.Alternative];
+            return new IlsMove(cut, node, move.Style);
         }
     }
 }

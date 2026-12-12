@@ -51,6 +51,7 @@ internal sealed record WorkerSample(WorkerStage Stage, double AdmittedMs, double
 internal sealed record WorkerSnapshot(long Id, string Kind, int LaneCount, double StartupMs, long LaneTransitions, int Verified,
     int LaneImprovements, WorkerSample[] Children, long[] PerLane)
 {
+    internal string? LaneSummary { get; init; }
     public int Requested => Children.Length;
     public int Admitted => Count(WorkerStage.Admitted);
     public int ProcessStarted => Count(WorkerStage.ProcessStarted);
@@ -66,7 +67,8 @@ internal sealed record WorkerSnapshot(long Id, string Kind, int LaneCount, doubl
         $"request={Id} kind={Kind} inProcessLanes={LaneCount} startupMs={StartupMs:F2} laneTransitions={LaneTransitions} perLane=[{string.Join(',', PerLane)}] verified={Verified} laneImprovements={LaneImprovements} " +
         $"requestedWorkers={Requested} admitted={Admitted} processStarted={ProcessStarted} rootRestored={RootRestored} searchStarted={SearchStarted} completed={Completed} " +
         $"warmReused={WarmReused} warmDispatchMs={WarmDispatchMs:F2} workerTransitions={Transitions} workerImprovements={Improvements} stages_ms=[{string.Join(" | ", Children.Select(c =>
-            $"pid={c.ProcessId} warmDispatchMs={c.WarmDispatchMs:F2} {c.AdmittedMs:F1}/{c.ProcessStartedMs:F1}/{c.RootRestoredMs:F1}/{c.SearchStartedMs:F1}/{c.CompletedMs:F1} {c.Stage} {c.Failure}"))}]";
+            $"pid={c.ProcessId} warmDispatchMs={c.WarmDispatchMs:F2} {c.AdmittedMs:F1}/{c.ProcessStartedMs:F1}/{c.RootRestoredMs:F1}/{c.SearchStartedMs:F1}/{c.CompletedMs:F1} {c.Stage} {c.Failure}"))}]" +
+        (LaneSummary == null ? "" : $" {LaneSummary}");
 }
 
 internal sealed class WorkerActivity
@@ -77,6 +79,7 @@ internal sealed class WorkerActivity
     private readonly Lock _gate = new();
     private readonly List<WorkerTrace> _workers = [];
     private int _lanes, _verified, _improved;
+    private string? _laneSummary;
     private readonly long[] _laneWork = new long[4];
     internal long Id { get; }
     internal string Kind { get; }
@@ -131,11 +134,13 @@ internal sealed class WorkerActivity
     internal void AddTransitions(long count, int lane = 0) => Interlocked.Add(ref _laneWork[lane], count);
     internal void Verified() => Interlocked.Increment(ref _verified);
     internal void Improved() => Interlocked.Increment(ref _improved);
+    internal void SaveLaneSummary(string summary) => Volatile.Write(ref _laneSummary, summary);
     internal WorkerSnapshot Snapshot()
     {
         var perLane = new long[_laneWork.Length];
         for (int i = 0; i < perLane.Length; i++) perLane[i] = Interlocked.Read(ref _laneWork[i]);
         lock (_gate) return new(Id, Kind, Volatile.Read(ref _lanes), Volatile.Read(ref _lastLane) * 1000d / Stopwatch.Frequency,
-            perLane.Sum(), Volatile.Read(ref _verified), Volatile.Read(ref _improved), _workers.Select(x => x.Read()).ToArray(), perLane);
+            perLane.Sum(), Volatile.Read(ref _verified), Volatile.Read(ref _improved), _workers.Select(x => x.Read()).ToArray(), perLane)
+            { LaneSummary = Volatile.Read(ref _laneSummary) };
     }
 }

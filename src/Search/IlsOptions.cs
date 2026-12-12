@@ -2,8 +2,26 @@ namespace CombatSolver;
 
 internal enum IlsRole { Primary, Rescue, Conserve, Explore }
 
+[Flags]
+internal enum IlsFeatures
+{
+    None = 0,
+    Joint = 1,
+    Opening = 2,
+    Boundary = 4,
+    Checkpoints = 8,
+    Policy = 16,
+    Widen = 32,
+    All = Joint | Opening | Boundary | Checkpoints | Policy | Widen
+}
+
 internal sealed record IlsOptions(int Seed, int StallLimit = 48, int MaxActions = 128, int MaxTurns = 24)
 {
+    // Immutable, request-local switches let the offline host isolate each optimization.
+    internal IlsFeatures Features { get; init; } = IlsFeatures.All;
+    internal bool Enabled(IlsFeatures flag) => (Features & flag) == flag;
+    // Optional offline observation. Only immutable, already verified decisions leave a lane.
+    internal Action<IlsRole, IlsOpeningPool.Seed>? OpeningObserver { get; init; }
     internal IlsRole Role { get; init; }
     public bool LossFirst { get; init; }
     public bool ExtendStallAfterDeath { get; init; }

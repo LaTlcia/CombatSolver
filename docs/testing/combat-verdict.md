@@ -14,7 +14,7 @@
 
 [CombatAnalysisApi](../../src/Api/CombatAnalysisApi.cs) 的 `GetLatestAnalysis()` 只读取当前单人分析，局面失效后可能返回 `null`。同一局面可有多个已复核的[战后出口](../../src/Api/CombatAnalysisContracts.cs)。用 `TryGetExit(rootToken, exitId, out exit)` 取回指定出口，分别读取击杀时的 `KillHp` 和战后效果结算完、选择奖励前的 `SettledHp`。团队分析通过 `ExportTeamAnalysis()` 导出 UTF-8 JSON。
 
-游戏版本、补丁和监听器会影响证明范围。[精确残局审核](../../src/Prediction/ExactEndgameHost.cs) 针对游戏 v0.115.0 和 RitsuLib 0.6.19 的指定程序集。0.6.21 的[关键词查询补丁](../../src/Engine/Common/MirroredHookListenerFilter.cs)已确认只读，适用于回放根核对，精确残局与有限回血证明仍各自审核。其他模组改变模型表或战斗状态时，按[原生复核排查](../troubleshooting.md)区分不支持和证据冲突。
+游戏版本、补丁和监听器会影响证明范围。[精确残局审核](../../src/Prediction/ExactEndgameHost.cs) 针对游戏 v0.115.0 和 RitsuLib 0.6.19 的指定程序集。0.6.21 的[关键词查询补丁](../../src/Engine/Common/MirroredHookListenerFilter.cs)已确认只读，适用于回放根核对。0.6.21 的配套 Runtime 与 Shared 另通过了通用有限回血审核。其他模组改变模型表或战斗状态时，按[原生复核排查](../troubleshooting.md)区分不支持和证据冲突。
 
 ### 读档与边界验证记录
 
