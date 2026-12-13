@@ -325,11 +325,6 @@ internal static partial class TeamAdviceSession
     }
 
     // Treat peer estimates as suggestions. Only show known actors, holdings and legal target kinds.
-    private static bool CanDisplay(TeamDecisionRoot root, TeamAdviceEnvelope advice, CancellationToken cancellation)
-    {
-        return VerifyReceived(root, advice, cancellation) != null;
-    }
-
     private static TeamSearchResult? VerifyReceived(TeamDecisionRoot root, TeamAdviceEnvelope advice, CancellationToken cancellation)
     {
         if (root.Boundary != null) return null;

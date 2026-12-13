@@ -28,21 +28,8 @@ internal sealed partial class CombatBeamSolver
     private PredictedCard[] PowerHandCards(SearchNode node)
         => node.Snapshot.Simulator.State.GetPlayerCombatState(_player).Hand.Cards.ToArray();
 
-    private bool PowerHasType(SearchNode node, CardType type)
-        => PowerLiveCards(node).Any(card => card.Preview.Type == type);
-
     private bool PowerHasTag(SearchNode node, CardTag tag)
         => PowerLiveCards(node).Any(card => card.Preview.Tags.Contains(tag));
-
-    private bool PowerHasKeyword(SearchNode node, CardKeyword keyword)
-    {
-        CombatPredictionSimulator simulator = node.Snapshot.Simulator;
-        return PowerLiveCards(node).Any(card => card.HasKeyword(simulator.State, keyword));
-    }
-
-    private bool PowerHasDynamicVar(SearchNode node, string fragment)
-        => PowerLiveCards(node).Any(card => DynamicVarSetAccess.Keys(card.Preview.DynamicVars).Any(key =>
-            key.Contains(fragment, StringComparison.OrdinalIgnoreCase)));
 
     private bool PowerHasEnergyCostAtLeast(SearchNode node, int minimum)
     {
@@ -161,9 +148,6 @@ internal sealed partial class CombatBeamSolver
         return osty != null && node.Snapshot.Simulator.State.GetCreature(osty).IsAlive;
     }
 
-    private int PowerOstyCount(SearchNode node)
-        => PowerHasOsty(node) ? 1 : 0;
-
     private static int PowerIncomingDamage(SearchNode node)
         => Math.Max(0, node.Snapshot.PlayerHp - node.Snapshot.ProjectedPlayerHp);
 
@@ -186,12 +170,6 @@ internal sealed partial class CombatBeamSolver
         }
         return hits;
     }
-
-    private int PowerStrength(SearchNode node)
-        => PowerPlayerPowerAmount<StrengthPower>(node);
-
-    private int PowerDexterity(SearchNode node)
-        => PowerPlayerPowerAmount<DexterityPower>(node);
 
     private int PowerFocus(SearchNode node)
         => PowerPlayerPowerAmount<FocusPower>(node);
@@ -304,11 +282,6 @@ internal sealed partial class CombatBeamSolver
         => PowerLiveCards(node).Count(card =>
             DynamicVarSetAccess.Keys(card.Preview.DynamicVars).Any(key =>
                 key.Contains("Vulnerable", StringComparison.OrdinalIgnoreCase)));
-
-    private int PowerCountWithWeak(SearchNode node)
-        => PowerLiveCards(node).Count(card =>
-            DynamicVarSetAccess.Keys(card.Preview.DynamicVars).Any(key =>
-                key.Contains("Weak", StringComparison.OrdinalIgnoreCase)));
 
     private int PowerCountWithDoom(SearchNode node)
         => PowerLiveCards(node).Count(card =>

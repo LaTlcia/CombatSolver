@@ -43,7 +43,7 @@
 
 `Contracts/Combat/UnattendedTestRunner.HpLossClamping.cs` 使用 `HP-LOSS-CLAMP` / IRONCLAD / FUZZY_WURM_CRAWLER_WEAK / 120 秒以及 `--verify-combat-root-snapshot --stop-after-combat-root-snapshot-assertion`，直接比较原生扣血的 168 组负数、小数、零、致死、封顶以及 decimal 极值和全部伤害字段/生命通知。16 孩子串行 Fork 后并行修改，检查完整状态、历史、九 RNG 与父/live 隔离；不执行完整伤害 Hook 管线。失败基线与最终证据见[回复闭包盘点](https://github.com/ltlly/CombatSolver/blob/1018fd7020aaaff1b2d24e9950f4b37446eea441/docs/performance/pruning-source-closure-and-hp-clamp-20261009.md)。
 
-测试选择与平台命令见 [无人测试](../../docs/HEADLESS_TESTING.md)，当前最小哨兵见 [测试矩阵](../../docs/TEST_MATRIX.md)。长期测试有明确断言、最小入口或 fixture；同一机制优先扩展已有合同。
+在[测试矩阵](../../docs/TEST_MATRIX.md)中按机制选择场景，[当前矩阵命令](../../docs/TEST_MATRIX.md#当前矩阵命令)分别给出 PowerShell 和 Bash 的最小复跑入口。长期测试有明确断言、最小入口或 fixture；同一机制优先扩展已有合同。
 
 `Contracts/Combat/UnattendedTestRunner.MirroredHookFilter.cs` 与 `Contracts/Combat/UnattendedTestRunner.ProjectedHookReceivers.cs` 共用 `MIRRORED-HOOK-FILTER`（IRONCLAD / FUZZY_WURM_CRAWLER_WEAK / `--verify-combat-root-snapshot --stop-after-combat-root-snapshot-assertion`）：覆盖小牌组镜像投影与完整监听表对账、64 位参与位图、`SimCardPile` 非空索引与空索引双卡复验、`RequireRemap` 16 兄弟及第二代 Fork、不透明/别名包裹回退，以及相关 getter 补丁回退与 `LiveCombatStamp` 失效断言。
 
@@ -54,6 +54,6 @@
 
 一次性调查放 .local/tool-tasks/<任务>/，验证时显式接入，结束清理代码、路由、参数、输入和产物。普通构建排除 .local 源码。新增正式文件按上表收纳；根目录只保留本入口。
 
-`Contracts/Search/UnattendedTestRunner.NoveltySearch.cs` 的 `GENERATED-NOVELTY-SEARCH` 支持完整请求对照及固定胜路验证：`research-options.json` 选择 `request` 或 `replay`；后者读取 `frozen-plan.json` 并要求零展开、完整终局一致，可配合 `native.flag` 验证原生部署。复跑参数和范围见[首领策略证据](../../docs/strategy/hp-loss-pruning/README.md#原生兑现与独立包复测)。
+`Contracts/Search/UnattendedTestRunner.NoveltySearch.cs` 的 `GENERATED-NOVELTY-SEARCH` 支持完整请求对照及固定胜路验证：`research-options.json` 选择 `request` 或 `replay`；后者读取 `frozen-plan.json` 并要求零展开、完整终局一致，可配合 `native.flag` 验证原生部署。将这些文件放在请求的 `EvidenceDirectory`，输入格式和逐项断言见[固定胜路验证实现](Contracts/Search/UnattendedTestRunner.NoveltySearch.cs)。
 
 旧 Soul/Custom/外骨骼虫路径追踪及 ACT3 硬编码路线观察入口已退出当前树，调查代码见 [固定提交](https://github.com/Torch1230/CombatSolver/tree/fe3edd2f7b4f3a92b266e6b13293810d31ce2e1b/src/Testing)。原生已知路线回归、生成上下文合同及其公共快照辅助继续维护。历史质量缺口与失败记录保持原结论，源码精简不代表问题修复。

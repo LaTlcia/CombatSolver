@@ -12,4 +12,4 @@
 
 策略语料中的 `.local/issue-bundles/` 引用需要维护者提供对应问题包，源码仓库不包含这些包。目录检查只核对已提交引用，缺少本地问题包不代表可以跳过该根或宣称对照通过。
 
-运行方法见 [固定根工具](../../tools/search/StrategyCorpus/README.md) 与 [离线宿主](../../tools/search/OfflineSearchHarness/README.md)。新批次结果写入 `.local/`，不在本目录追加流水账。
+有本地 StrategyCorpus 和 OfflineSearchHarness 的维护者可用 [p0.json](strategy/p0.json) 或 [p2.json](strategy/p2.json) 固定输入。构建 Release 后，从项目根目录执行 `python3 tools/search/StrategyCorpus/run.py --manifest coverage/corpora/strategy/p0.json --out .local/strategy-refactor-p0/baseline`。新批次结果写入 `.local/`，不在本目录追加流水账。

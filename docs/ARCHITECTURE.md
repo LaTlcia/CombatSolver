@@ -1,6 +1,6 @@
 # CombatSolver 架构与职责地图
 
-本文说明当前运行链、状态所有权与源码入口。[模组清单](../CombatSolver.json) 要求游戏 v0.115.0 及以上、RitsuLib 0.6.19 及以上。安装布局见[使用说明](../README.md#安装与兼容性)，旧版实验和性能数据见[历史资料](archive/README.md)。
+本文说明当前运行链、状态所有权与源码入口。[模组清单](../CombatSolver.json) 要求游戏 v0.115.0 及以上、RitsuLib 0.6.19 及以上。安装布局见[使用说明](../README.md#安装与兼容性)，当前并行预算、日志和实测条件见[进程内并行与 SearchWorker 热池](performance/ils-workers.md)。
 
 ## 单场判定、战后出口与营火
 
@@ -246,7 +246,7 @@ Fork 发生在动作、选牌、Power、死亡和出牌事务允许复制的稳�
 | `Assertions` | 执行前后断言 |
 | `Writer` | 结果协议和原子写入；求解侧实测值（含 `UnavoidableHpLost`）在此进入 `UnattendedSolverMetrics`，两平台 launcher 的 `ExpectedInitial*` 参数只做透传，断言落在 Contracts |
 
-原生与模拟核对完整状态、顺序、引用、RNG 和续用合同。离线宿主只产搜索指标；headless 不证明真实可见布局或帧时间。入口见[无人测试](HEADLESS_TESTING.md)和[测试证据](TEST_MATRIX.md)。
+原生与模拟核对完整状态、顺序、引用、RNG 和续用合同。离线宿主只产搜索指标；headless 不证明真实可见布局或帧时间。按[测试源码说明](../src/Testing/README.md)选择场景，运行命令见[测试矩阵](TEST_MATRIX.md#当前矩阵命令)。
 
 检查点完整搜索 profile 由 `ProtocolHost` 在请求内持有，Runtime 捕获政策时读取其不可变记录；请求结束清除。显式 CLI 扰动沿既有入口覆盖单项，不将测试 profile 写入玩家设置或后台读取器。
 

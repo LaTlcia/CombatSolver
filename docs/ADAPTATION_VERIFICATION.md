@@ -20,7 +20,7 @@
 - 4 个扣血修正键涉及 `HardToKillPower`、`IntangiblePower`、`TheBoot` 和 `TungstenRod`。旧签名缺少 `DamagePreviewTiming` 参数。
 - 4 个 `AfterSideTurnEnd` 键涉及 `DislikeYouPower`、`KiVersePower`、`ShowOffPower` 和 `TaintedPower`。迁移时需逐个核对触发阶段与参与者。前三项见[回合结束处理](../src/Prediction/EndTurnPowerSupport.cs)，`TaintedPower` 在[持有者参与回合开始](../src/Prediction/TurnStartPowerSupport.cs)时清除。
 
-分类、可重跑输入和运行证据的对应关系见[覆盖材料说明](../coverage/README.md)。旧版本验证记录见[归档索引](archive/adaptation/README.md)。
+分类、可重跑输入和运行证据的对应关系见[覆盖材料说明](../coverage/README.md)。复查旧版结果时，按[测试矩阵](TEST_MATRIX.md)确定当时的场景和版本，再对照[运行证据](../coverage/evidence/test-evidence.json)。
 
 ## 官方简中名称读取方法
 

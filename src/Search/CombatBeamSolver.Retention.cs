@@ -1694,17 +1694,6 @@ internal sealed partial class CombatBeamSolver
             null);
     }
 
-    private static SearchNode? FindOpeningCardNode(SearchNode node)
-    {
-        SearchNode? opening = null;
-        for (SearchNode? cursor = node; cursor?.Action != null; cursor = cursor.Parent)
-        {
-            if (cursor.Action.Kind == PlanActionKind.PlayCard)
-                opening = cursor;
-        }
-        return opening;
-    }
-
     private static void ValidateHistoricalSimulatorsReleased(IReadOnlyList<SearchNode> candidates)
     {
         foreach (SearchNode candidate in candidates)

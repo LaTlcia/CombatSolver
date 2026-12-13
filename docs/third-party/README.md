@@ -122,18 +122,18 @@ SteamEruptionPower 的转阶段也由 `AfterDeathMirrors` 持有。Hook 内恢�
 
 v0.113 的死亡 Hook 增加来源卡参数，`AfterDeathMirrorContext.Source` 保存对应预测牌；伤害后期倍率使用实际 `CardPlay`。适配器按当前原生签名登记，并在死亡、嵌套出牌和 Fork 后保留来源身份。回合准备的原版快捷路径和扩展 registry 共用单项结算体。
 
-详细登记、字段和示例见 [third-party-mirrors](mirrors.md)。
+先按原生虚方法选择[镜像注册表](../../src/Engine/Common/Mirrors/MethodMirrorRegistry.cs)，再按实际运行时类型登记处理器。只有运行时才能取得目标类型时，可参考[按 Type 登记的实现](../../src/Engine/Common/Mirrors/ThirdPartyMirrorRegistration.cs)。
 
 ### 2.2 战略估值：会改变出牌顺序的 Power
 
-`FirstAttackDamage` 是三层首领特化中填充的首张攻击潜力，普通政策为0，使用范围及限制见下方专文；登记签名与优先级保持。
+`FirstAttackDamage` 只在第三幕首领特化中估计首张攻击的潜力，普通政策下为 0。
 
 ```csharp
 StrategicEffectMirrors.Register<TYourPower>(requirements, evaluate, host);
 ```
 
-只有当你的 Power **收益取决于它和别的动作的先后关系**时才需要。详见
-[第三方 Power 的战略估值登记](strategic-effects.md)。
+当 Power 的收益取决于出牌顺序时，使用[战略估值登记表](../../src/Search/StrategicEffectMirrors.cs)。
+`requirements` 声明求值要读取的字段，`evaluate` 根据[估值上下文](../../src/Search/StrategicEffectModel.cs)返回 `StrategicEffectVector`，`host` 指明持有者。
 
 外部战略登记表非空时，搜索仍按旧规则填充首领特化的 `FirstAttackDamage`，即使登记声明 `StrategicEffectRequirements.None`。仅原版且没有致命消费者时省略扫描；不要求已有外部登记新增需求标志，普通政策字段仍为0。
 
@@ -146,27 +146,27 @@ StrategicEffectMirrors.Register<TYourPower>(requirements, evaluate, host);
 
 ### 2.3 药水的玩家选择
 
-详细登记、字段和示例见 [third-party-choices](choices.md)。
+用 [PotionChoiceMirrors](../../src/Search/PotionChoiceMirrors.cs) 的 `Register<TPotion>(spec, apply)` 登记。让 `spec` 按原生页面的顺序提供候选和数量上下界，允许跳过时下界设为 0。嵌套选择尚未完成时，`apply` 返回 `false`。
 
 ### 2.4 从给定牌堆候选中弃牌
 
-详细登记、字段和示例见 [third-party-choices](choices.md)。
+调用 [ICombatPredictionChoiceSink](../../src/Engine/Common/PredictionForking.cs) 的 `ResolvePileDiscardChoice` 时，传入来源牌堆和效果实际展示的有序候选。[分支处理器](../../src/Search/SimulatedCombatState.ActionChoices.cs)返回 `false` 时向上传播挂起状态，待选择完成后再结算后续效果。
 
 ### 2.5 卡牌的玩家选择
 
-详细登记、字段和示例见 [third-party-choices](choices.md)。
+用 [CardChoiceMirrors](../../src/Search/CardChoiceMirrors.cs) 的 `Register<TCard>(spec, apply)` 登记。候选要保留原生顺序与升级等级。独立生成的选项牌不在模拟牌堆里，由 `apply` 读取计划中的令牌识别选项。
 
 ### 2.6 Power 的隐藏状态进指纹
 
-详细登记、字段和示例见 [third-party-power-state](power-state.md)。
+通过 [PowerHiddenStateMirrors](../../src/Search/PowerHiddenStateMirrors.cs) 的 `Register<TPower>(name, read)` 登记同类型内唯一的字段名。字段按名称排序后写入指纹。用 `RegisterRootCapture` 捕获初值，`read` 只读该 Power 的分支状态。
 
 ### 2.7 局外成长来源的独立额度
 
-详细登记、字段和示例见 [third-party-growth-removal](growth-removal.md)。
+[GrowthSourceMirrors.Register](../../src/Search/GrowthSourceMirrors.cs) 接收来源 ID、来源牌和目标判定函数，返回独立的 `GrowthSourceHandle`。可选的 `opportunityTarget` 只读取冻结快照和敌人数，无法证明本场兑现上限时保留完整搜索。见[登记合同](../../src/Testing/Contracts/ThirdParty/UnattendedTestRunner.ThirdPartyGrowth.cs)。
 
 ### 2.8 移除估值的偏置
 
-详细登记、字段和示例见 [third-party-growth-removal](growth-removal.md)。
+通过 [CardRemovalValueMirrors](../../src/Search/CardRemovalValueMirrors.cs) 的 `Register<TCard>(removalValueOffset)` 调整单卡移除估值。负偏置会让该牌在消耗、转变时更早入选，具体对照见[移除合同](../../src/Testing/Contracts/ThirdParty/UnattendedTestRunner.ThirdPartyCardRemoval.cs)。
 
 ### 2.9 遗物与 Modifier 的分支状态
 
@@ -178,7 +178,7 @@ StrategicEffectMirrors.Register<TYourPower>(requirements, evaluate, host);
 此接口不放行 Mod、补丁或 Hook，不扩展遗物／Modifier 的中途增删。
 卡牌引用可用 `PredictionCardReferences.RequireCard` / `Remap` 与 writer 的 `AddCard` / `AddCards`；
 只支持当前五个战斗牌堆，位置索引按观察惰性建立，缺失或歧义拒绝。无序描述须显式声明。
-完整签名、对象重映射、字段格式及验证边界见[模型状态适配](model-state.md)。
+签名、字段写入与对象重映射规则见[模型状态登记表](../../src/Prediction/ModelPredictionStateMirrors.cs)。
 与其他内部镜像入口一样，外部程序集仍需要 publicizer；本接口尚未发布。
 
 ### 2.10 回合阶段效果
@@ -188,8 +188,8 @@ StrategicEffectMirrors.Register<TYourPower>(requirements, evaluate, host);
 
 `BeforeHandDrawMirrors.Register<TModel>(handler)` 登记抽牌前单项效果，上下文提供 `Player`、
 `Choices` 和分支模拟器。`AfterCreatureAddedMirrors.Register<TModel>(handler)` 登记生物入场效果，
-上下文提供 `Creature`。两个入口均按原生监听顺序派发，在首次根捕获或分发时冻结；
-泛型登记和选择续执行约定见[回合阶段镜像](turn-phase-mirrors.md#抽牌前与生物入场)。
+上下文提供 `Creature`。两个入口均按原生监听顺序派发，在首次根捕获或分发时冻结。
+[抽牌前处理器](../../src/Engine/InCombat/Mirrors/Hooks/TurnStart/BeforeHandDrawMirrors.cs)暂停时保留选择游标与后续效果。[生物入场处理器](../../src/Engine/InCombat/Mirrors/Hooks/AfterCreatureAddedMirrors.cs)在阵容和行动准备完成后执行。
 
 `BeforeSideTurnStartMirrors.Register<TModel>(handler)` 登记 `AbstractModel.BeforeSideTurnStart`，
 支持 Power、遗物和 Modifier，玩家与敌方在清格挡前共用入口。上下文包含 `Side`、
@@ -214,7 +214,7 @@ StrategicEffectMirrors.Register<TYourPower>(requirements, evaluate, host);
 **只拿得到 `Type` 的适配器（不引用目标 Mod 程序集、运行期反射找类型）用同一张表的按 `Type`
 重载**：`Register(Type, handler)`／`RegisterEarly`／`RegisterLate` 与 `RegisterIgnored(Type)`，
 判据与泛型入口相同；`RegisterIgnored` 用于已复核的纯表现层覆写。
-完整签名、暂停和状态约束见[回合阶段镜像](turn-phase-mirrors.md)。
+按阶段验证时对照[抽牌前派发顺序](../../src/Engine/InCombat/Mirrors/HookMirrors.BeforeHandDraw.cs)，确认恢复后不会重复执行已完成的监听器。
 
 `ExtraTurnMirrors.RegisterShouldTakeExtraTurnEarly<TModel>(handler)`、`RegisterShouldTakeExtraTurn<TModel>(handler)` 与
 `RegisterAfterTakingExtraTurn<TModel>(handler)` 分别登记提前判断、普通判断和消费效果，接收者为 AbstractModel，
@@ -233,7 +233,7 @@ StrategicEffectMirrors.Register<TYourPower>(requirements, evaluate, host);
 配置进入 continuation，旧根及路线沿既有边界核对失效。建根时冻结所有已补丁 OnPlay 方法，
 并审完全部已登记的卡牌类型。战斗中首次出现的未登记类型只按冻结方法集合判定：
 无补丁就交回普通镜像，有补丁则明确拒绝；worker 不读取实时 Harmony 表。
-支持面、条件 descriptor、async／动态卡牌限制及测试见[OnPlay 补丁适配](onplay-patches.md)。
+补丁组合必须符合[登记条件](../../src/Prediction/AdaptedCardOnPlayMirrors.cs)，可用[原生集成合同](../../src/Testing/Contracts/ThirdParty/UnattendedTestRunner.AdaptedOnPlayIntegration.cs)核对命中与拒绝两条路径。
 
 ### 2.12 还没有登记入口的地方
 
@@ -310,7 +310,7 @@ StrategicEffectMirrors.Register<TYourPower>(requirements, evaluate, host);
 **每条夹具都要做一次反向对照**：把你要验的那行登记注释掉重新构建，夹具必须不过；加回来必须
 过。没做过反向对照的夹具证明不了任何事。
 
-无头夹具的跑法见 [HEADLESS_TESTING.md](../HEADLESS_TESTING.md)。
+无头夹具按[测试矩阵中的平台命令](../TEST_MATRIX.md#当前矩阵命令)运行，场景与断言按[测试源码说明](../../src/Testing/README.md)定位。
 
 ### 4.3 用玩家的问题包，不要只看描述
 
@@ -387,8 +387,8 @@ StrategicEffectMirrors.Register<TYourPower>(requirements, evaluate, host);
 | `SimulatedCombatState.AfterCardEnteredCombat` → `GhostSeedMirrors` | 幽灵种子按本地基础牌标签处理真实入场；已捕获根卡的关键词不会由后续归一化重新改写，入场镜像仍为原版封闭派发 | 原版封闭派发 |
 | `SimulatedCombatState.ApplyWithBeforeApplied` / `AfterCardEnteredCombat` → `PhantomBladesPowerMirrors` | 幻影之刃的首次施加和卡牌入场直接派发精确镜像体，尚未提供通用 Power.AfterApplied 注册入口；其他来源不得依赖全局归一化重新赋予关键词 | 原版封闭派发 |
 | `CardChoiceSupport.Spec` / `CardChoiceSpec.IsImplicitAllSelection` | 原版固定数量选择在候选不足或恰好全部时，按候选顺序生成唯一计划。第三方使用原版隐式全选规则时必须设置该标记；普通手动确认选择保持自己的顺序策略，Runtime对隐式选择严格核对实例和顺序 | 原版特化；第三方选择已有入口 |
-| `CombatBeamSolver.CaptureEnergyRefundWindow` / `StrategicEffectContext.RecurringEnergyGain` | 原版环绕轨道按花费余数、自动化按剩余抽牌数估计未来返能，包含自然抽牌；与可消费能量缺口共用上限。第三方仍通过 §2.2 登记，详见[估值上下文](strategic-effects.md) | 原版特化；第三方估值已有入口 |
-| `RelicCounterCatalog` / `SimulatedCombatState.ReadRelicCounter` | 战斗末卡数仅覆盖已核对的十种原版计数；第三方显示计数只列出“尚未适配”，不会被自动当作跨战斗目标。见[计数策略说明](../relic-counters.md) | 精确原版适配 |
+| `CombatBeamSolver.CaptureEnergyRefundWindow` / `StrategicEffectContext.RecurringEnergyGain` | 原版环绕轨道按花费余数、自动化按剩余抽牌数估计未来返能，包含自然抽牌；与可消费能量缺口共用上限。第三方仍通过 §2.2 登记，详见[估值上下文](../../src/Search/StrategicEffectModel.cs) | 原版特化；第三方估值已有入口 |
+| `RelicCounterCatalog` / `SimulatedCombatState.ReadRelicCounter` | 战斗末目标由[原版遗物目录](../../src/Prediction/RelicCounterCatalog.cs)列出，含十种计数和 MeatOnTheBone 半血目标。第三方显示计数只列出“尚未适配”，不会被自动当作跨战斗目标。 | 精确原版适配 |
 | `SearchPolicySnapshot.IsAct3BossEncounter` / `CombatBeamSolver.CaptureAct3BossInteractionPotential` | 首领范围只含第三幕实验体、永世沙漏、女王；联动上下文只适配原版 Pagestorm、DanseMacabre、Demesne；StrategicEffectModel 对 PrepTimePower 按未来攻击与回合视野估计重复精力收益。这些不是通用第三方触发次数分析。第三方 Power 仍使用 §2.2 登记 | 原版特化；第三方估值已有入口 |
 | `GoldGainedMirrors` / `GoldGainSupport` | 三个标准 descriptor 描述金币 Modify、AfterModify、AfterGain；当前只有原版 BowlerHat、Ectoplasm、DragonFruit 的精确登记，registry 未开放外部注册。仅明确审计的展示通知可 Ignored；未知 override 即使非 gameplay manifest 也拒绝。修改用 combat child，获得后使用根冻结的 null-child 跑局序列；金币/遗物/药水/HP 属当前分支。 | 原版封闭派发 |
 | `PredictionModHookSubscriberCapture.KnownPreRootSubscriberTypeNames` / `HasCertifiedNonHealingSubscribers` | 私有静态白名单，没有公开登记入口。严格回复证书只额外审计Loadout指定MVID下五个确切回调来源，召唤配置须为空且无BaseLib卡牌修饰器；只消费根捕获投影，不新增后台Mod回调执行。其他来源拒绝，不能把已支持捕获或属于该程序集当作无回复证明 | 封闭版本证明 |
@@ -405,13 +405,12 @@ StrategicEffectMirrors.Register<TYourPower>(requirements, evaluate, host);
 | `RelicPredictionStateSupport` 的原版类型分支 | 内置遗物状态仍按原实现处理；第三方遗物与 Modifier 的独立状态通过 §2.9 登记，不修改原版分支 | 第三方已有入口 |
 | `GrowthSource` 枚举与 `SolverGrowthStrategyPanel.SourceCard` 的 `switch` | 原版十一类成长来源含 ShowOff，按类型维护。第三方走 §2.7 的 `GrowthSourceMirrors` 拿独立额度、侧栏行和指纹 | 第三方已有入口 |
 
-**这些开关新增或改动时，必须在同一个提交里更新这张表和本文档对应章节。** 见
-[AGENTS.md](../../AGENTS.md) 第 9 节。
+**新增或修改开关时，请在同一个提交里更新这张表和对应章节，注明适用类型、登记时机及未覆盖范围。**
 
 ## 7. 相关文档
 
 - [模拟与 Prediction](../ARCHITECTURE.md#4-模拟与-prediction)列出镜像层、状态所有权和分支复制入口。
 - [v0.114.0 钩子覆盖目录](../COMBAT_HOOK_COVERAGE.md)用于历史对照。v0.115.0 的签名变化见[适配验证](../ADAPTATION_VERIFICATION.md#如何读取覆盖报告)。
-- [第三方 Power 的战略估值登记](strategic-effects.md)。
-- [无头测试](../HEADLESS_TESTING.md)：夹具怎么跑。
-- [检查点回放](../CHECKPOINT_REPLAY.md)：问题包怎么导入。
+- [战略估值登记表](../../src/Search/StrategicEffectMirrors.cs)定义需求标志、求值回调和持有者。
+- [测试入口](../TEST_MATRIX.md)列出单人和多人回归场景及平台命令。
+- [检查点导入](../../src/Testing/Replay/UnattendedTestRunner.CheckpointArchive.cs)按 `CheckpointArchivePath` 和 `CheckpointSelector` 选取材料。只核对恢复时用 `RestoreOnly`，需要从该根重新搜索时用 `SearchOnly`。

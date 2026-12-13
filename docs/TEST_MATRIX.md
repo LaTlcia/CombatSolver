@@ -17,72 +17,72 @@
 [单场判定用例](testing/combat-verdict.md#05111-的验证条件)保留固定伤害穷举、保药与耗药出口、营火及原生终局对照。该批环境为 v0.114.0，以下旧版记录保留当时的运行条件。
 
 ## 0.51.9 愚者能力牌路线优化
-能力牌登记、万事无忧的触发合同及愚者整场对照见[历史卷 32](archive/testing/volume-32.md)。
+能力牌估值合同核对万事无忧的五种单人来源牌，已在手中的悲伤不计入生成次数。9 个愚者代表包在同根、同政策、同预算下有 4 个改善，5 个持平。
 
 ## 0.51.8 治疗补丁启动修复
-治疗后置补丁加载时的求解、治疗原生差分和日志包回执合同见[历史卷 31](archive/testing/volume-31.md)。
+在 v0.113.1 加载空操作治疗后置补丁，用 `COMBAT-DIAGNOSTIC-LOG` 和 `PHROG_PARASITE_ELITE` 检查短搜、治疗原生差分及日志包回执。
 
 ## 0.51.7 薄荷尖塔兼容与诊断取证
-真实薄荷尖塔与 BaseLib 的原生差分、诊断 ZIP 和上传回执合同见[历史卷 30](archive/testing/volume-30.md)。
+在 v0.113.1 加载薄荷尖塔 1.3.1、BaseLib 与 RitsuLib。`COMBAT-DIAGNOSTIC-LOG` 核对治疗、伤害、路线回放和诊断 ZIP。回执来自测试 HTTP 处理器。
 
 ## 0.51.6 社区 PR 与工具整合
-原生差分、离线合同、独立检查和测试工具的复跑入口见[历史卷 29](archive/testing/volume-29.md)。
+用 `ORDERED-HAND-DUPLICATES-FIRST` 和 `ORDERED-HAND-DUPLICATES-SECOND` 分别打出两处相同的打击，再打出坚毅。比较有序手牌、随机流及父子分支隔离，相关合同见[测试源码说明](../src/Testing/README.md)。
 
 ## 0.51.5 结算顺序与运行时交接
 
-定向原生差分、第二回合续用、便携 GC 合同及未验证项见[历史卷 28](archive/testing/volume-28.md#0515-结算顺序与运行时交接)。
+`TURN-POWER-ORDERING` 核对准备时间与潜伏根系的两种顺序。`TOASTY-QOL-SINGLE-STEP-EXECUTE` 检查第二回合原生选择后的续用与部署。便携 GC 分支另用 `portable-runtime` 检查取消、回收和重启。
 
 ## 0.51.4 战斗逻辑与选牌续接
 
-5 项定向原生验证、复跑入口和未验证项见[历史卷 27](archive/testing/volume-27.md#0514-战斗逻辑与选牌续接)。
+5 项原生合同覆盖[瀑布巨人转阶段](../coverage/fixtures/monsters/waterfall-arrow-transition.json)、[横祸空抽](../coverage/fixtures/cards/catastrophe-empty-draw.json)、[击杀溅射](../coverage/fixtures/cards/timber-kill-splash.json)、跨角色箭矢与 `CARD-CONTINUATION-ENCORE` 选牌续接。
 
 ## 0.51.3 同牌多减益与部署异常
 
-本轮三项定向原生差分、复跑入口及待定位的原生飞刀异常见[历史卷 26](archive/testing/volume-26.md#0513-同牌多减益与部署异常)。
+`LAMP-HOBBLING-SHOT`、`LAMP-INDIRECT-TEMPORARY-STRENGTH` 和 `MOON-NORMALITY-SHIV` 在 v0.113.0 通过。飞刀在最小组合中正常造成伤害并消耗，原报告 `f2d069a5` 的异常仍待定位。
 
 ## 0.51.2 属性削减与诅咒持续时间
 
-0.51.2 的族母、诅咒持续时间、仪式兽最小差分及验证范围见[历史卷 25](archive/testing/volume-25.md#0512-属性削减与诅咒持续时间)。
+0.51.2 用[族母夹具](../coverage/fixtures/monsters/lagavulin-mode-debuff.json)核对属性吸取与力量归零移除，用[诅咒夹具](../coverage/fixtures/powers/curse-duration-protection.json)核对首次施加、叠层和人工制品抵挡。[仪式兽夹具](../coverage/fixtures/monsters/ceremonial-beast-ritual-transition.json)分别检查标准和恐惧模式下的打断时点。
 
 ## 0.113 实例状态与 RNG 问题包
 
-0.51.1 的最小差分、失败记录与验证范围见[历史卷 24](archive/testing/volume-24.md#0113-实例状态与-rng-问题包)。
+0.51.1 的 `V0113-INSTANCE-RNG-REPORTS` 从八份问题报告提取[实例状态与随机流用例](../coverage/fixtures/scenarios/state/v0113-instance-and-rng-reports.json)，涵盖复制牌关键词来源、空候选的随机消耗和随机插牌。
 
 ## 0.113 Part 2：恐惧与极速
 
-0.51.1 的领域、怪物、随机生成、六角色集成、续用与恢复证据见[历史卷 24](archive/testing/volume-24.md#0113-part-2恐惧与极速)。
+0.51.1 在 v0.113.0 public-beta 分别用 `MODE-ROOT-DREAD`、`MODE-ROOT-BLITZ` 检查恐惧和极速模式的根捕获。六角色集成另查随机生成、续用与恢复。
 
 ## 请求预算显示
 
-0.51.0 定稿的验证结果、复跑入口、失败与未验证项见[历史卷 23](archive/testing/volume-23.md#请求预算显示)。
+0.51.0 的 `REQUEST-BUDGET-DISPLAY` 累计两个成员的 2,500 和 8,012 个节点，核对节点耗尽、时间覆盖和简体中文、繁体中文和英文提示。入选成员的原始节点数与路线身份保持不变。
 
 ## v0.113.0 标准模式适配
 
-0.51.0 定稿的验证结果、复跑入口、失败与未验证项见[历史卷 23](archive/testing/volume-23.md#v01130-标准模式适配)。
+0.51.0 在 v0.113.0 用 `LAZY-RNG-FORK` 核对九条战斗随机流、玩家 `NonCombatGeneration` 及多代分支隔离。运行编号、程序集哈希和结果见[测试证据](../coverage/evidence/test-evidence.json)。
 
 ## 首领卖血预算搜索
 
-0.51.0 定稿的验证结果、复跑入口、失败与未验证项见[历史卷 23](archive/testing/volume-23.md#首领卖血预算搜索)。
+0.51.0 用 `--check-boss-tempo` 核对首领策略。历史女王样本从同一开战根各搜 30 秒或 80,000 节点，单线程结果由掉 63 血、耗 1 药、T7 获胜变为掉 41 血、耗 2 药、T8 获胜。
 
 ## 社区批次 Q010 与组合补搜
 
-该批次的组合搜索按共享节点与时间准入，执行期间在每批提交边界处理内存预约、回收和停止。原包 SearchOnly、Beam 组合检查及真实 CLR 合同的结果、失败与未验证项见 [历史卷 20](archive/testing/volume-20.md#社区批次-q010-与组合补搜)。
+该批次的组合搜索按共享节点与时间准入，执行期间在每批提交边界处理内存预约、回收和停止。用 `SearchOnly` 从开战根检查 O042、O045，固定政策、预算与 GC 启动模式。Beam 组合检查覆盖成员比较、预算和截断，真实 CLR 检查用 `default-commit`。
 
 ## 0.50.1 智能药水机会成本
 
-终局单药／双药低收益拒绝与 Force、奖励抵扣、原价高收益哨兵由 `SMART-OPENING-POTION-ADMISSION` 覆盖；跨成员比较由 `python -B tools/testing/checks/BeamWidthPortfolioChecks/run.py` 覆盖（118项通过）。原生 runId `d9629992ac31423586c7465510c18f6d` Passed（23.63秒，含建局），实例已清理。失败基线、同根材料与未验证范围见[问题记录](issues/potion-opportunity-20261006.md)。
+终局单药／双药低收益拒绝与 Force、奖励抵扣、原价高收益哨兵由 `SMART-OPENING-POTION-ADMISSION` 覆盖；跨成员比较由 `python -B tools/testing/checks/BeamWidthPortfolioChecks/run.py` 覆盖（118项通过）。原生 runId `d9629992ac31423586c7465510c18f6d` Passed（23.63秒，含建局），实例已清理。对应的玩家报告是用两瓶药只少掉 1 点生命。
 
 ## 社区批次 Q015：路线保留
 
-0.51.0 定稿的验证结果、复跑入口、失败与未验证项见[历史卷 23](archive/testing/volume-23.md#社区批次-q015路线保留)。
+0.51.0 以 [High](../coverage/fixtures/search/damaging-continuation-replay-policy.json)、[Medium](../coverage/fixtures/search/damaging-continuation-medium-replay-policy.json) 和 [Force](../coverage/fixtures/search/damaging-continuation-forced-dexterity-policy.json) 固定开战政策。原生部署中 O068 掉 3 血、耗 0 药，独立哨兵掉 5 血、耗 1 药，均 T4 获胜且无计划外重算。
 
 ## 社区批次 Q013 同根哨兵与部署夹具
 
-0.51.0 定稿的验证结果、复跑入口、失败与未验证项见[历史卷 23](archive/testing/volume-23.md#社区批次-q013-同根哨兵与部署夹具)。
+0.51.0 的[社区夹具](../coverage/fixtures/regressions/community/)中，`q013-o056` 至 `q013-o060` 分别检查同根 `SearchOnly` 质量界，O056、O060 另有 `DeploySolver` 部署对照。
 
 ## 开局药水补搜准入
 
-固定两槽满栏，使用原版奖励 RNG 捕获确定掉药／不掉药的搜索根。`SMART-OPENING-POTION-ADMISSION` 覆盖低损共同准入与换药抵扣，`SMART-OPENING-POTION-VALUE` 覆盖原价省血边界。失败基线、最终结果与验证范围见 [历史卷 20](archive/testing/volume-20.md#开局药水补搜准入)。
+固定两槽满栏，使用原版奖励 RNG 捕获确定掉药／不掉药的搜索根。`SMART-OPENING-POTION-ADMISSION` 覆盖低损共同准入与换药抵扣，`SMART-OPENING-POTION-VALUE` 覆盖原价省血边界。两项均检查实机战斗与冻结根的一致性。
 
 ```text
 pwsh -NoProfile -File tools/testing/run-unattended-test.ps1 -ScenarioId SMART-OPENING-POTION-ADMISSION -CharacterId SILENT -EncounterId FUZZY_WURM_CRAWLER_WEAK -EnemyCurrentHp 1000 -EnableNoGcRegionForTest 0 -TimeoutSeconds 120 -CleanupInstanceOnExit
@@ -93,9 +93,9 @@ pwsh -NoProfile -File tools/testing/run-unattended-test.ps1 -ScenarioId SMART-OP
 
 ## 0.49.1 日志站硬逻辑（2026-10-04）
 
-强制结束回合选牌、群体 Power、死亡金币回调、延迟能量／等离子球、开局小刀、回合末自动出牌、行动意图、资源隔离、反应格挡和界面归属的原生差分见 [逐类验收](issues/0.49.1-hardbugs-20261004.md#原生验收证据)。该记录保留失败基线、runId、复跑入口、第三方边界及未验证项；生产部署合同包含增量验证和计划外重算断言。
+原生差分覆盖强制结束回合选牌、群体 Power、死亡金币回调、延迟能量／等离子球、开局小刀、回合末自动出牌、行动意图、资源隔离、反应格挡和界面归属。生产部署合同另查增量验证和计划外重算。
 
-0.49.2 内容性 Mod 失败分类的原生合同、完整命令及未验证范围见[历史卷19](archive/testing/volume-19.md)。
+0.49.2 用 [CONTENT-MOD-FAILURES](../src/Testing/Contracts/ThirdParty/UnattendedTestRunner.ContentModFailures.cs) 和 `VerifyPredictionFailureBoundaries` 核对内容模组的失败分类。
 
 ## 0.49.1 内存提交回归（2026-10-04）
 
@@ -105,11 +105,11 @@ pwsh -NoProfile -File tools/testing/run-unattended-test.ps1 -ScenarioId SMART-OP
 dotnet run --project tools/testing/checks/CombatSolver.GcPolicyChecks/CombatSolver.GcPolicyChecks.csproj -c Release -- default-commit
 ```
 
-相邻真实 CLR 回归：`default-entry` 2 项、`recovery-lifecycle` 3 项 Passed，包含实际 NoGC 退出与恢复、显式退出持续生效及诊断失败清理。每项设有 15 或 20 秒截止时间。未重放 18 份原包整场，也没有可见 Steam 或低内存宿主性能结论；[排查记录](issues/0.49.0-memory-commit-regression-20261004.md)保留固定报告身份与触发窗口。
+相邻真实 CLR 回归：`default-entry` 2 项、`recovery-lifecycle` 3 项 Passed，包含实际 NoGC 退出与恢复、显式退出持续生效及诊断失败清理。每项设有 15 或 20 秒截止时间。原始 18 份报告涉及 16 场战斗、4 个角色，未重放整场，也没有可见 Steam 或低内存宿主性能结论。
 
 ## PR #203 的机制合同
 
-金币、最大生命回复与遗物间接回复的贡献者证据见 [专题记录](performance/gold-max-hp-healing-20261003.md)。独立场景为 `GOLD-HEALING-MECHANISMS`、`MAX-HP-HEALING-CALLBACKS`、`FEED-MAX-HP-CAP`、`RELIC-MAX-HP-HEALING-BOUNDS` 和 `AXEBOT-JOSS-DEFERRED-FORK`，均从平台原生无人入口运行，使用 IRONCLAD、FUZZY_WURM_CRAWLER_WEAK、120 秒上限及实例清理。原作者结果与本轮合并验证分别记账。
+金币、最大生命回复与遗物间接回复分别检查回调、实际增量和回复上界。独立场景为 `GOLD-HEALING-MECHANISMS`、`MAX-HP-HEALING-CALLBACKS`、`FEED-MAX-HP-CAP`、`RELIC-MAX-HP-HEALING-BOUNDS` 和 `AXEBOT-JOSS-DEFERRED-FORK`，均从平台原生无人入口运行，使用 IRONCLAD、FUZZY_WURM_CRAWLER_WEAK、120 秒上限及实例清理。原作者结果与本轮合并验证分别记账。
 
 金币和回复合同同时传 `-EvidenceDirectory .local/validation/pr203/<场景>`（Bash：`--evidence-directory`），初始生命为 50/80。金纸合同还传 `-RelicsPath coverage/fixtures/regressions/axebot/axebot-joss-deferred-relics.json`（Bash：`--relics-path`）。搜索阶段顺序合同为 `KNOWN-HEALING-MEMBERS` 和 `KNOWN-HEALING-OPENING`，使用 SILENT；受影响的固定前缀合同使用 IRONCLAD，强制结束回合牌合同使用 REGENT。
 
@@ -129,7 +129,7 @@ pwsh -NoProfile -File tools\testing\run-unattended-test.ps1 -ScenarioId EFFECT-S
 
 ## 0.48.0 硬错误机制合同
 
-历史结果和复跑命令见[历史卷 22](archive/testing/volume-22.md)。
+`CALCULATED-GAMBLE-ORDERED-DISCARD` 检查弃牌顺序，`FROZEN-LIGHTNING-CHANNELS` 检查充能球生成。各场景在首次出现差异的机制或必要的跨回合边界停止。
 
 ## 社区批次 B013 回归夹具（2026-10-03，Refs #172）
 
@@ -176,11 +176,11 @@ L0：原生回复审计工具迁入tools/inspection后构建和真实DLL扫描�
 
 ## 性能研究分支
 
-既有组件、药水、魂枢及未达标原型的合同与历史结果见[历史卷18](archive/testing/volume-18.md)。PR #207最新上游整合、逐次ABBA、23根品质回归及NoGC波动/超时限制见[当前验收](performance/pr207-upstream-0494-integration-20261005.md)。
+PR #207 在 0.49.4 比较组件、药水与魂枢等路径，用 ABBA 顺序测量耗时并在 23 个根上复查质量。NoGC 波动和超时限制只适用于该批实验。现行预算与日志口径见[并行与热池](performance/ils-workers.md)。
 
 ## 手牌上限状态一致性（PR #224）
 
-原版根／Fork 合同与贡献者的动态上限及耗时证据见[历史卷21](archive/testing/volume-21.md#手牌上限状态一致性pr-224)。
+`HAND-LIMIT-ROOT-CONSISTENCY` 核对原版根和 Fork 的手牌上限。贡献者另在 0.48.1 用 BaseLib 的 `IMaxHandSizeModifier` 将上限从 13 调到 16 再调回 13，核对旧根与兄弟分支隔离、新根指纹区分和续用戳恢复。
 
 ## 多人实验体同预算对照
 
