@@ -9,7 +9,7 @@
 - 多人由 `Prediction/Multiplayer` 冻结各席位，`Search/Multiplayer` 处理联合动作和结束回合，`TeamNativeVerdict` 在隔离进程验证游戏胜利。只读 API 从 `Runtime/Multiplayer/TeamAdviceSession` 读取本机结果，采纳队友建议时，先按根和完整动作匹配本机回执；无匹配时，本机隔离重放。更换根、药水指令或采纳对象后重新核对。分享包只传建议。
 - `Runtime/NextBattle/MapDecisionCapture.cs` 在读档完成、`RunManager.NetService` 已就绪后捕获单人的可走地图出口或可选休息的营火。`NextBattleSimulation` 在独立进程重建该休息点选项，提交原生 HEAL，再按可达地图出口分支。遇到需要选择的奖励会产生相应条件。
 
-- `Search/PotionConservation.cs` 比较省药前后的完整终局。单人 ILS 和团队搜索在独立分支去掉一瓶智能药，再按原动作重放。
+- `Search/PotionConservation.cs` 比较省药前后的完整终局。单人 ILS 和团队搜索在独立分支去掉一瓶智能药，再按原动作重放。单人 `Search/CombatBeamSolver.IlsPolish.cs` 还会在余费回合结束前补打至多三步。每组进程内通道合计最多 6,144 次转移，所有重启共用配额。多路搜索先预留一次补打和严格重放的额度，此后按普通搜索转移数的八分之一逐步开放，补打自身不增加额度。只有完整重放一致且 `WinCost` 严格改善才替换原胜路。
 - `Search/HopperTheftForecast.cs` 保存被偷实体牌及其归属，`Runtime/HopperForecastSession.cs` 从稳定根分别取得实际偷牌和立即结束回合的结果。战斗面板读取这些结果及同根推荐路线。局外 `UI/MapGrowthPanel.cs` 复用成长设置。
 - 单人由 `CombatBeamSolver.IlsObjective` 保存并比较保牌和放跑两类胜路，跨 worker 通过 `WorkerPortfolio` 重放；多人由 `Search/Multiplayer/TeamHopperRoutes.cs` 保留同一存活人数下的两类见证，`Runtime/Multiplayer/TeamHopperVerification.cs` 复核动作、掉血和失牌。
 
@@ -27,7 +27,7 @@
 
 单人与多人共享 `Search/SearchLaneBudget.cs`。主路至少持有一半预算，辅助通道先取探测份额，余量按最近通过独立重放的改进分片发放，分片后权重衰减。每路归还未使用额度一次。单人计展开节点，多人计联合转移。每次搜索都有共同的墙钟截止时间。单人每 150 毫秒或 1,024 次转移统计一片。新开局指纹只影响配额，不参与状态剪枝。保命与省药路按角色使用同一份快照上的两个原始网络输出。省药复核只重放指定动作，每步重新核对合法目标和选牌凭证。
 
-`WorkerPortfolio` 与 `TeamWorkerPortfolio` 调度跨进程搜索，录像异步准备。`WorkerActivity` 按请求分别统计进程内转移、热池复用和子进程的六个阶段（请求、准入、启动进程、恢复根、启动搜索、完成）。子进程按请求 ID 回报 `ROOT`、`SEARCH` 和 `DONE`。`WorkerProcess` 选择单次进程或 `WarmWorkerPool`。热池按请求占用 CPU，按存活进程计 RSS。`WorkerMemoryBudget` 把启动预留、恢复后的常驻内存和增长余量计入同一游戏实例的 8 GB 水位。单人及团队搜索经 `WorkerFrame` 收发限长帧，守护进程在清空上一局、行动和回调后才发布完成帧。空闲超时、内存越界、取消、异常、父进程退出和引擎退出触发回收。下一战预览和原生胜负复核使用一次性进程。各项指标见[并行搜索与 Worker](performance/ils-workers.md)。
+`WorkerPortfolio` 与 `TeamWorkerPortfolio` 调度跨进程搜索，录像异步准备。`WorkerActivity` 按请求分别统计进程内转移、热池复用和子进程的六个阶段（请求、准入、启动进程、恢复根、启动搜索、完成）。主路在退出时用请求账本结算一次，取消时也保留已完成的工作。子进程按请求 ID 回报 `ROOT`、`SEARCH`、累计 `PROGRESS` 和 `DONE`。进度用于诊断，只有最终回执才能退还未用配额。`WorkerProcess` 选择单次进程或 `WarmWorkerPool`。热池按请求占用 CPU，按存活进程计 RSS。`WorkerMemoryBudget` 把启动预留、恢复后的常驻内存和增长余量计入同一游戏实例的 8 GB 水位。单人及团队搜索经 `WorkerFrame` 收发限长帧，守护进程在清空上一局、行动和回调后才发布完成帧。空闲超时、内存越界、取消、异常、父进程退出和引擎退出触发回收。下一战预览和原生胜负复核使用一次性进程。各项指标见[并行搜索与 Worker](performance/ils-workers.md)。
 
 2–4 人团队建议由 `TeamAdviceSession` 管理。`TeamAdviceSession.Sharing` 优先分享完整路线，超出大小限制时尝试分享能独立核验的首个阶段。`TeamAdviceTransport` 负责房间发现、Steam 返回码和收包校验。`SteamHostConnectionScopePatch` 按游戏监听套接字或已接入的连接句柄筛选原生主机事件。`SolverOverlay.TeamAdvice` 将经复核的本机和队友建议投影到正式战斗主窗的路线区，设置、药水、窗口位置及快捷键沿用单人 HUD。多人可分别计算、分享、采纳建议和开启本席自动。药水页按持药者和实体药槽编辑，由 `TeamAdviceSession.Potions` 在本机战斗会话保管原瓶身份，计算时只传递席位、槽号、药水 ID 和策略。
 
@@ -41,9 +41,17 @@
 
 单人和多人共用 `CombatBeamSolver.StartPlayerSide`。普通回合冻结友方全员，额外回合只取获准玩家，选牌续跑和抽牌前缀沿用冻结名单。单人续用戳与团队决策根复用 `ContinuationStamp.AppendPowers`、`FoolStateSupport.AppendState` 和 `SimulatedCombatState.AppendMove`。分享协议 v4 同时隔离发现键、通道与包版本。所有团队结算出口经 `TeamRoundTransition.ValidateSettledBoundary` 检查。
 
-`Search/Acceleration/CandidatePressure` 持有八档压力的标量和 SIMD 公式。团队按每档最低生存余量评分，来伤取父节点模拟结束回合时的格挡前攻击量。`CombatValueFeatures` 从影子状态提取 64 维特征，`CombatValueNetwork` 输出固定预算的获胜 logit 和胜局战略代价（战损与药水按 40 HP 归一）。`CombatValueGuidance` 用于保命、省药辅助路排序及开局跨回合结算后的比较。权重与着色器接口固定，评分不进入状态键、证明和最终胜路比较。
+`Search/Acceleration/CandidatePressure` 持有八档压力的标量和 SIMD 公式。团队按每档最低生存余量评分，来伤取父节点模拟结束回合时的格挡前攻击量。`CombatValueFeatures` 从影子状态提取 64 维特征，分别描述生存、资源、敌人阶段、延迟伤害、牌库循环、成长、药水和保留窗口，`CombatValueNetwork` 输出固定预算的获胜 logit 和胜局战略代价（战损与药水按 40 HP 归一）。`CombatValueGuidance` 用于保命、省药辅助路排序及开局跨回合结算后的比较。权重与着色器接口固定，评分不进入状态键、证明和最终胜路比较。
 
-`CombatBeamSolver.PolicyExpansion` 只在单人辅助路的 ILS 展开中使用。父状态的 40 维投影由同父动作共享，`CombatPolicyFeatures` 读取合法动作、已算费用与目标，`CombatPolicyNetwork` 在 Fork 前以 CPU SIMD 计算动作先验。揭示后才读取选牌结果。`CombatPolicyGuidance` 管理重访宽度、保护动作和对排序的加分。保命与探索通道按重访次数拓宽，省药通道从首次访问起完整展开并保留先验评分，不分配访问表。访问记录只决定宽度，未完整展开的父节点不得写入前缀树或回合出边表。主路、禁药探测、严格增量核验与精确证明保留完整展开。
+`CombatBeamSolver.PolicyExpansion` 只在单人辅助路的 ILS 展开中使用。父状态从八组特征中选取 40 维，同父动作共享首层投影，`CombatPolicyFeatures` 读取合法动作、已算费用与目标，`CombatPolicyNetwork` 在 Fork 前以 CPU SIMD 计算动作先验。任意非空批次都计算先验，六个动作起才允许缩减首访宽度。揭示后对同一动作的选牌结果计算相对最佳选项的分差，增加组合数不会提高父动作先验。`CombatPolicyGuidance` 管理重访宽度、保护动作和对排序的加分。保命与探索通道按重访次数拓宽，省药通道从首次访问起完整展开并保留先验评分，不分配访问表。访问记录只决定宽度，未完整展开的父节点不得写入前缀树或回合出边表。主路、禁药探测、严格增量核验与精确证明保留完整展开。
+
+`CardChoiceSupport.Ranking` 在安全的手动选牌暂停点复用公共前缀。`CombatChoiceFeatures` 用当时的影子手牌、费用与可选牌提取 12 维需求、12 维所选牌价值及 8 维选后估计。`CombatChoiceNetwork` 在分叉前用 CPU SIMD 计算 32 → 16 → 1，`CombatChoiceGuidance` 将有界分数叠加到留牌、滤牌和回洗排序。后继真实抽牌只进入训练标签，不作为选牌网络输入。保命与探索通道从 4 个拓宽至 8、16 和完整列表。单张置顶、取回与生成选牌始终完整展开，先按可见牌评分，再在同一动作内用相对最佳回答的分差排序。分数按令牌列表的引用暂存，每次展开具体动作后清空。部分展开不会成为证明。
+
+`IlsFailureFrontier` 只存放当前搜索内可严格重放的阵亡路线，分别按存活时间、敌方剩余有效生命和死亡前成长潜力保留非支配代表。换起点时清空。胜负和已发布路线的比较仍使用原始结算。
+
+单人扰动在切点内依次抽取行动类别、具体动作和目标、选牌组合。保命通道遇到多种弃牌组合时给每个切点等概率。探索通道在补全路线时分别扰动同一动作的各个选项。若有 n 个选项，独立均匀抽样的最大值为 m，将整组平移到最大值为 mⁿ，保持组内分差，同时让各组最高随机分遵循相同分布。
+
+`Search/CardChoiceSupport.Discard.cs` 比较同一弃牌动作结算后的留牌、重抽距离和弃牌触发收益。`Search/IlsDamageWindow.cs` 把延迟伤害与结束回合后的已兑现伤害对齐到相同窗口。投影只用于排序，不参与胜负、剪枝或等价状态证明。
 
 `Runtime/Acceleration/HardwareAcceleration` 分别测量压力和价值网络在 512、2,048 项时的端到端耗时。自动模式只在对应档位 GPU 更快时派发至少 512 项的批次。价值网络允许合并多路请求，单个请求至少 128 项。`PressureDeviceSession` 的专用线程持有设备、任务副本和权重缓冲，搜索端只消费有效代次内未过期的结果。队列满、超时或设备不可用时由 CPU 完成评分。
 
@@ -57,7 +65,7 @@
 | --- | --- |
 | `src/Runtime/Entry.cs` | 初始化、战斗生命周期接线 |
 | `src/Runtime/Acceleration/` | 宿主注入评分后端。设备线程独占 Local RenderingDevice、管线、常驻权重与缓冲，按代际、截止时间和模式合并已就绪的推理任务。 |
-| `src/Search/Acceleration/` | 压力评分、特征提取、价值网络和 CPU 推理。独立 Worker 使用 CPU。 |
+| `src/Search/Acceleration/` | 压力评分、特征提取、价值、动作与选牌网络及 CPU 推理。独立 Worker 使用 CPU。 |
 | `src/Runtime/SearchWorkers/` | 冻结战斗根、管理跨请求 CPU 许可与子进程 RSS、调度同根后台优化并回放胜路 |
 | `CombatSolver.Workers/CombatSolver.SearchWorker.dll` | 单独安装的 .NET 9 程序，负责恢复原生局面、搜索和复核。未安装时仍可使用进程内搜索。 |
 | `SolverController.cs` | 主线程请求、结果接收、续用、部署和自动执行 |
@@ -99,7 +107,7 @@ token 在发布取消源前捕获，后台不再访问可能已释放的源的 `
 | `SearchPassContext` / `SearchPassResult` | 单轮冻结输入及返回合同 |
 | `CombatBeamSolver.IlsSearch` / `IlsPrefixTree` / `IlsBounds` | 正式搜索的自适应纯 ILS、精确前缀复用与可证明的停止条件。由 CombatSearchCoordinator 单次调度 |
 | `CombatBeamSolver.IlsJoint` / `AdaptiveIlsSchedule` / `CardChoiceSupport.Topdeck` | 同回合连续动作、早期发育参考与控顶排序。跨阶段优先级只影响探索顺序 |
-| `CombatBeamSolver.OpeningMacros` 及其 `Ranking` / `IlsOpeningPool` | 同一请求内分享首回合已结算到下一次可操作时点的不可变动作凭证。接收方逐步重放并核对状态与资源 |
+| `CombatBeamSolver.OpeningMacros` 及其 `Ranking` / `IlsOpeningPool` | 按防守、成长、过牌和节奏分层发布 T2–T5 可操作开局。进程内分享不可变动作凭证，子进程可接收一条 T2–T4 前缀。接收方核对状态键、续用信息与资源 |
 | `CombatBeamSolver.TurnBoundary` / `SimulatedCombatState.TurnBoundary` / `PredictionStateStore.Boundary` | 单路回合出边缓存与分支检查点。严格比较后在当前父链重建出边，检查点只按前缀身份命中。两者均不构成残局证明 |
 | `CombatBeamSolver.TurnSearch` / `TurnEnumeration` / `TurnFrontier` / `TurnBellman` | 纯 ILS 的离线回合实验，管理 DFS 游标、物理动作覆盖、分型候补与终局回传 |
 | `CombatBeamSolver.PvsSearch` / `PvsWindowSearch` | 离线逐动作加深、前一层主变例排序、期望与探测窗口 |

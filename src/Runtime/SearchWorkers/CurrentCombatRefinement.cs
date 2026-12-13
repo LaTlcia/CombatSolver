@@ -5,6 +5,27 @@ namespace CombatSolver;
 // The foreground session and its result screen have separate lifetimes. Refinement owns no game actions.
 internal sealed class CurrentCombatRefinement
 {
+    // Scheduling only. Missing healing/growth proofs still permit future
+    // improvements. Count completed slices, not each publication of the same seed.
+    internal sealed class Backoff(int turn, int hpLost, int bottlesUsed)
+    {
+        private int _equal;
+        internal int DelayMs(WinCost? retained, bool first)
+        {
+            bool cleanFinish = retained is { } win && win.KillTurn == turn &&
+                win.Loss == hpLost && win.Potions == bottlesUsed;
+            if (!cleanFinish && _equal < 3) return first ? 0 : 100;
+            int step = cleanFinish ? 4 + _equal : _equal - 3;
+            return 500 << Math.Min(step, 5); // 0.5–16 s, or 8–16 s on a clean immediate kill.
+        }
+
+        internal void Observe(WinCost? retained, WinCost? candidate, bool improved)
+        {
+            _equal = !improved && retained is { } best && candidate is { } next && next.CompareTo(best) == 0
+                ? Math.Min(_equal + 1, 8) : 0;
+        }
+    }
+
     private static CurrentCombatRefinement? _active;
     private static (string Scope, SearchSeedSequence Seeds)? _lastSeeds;
     private static Task _retiring = Task.CompletedTask;
@@ -225,6 +246,8 @@ internal sealed class CurrentCombatRefinement
             int sliceMs = Math.Min(requestMs, 5000);
             SolverResult bestResult = result;
             WinCost? best = result.CompleteVictoryCost;
+            var backoff = new Backoff(_root.StartTurnNumber, result.BattleHpLostSoFar, result.BattlePotionsUsedSoFar);
+            bool first = true;
 
             while (!deadline.IsCancellationRequested && SolverSettings.Current.BackgroundMode == mode)
             {
@@ -234,6 +257,11 @@ internal sealed class CurrentCombatRefinement
                     break;
                 }
                 if (mode == BackgroundSearchMode.RemainingBudget && _remainingNodes <= 0) break;
+                int delayMs = backoff.DelayMs(best, first);
+                first = false;
+                if (delayMs > 100)
+                    _policy.Diagnostics.Info($"[CombatSolver/Background] idle_ms={delayMs} turn={_root.StartTurnNumber}");
+                if (delayMs > 0) await Task.Delay(delayMs, deadline.Token).ConfigureAwait(false);
                 var lease = await SearchWorkScheduler.AcquireAsync(SearchWorkKind.RefineCurrentCombat, deadline.Token).ConfigureAwait(false);
                 try
                 {
@@ -248,6 +276,7 @@ internal sealed class CurrentCombatRefinement
                     var policy = _policy with { MemoryPressureSignal = new(),
                         Profile = _policy.Profile with { MaxExpandedNodes = nodes }, BudgetOverrideMilliseconds = timeMs };
                     using var gc = (SearchGcScope)SearchGcPolicy.EnterSearchScope(false, _gcBudgetBytes, policy.MemoryPressureSignal, lease.Token);
+                    var before = bestResult;
                     var candidate = WorkerPortfolio.SolveAllocated(_origin, SolverSettings.SearchThreadLimit - 1,
                         _root, _names, _damage, policy, lease.Token, update =>
                         {
@@ -256,6 +285,7 @@ internal sealed class CurrentCombatRefinement
                         }, gc, refining: true);
                     _remainingNodes -= candidate.TotalExpandedNodes + candidate.UnreportedWorkerNodeQuota;
                     Offer(candidate);
+                    backoff.Observe(best, candidate.CompleteVictoryCost, !ReferenceEquals(before, bestResult));
                     if (WinCost.PolicyOptimal(best))
                     {
                         _policy.Diagnostics.Info($"[CombatSolver/Background] stop=policy_optimal_reached cost={best}");
@@ -271,8 +301,6 @@ internal sealed class CurrentCombatRefinement
                     if (deadline.IsCancellationRequested || mode == BackgroundSearchMode.RemainingBudget) break;
                 }
                 finally { lease.Dispose(); }
-                // A trivial deterministic neighbourhood can finish in a fraction of a millisecond.
-                await Task.Delay(100, deadline.Token).ConfigureAwait(false);
             }
 
             void Offer(SolverResult candidate)

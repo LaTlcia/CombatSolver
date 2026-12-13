@@ -6,6 +6,71 @@ internal sealed partial class CombatBeamSolver
         => node.Snapshot.AllEnemiesDead && !node.Snapshot.PlayerDead
             && !node.Snapshot.HasRisk && node.BoundaryReason == SearchBoundaryReason.None;
 
+    // BuildTrajectoryChildren emits the complete choice subtree of one descriptor
+    // contiguously, in play/potion/pass order. Each level samples only distinct
+    // eligible groups, even after an earlier draw removed a sibling from the bag.
+    private struct IlsActionDraw
+    {
+        private int families, descriptors;
+        private PlanAction? previous;
+        private bool takeFamily, takeDescriptor;
+        internal int SelectedChoices { get; private set; }
+
+        internal bool Consider(PlanAction move, Random random)
+        {
+            if (previous == null || move.Kind != previous.Kind)
+            {
+                takeFamily = ++families == 1 || random.Next(families) == 0;
+                descriptors = 0;
+            }
+            if (takeFamily && (descriptors == 0 || !SameIlsDescriptor(move, previous!)))
+            {
+                takeDescriptor = ++descriptors == 1 || random.Next(descriptors) == 0;
+                if (takeDescriptor) SelectedChoices = 0;
+            }
+            previous = move;
+            return takeFamily && takeDescriptor && (++SelectedChoices == 1 || random.Next(SelectedChoices) == 0);
+        }
+    }
+
+    private static SearchNode? SampleIlsAlternative(List<SearchNode> children, PlanAction? excluded, Random random)
+    {
+        IlsActionDraw draw = default;
+        SearchNode? selected = null;
+        foreach (var child in children)
+            if (!SameIlsMove(child.Action, excluded) && draw.Consider(child.Action!, random))
+                selected = child;
+        return selected;
+    }
+
+    private void CaptureDiscardRegrets(List<SearchNode> children)
+    {
+        for (int start = 0; start < children.Count; start++)
+        {
+            var descriptor = children[start].Action!;
+            if (!CardChoiceSupport.SelectsDiscard(descriptor)) continue;
+            int end = start + 1;
+            while (end < children.Count && SameIlsDescriptor(descriptor, children[end].Action!)) end++;
+            if (end == start + 1) continue;
+            float best = float.NegativeInfinity;
+            for (int i = start; i < end; i++)
+            {
+                var node = children[i];
+                if (node.IsTerminal || node.HasPredictionRisk || node.Turn != descriptor.Turn) continue;
+                var retained = CardChoiceSupport.RetainedAfterDiscard(node.Snapshot.Simulator, _player);
+                node.Snapshot.TacticalChoicePrior = retained;
+                best = Math.Max(best, retained);
+            }
+            for (int i = start; i < end; i++)
+            {
+                var node = children[i];
+                if (node.IsTerminal || node.HasPredictionRisk || node.Turn != descriptor.Turn) continue;
+                node.Snapshot.TacticalChoicePrior = Math.Max(-20f, .5f * (node.Snapshot.TacticalChoicePrior - best));
+            }
+            start = end - 1;
+        }
+    }
+
     private double TrajectoryCost(SearchNode node)
     {
         SimulationSnapshot s = node.Snapshot;
@@ -31,7 +96,20 @@ internal sealed partial class CombatBeamSolver
         _run.Expanded++;
         using ExpansionBatch batch = RentExpansionBatch();
         if (prior != null)
-            prior.Expand(this, parent, batch, allowOptionalPotions);
+        {
+            prior.Partial = false;
+            // The scope ends before scoring, strict verification or a proof can
+            // revisit this parent. Setup choices never enter this path.
+            var previous = _choiceExpansion;
+            _choiceExpansion = prior.SampleChoices(parent, allowOptionalPotions) ? prior : null;
+            try
+            {
+                float endTurn = prior.Expand(this, parent, batch, allowOptionalPotions);
+                GenerateRawEndTurnCandidates(parent, batch, publishBaselines: false);
+                foreach (var pass in batch.EndTurns) pass.Snapshot.ActionPrior = endTurn;
+            }
+            finally { _choiceExpansion = previous; }
+        }
         else
         {
             var plan = new ExpansionPlan(parent, CardNameFirst: true);
@@ -40,8 +118,8 @@ internal sealed partial class CombatBeamSolver
                     batch: batch, allowPendingChoiceDeferral: false);
             if (allowOptionalPotions || _potionStrategy.HasForcedDirectives)
                 GenerateRawPotionCandidates(parent, batch, allowOptionalPotions);
+            GenerateRawEndTurnCandidates(parent, batch, publishBaselines: false);
         }
-        GenerateRawEndTurnCandidates(parent, batch, publishBaselines: false);
 
         List<SearchNode> children = new(batch.Cards.Count + batch.Potions.Count + batch.EndTurns.Count);
         foreach (RawCardCandidate card in batch.Cards)
@@ -52,6 +130,7 @@ internal sealed partial class CombatBeamSolver
         int transferred = 0;
         try
         {
+            CaptureDiscardRegrets(children);
             while (transferred < children.Count)
             {
                 SearchNode child = children[transferred];

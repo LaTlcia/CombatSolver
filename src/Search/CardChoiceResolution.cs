@@ -32,13 +32,13 @@ internal static partial class CardChoiceSupport
         {
             CombatPredictionCardGenerationOptionsEntry entry = simulator.History.FindLatestCardGenerationOptions(playedCard)
                 ?? throw new InvalidOperationException($"卡牌 {playedCard.Preview.Id.Entry} 缺少生成选项。");
-            selected = choice.Cards.Select(token => Find(entry.Options, token)).ToList();
+            selected = ResolveTokens(entry.Options, choice.Cards);
         }
         else
         {
             SimCardPile pile = owner.GetCardPile(choice.SourcePile)
                 ?? throw new InvalidOperationException($"找不到模拟牌堆 {choice.SourcePile}。");
-            selected = choice.Cards.Select(token => Find(pile.Cards, token)).ToList();
+            selected = ResolveTokens(pile.Cards, choice.Cards);
         }
 
         switch (choice.Effect)

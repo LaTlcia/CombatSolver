@@ -48,6 +48,8 @@ internal static class WarmWorkerPool
                 if (candidate.Owner != null) continue;
                 if (candidate.Reusable(Environment.TickCount64))
                 {
+                    if (request.Payload is WorkerRequest { AvoidProcessId: > 0 } other &&
+                        candidate.Process.Id == other.AvoidProcessId) continue;
                     slot = candidate;
                     break;
                 }
@@ -55,6 +57,11 @@ internal static class WarmWorkerPool
             }
             if (slot == null)
             {
+                if (request.Payload is WorkerRequest { WarmOnly: true })
+                {
+                    request.Trace?.Fail("warm_slot_unavailable");
+                    return false;
+                }
                 slot = new Slot();
                 if (!slot.Reserve())
                 {
@@ -263,7 +270,7 @@ internal static class WarmWorkerPool
         {
             var token = cancellation.Token;
             bool returned = false;
-            Task<(long Nodes, long Transitions)>? exchange = null;
+            Task<(long Nodes, long Transitions, long AllocatedBytes)>? exchange = null;
             try
             {
                 token.ThrowIfCancellationRequested();
@@ -287,9 +294,9 @@ internal static class WarmWorkerPool
                 }
                 var result = await exchange.ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
-                Interlocked.Exchange(ref nodes, result.Nodes);
+                request.Trace?.Report(result.Nodes, result.Transitions, final: true, allocatedBytes: result.AllocatedBytes);
                 Interlocked.Exchange(ref transitions, result.Transitions);
-                request.Trace?.Report(result.Transitions);
+                Interlocked.Exchange(ref nodes, result.Nodes);
                 request.Trace?.Advance(WorkerStage.Completed);
                 lock (Gate)
                 {
@@ -341,7 +348,7 @@ internal static class WarmWorkerPool
             }
         }
 
-        private async Task<(long Nodes, long Transitions)> ExchangeAsync(CancellationToken token)
+        private async Task<(long Nodes, long Transitions, long AllocatedBytes)> ExchangeAsync(CancellationToken token)
         {
             Guid id = request.RequestId;
             byte[] payload = JsonSerializer.SerializeToUtf8Bytes(request.Payload, request.Payload.GetType());
@@ -367,16 +374,15 @@ internal static class WarmWorkerPool
                 }
                 else if (stage == WorkerStage.SearchStarted && control == $"WIN {id}")
                 {
+                    request.RequirePrefixReceipt();
                     offer(frame.Payload);
                 }
-                else if (stage == WorkerStage.SearchStarted && control.StartsWith($"DONE {id} ", StringComparison.Ordinal) &&
-                    control.Split(' ') is [_, _, var expanded, var total] &&
-                    long.TryParse(expanded, NumberStyles.None, CultureInfo.InvariantCulture, out long count) &&
-                    count <= request.Nodes && long.TryParse(total, NumberStyles.None, CultureInfo.InvariantCulture, out long work) &&
-                    (request.Payload is not TeamWorkerRequest || work == count))
-                {
-                    return (count, work);
-                }
+                else if (stage == WorkerStage.SearchStarted && control.StartsWith("PROGRESS ", StringComparison.Ordinal))
+                    request.Progress(control);
+                else if (stage == WorkerStage.SearchStarted && control.StartsWith("PREFIX ", StringComparison.Ordinal))
+                    request.AcknowledgePrefix(control);
+                else if (stage == WorkerStage.SearchStarted && control.StartsWith("DONE ", StringComparison.Ordinal))
+                    return request.ReadCounts(control, "DONE");
                 else if (stage == WorkerStage.ProcessStarted && request.Payload is TeamWorkerRequest &&
                     control.StartsWith($"BOUNDARY {id} team_root_unreached ", StringComparison.Ordinal))
                 {

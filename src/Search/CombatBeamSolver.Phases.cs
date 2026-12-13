@@ -1134,7 +1134,7 @@ internal sealed partial class CombatBeamSolver
                 currentBestResult,
                 currentTurnPreview,
                 speculativeRoutePreview,
-                routeAdoptionSeed));
+                routeAdoptionSeed) { TransitionCount = _run.TransitionCount });
         }
 
         PublishProgress(_startTurnNumber, 0, 0, 1, 0, "初始化", force: true);

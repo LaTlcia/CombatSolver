@@ -827,7 +827,8 @@ internal static class PlayerTurnSetupCoordinator
             $"known_native_healing_policy={capturedRoot.UsesKnownNativeHealingPolicy} " +
             $"strategic_hp_recovery_bound_reason={capturedRoot.HealingBoundCertificationReason} " +
             $"strategic_hp_recovery_bound_source={Uri.EscapeDataString(capturedRoot.HealingBoundCertificationSourceId ?? "-")} " +
-            $"strategic_hp_recovery_bound_postcombat_heal_hp={(capturedRoot.HasOnlyPostCombatHealing ? Math.Max(0, capturedRoot.PostCombatRelicHeal.UnconditionalHeal).ToString() : "unbounded")}");
+            $"strategic_hp_recovery_bound_postcombat_heal_hp={(capturedRoot.HasOnlyPostCombatHealing ? Math.Max(0, capturedRoot.PostCombatRelicHeal.UnconditionalHeal).ToString() : "unbounded")}" +
+            PredictionRitsuHealingAudit.DescribeHealingPatches(capturedRoot.HealingBoundCertificationSourceId));
         if (replayChoices != null)
         {
             SolverController.ShowTurnSetupContinuationPreview(

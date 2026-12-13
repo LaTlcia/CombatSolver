@@ -1,4 +1,5 @@
 using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Commands;
 
 namespace CombatSolver;
 
@@ -8,6 +9,21 @@ internal sealed partial class UnattendedTestRunner
     // power until the potion has resolved. Re-expand and replay each block size.
     private async Task AssertIlsJointContractAsync(CombatState combat)
     {
+        var frontier = new IlsFailureFrontier<object>();
+        object survival = new(), tempo = new(), engine = new(), better = new();
+        frontier.Offer(new(9, 71, 6, 0), survival);
+        frontier.Offer(new(7, 9, 3, 0), tempo);
+        frontier.Offer(new(8, 38, 35, 0), engine);
+        frontier.Offer(new(6, 40, 30, 0), new());
+        if (frontier.Alternate(survival) != tempo || frontier.Alternate(survival) != engine)
+            throw new InvalidOperationException("A short, strong failed trajectory was lost.");
+        frontier.Offer(new(9, 9, 35, 0), better);
+        if (frontier.Alternate(better) != null)
+            throw new InvalidOperationException("Dominated failure survived the new incumbent.");
+        frontier.Reset();
+        if (frontier.Alternate(engine) != null)
+            throw new InvalidOperationException("Stale failure crossed a restart.");
+        _completedChecks.Add("Joint:ParetoSurvivalResidualEngine:Domination:Reset");
         var order = new AdaptiveIlsSchedule.RepairOrder(79, true);
         var seen = new HashSet<(int, int)>();
         var random = new Random(13);
@@ -62,17 +78,113 @@ internal sealed partial class UnattendedTestRunner
         InjectPotionForTest(player, "DISTILLED_CHAOS");
         var forcedRoot = CombatRootSnapshot.Capture(combat);
         var forcedNames = SolverDisplayNames.Capture(combat);
+        var teacherRoot = TeamNativePotionBranch.Capture(combat);
         await Task.Run(() => new CombatBeamSolver(forcedRoot, forcedNames, damage, policy, CancellationToken.None)
-            .VerifyForcedPotionBoundaryForTesting());
+            .VerifyForcedPotionBoundaryForTesting(teacherRoot));
         if (ContinuationStamp.CaptureLive(combat).StateText != forcedRoot.ContinuationStamp.StateText)
             throw new InvalidOperationException("Autoplay potion changed the live combat.");
-        _completedChecks.Add("Joint:DistilledChaos:VoidForm:TurnAdvanced:DirectedReplay:FullReplay");
+        _completedChecks.Add("Joint:DistilledChaos:VoidForm:TurnAdvanced:DirectedReplay:FullReplay:SingleSeatFork");
+
+        // A redundant bottle and an immediate pass offer a legal but slow
+        // T2 kill. Neither of the first two extra attacks kills by itself.
+        await ClearOrderedEffectFixtureAsync(combat, player);
+        foreach (var item in player.Potions.ToArray()) item.Discard();
+        InjectPotionForTest(player, "ENERGY_POTION");
+        for (int i = 0; i < 3; i++)
+            await InjectCardAsync(combat, player, new() { CardId = "STRIKE_IRONCLAD", Pile = "Hand" });
+        await InjectCardAsync(combat, player, new() { CardId = "BLUDGEON", Pile = "Draw" });
+        await CreatureCmd.SetCurrentHp(combat.Enemies.Single(), 17);
+        SetEnergy(player, 3);
+        var polishRoot = CombatRootSnapshot.Capture(combat);
+        var polishNames = SolverDisplayNames.Capture(combat);
+        var polishPolicy = policy with { Ils = CombatSearchCoordinator.AdaptiveIls };
+        await Task.Run(() => new CombatBeamSolver(polishRoot, polishNames, damage, polishPolicy, CancellationToken.None)
+            .VerifyVictoryPolishForTesting());
+        if (ContinuationStamp.CaptureLive(combat).StateText != polishRoot.ContinuationStamp.StateText)
+            throw new InvalidOperationException("Victory polish changed the live combat.");
+        _completedChecks.Add("Joint:InsertThree:OmitPotion:StrictReplay:WorkLimit");
     }
 }
 
 internal sealed partial class CombatBeamSolver
 {
-    internal void VerifyForcedPotionBoundaryForTesting()
+    internal SearchNode PolishVictoryForTesting(IReadOnlyList<PlanAction> actions, out string summary)
+    {
+        var node = CreateOpeningSearchSeed(Replay([]));
+        try
+        {
+            foreach (var action in actions)
+            {
+                var next = ReplayOmissionStep(node, action)
+                    ?? throw new InvalidOperationException($"Invalid polish input at #{node.ActionCount + 1} "
+                        + $"T{action.Turn} {action.Kind} {action.CardId}{action.PotionId}.");
+                node.Snapshot.ReleaseSimulator();
+                node = next;
+            }
+            if (!EligibleLossWin(node)) throw new InvalidOperationException("Polish input must be a legal winning route.");
+        }
+        finally { node.Snapshot.ReleaseSimulator(); }
+        return PolishVictoryForTesting(node, out summary);
+    }
+
+    internal SearchNode PolishVictoryForTesting(SearchNode win, out string summary)
+    {
+        var track = new IlsPolishTrack();
+        var best = win;
+        long start = _simulatedActionWork!.Total;
+        track.Review(this, win, () => false, _ => true, _ => { }, candidate =>
+        {
+            if (LossWinCost(candidate).CompareTo(LossWinCost(best)) >= 0)
+                throw new InvalidOperationException("Victory polish published a non-improvement.");
+            best = candidate;
+        });
+        if (track.Transitions != _simulatedActionWork.Total - start || track.Transitions > IlsPolishTrack.Limit)
+            throw new InvalidOperationException("Victory polish work accounting mismatch.");
+        summary = track.Summary;
+        return best;
+    }
+
+    internal void VerifyVictoryPolishForTesting()
+    {
+        var shared = new IlsPolishTrack(4);
+        if (shared.Available(1_600, 50) != 200 || shared.Available(0, 50) != 106)
+            throw new InvalidOperationException("First victory can starve the opening search.");
+        shared.Transitions = 200;
+        if (shared.Available(1_800, 50) != 0 || shared.Available(80_000, 50) != IlsPolishTrack.Limit / 4 - 200)
+            throw new InvalidOperationException("Review work must not earn a new review allowance.");
+        var original = CreateOpeningSearchSeed(Replay([]));
+        try
+        {
+            Advance(PreparePotionActions(original).Single().Action);
+            Advance(new(PlanActionKind.EndTurn, original.Turn));
+            Advance(PrepareCardActions(original).First(a => a.Action.CardId == "BLUDGEON").Action);
+            if (!EligibleLossWin(original) || original.PotionCount != 1)
+                throw new InvalidOperationException("Missing test victory with a potion.");
+        }
+        finally { original.Snapshot.ReleaseSimulator(); }
+
+        var exhausted = new IlsPolishTrack { Transitions = IlsPolishTrack.Limit - 1 };
+        long start = _simulatedActionWork!.Total;
+        exhausted.Review(this, original, () => false, _ => true, _ => { },
+            _ => throw new InvalidOperationException("Spent an exhausted victory polish allowance."));
+        if (_simulatedActionWork.Total - start > 1 || exhausted.Transitions > IlsPolishTrack.Limit)
+            throw new InvalidOperationException("Victory polish exceeded the cross-restart work limit.");
+        var result = PolishVictoryForTesting(original, out string summary);
+        if (result.Actions.Count != 3 || result.Actions.Any(a => a.CardId != "STRIKE_IRONCLAD")
+            || result.PotionCount != 0 || result.Snapshot.CombatEndedTurn != _startTurnNumber
+            || result.Snapshot.HasSimulator)
+            throw new InvalidOperationException($"Failed to insert three attacks and omit the bottle. {summary}");
+
+        void Advance(PlanAction action)
+        {
+            var next = ReplayOmissionStep(original, action)
+                ?? throw new InvalidOperationException($"Invalid victory polish fixture step: {action.Kind}.");
+            original.Snapshot.ReleaseSimulator();
+            original = next;
+        }
+    }
+
+    internal void VerifyForcedPotionBoundaryForTesting(TeamNativePotionBranch teacherRoot)
     {
         var snapshot = Replay([]);
         SearchNode seed = new(null, 0, 0, 0, snapshot.Turn, SearchRouteTraits.None, 0, snapshot.Score,
@@ -92,6 +204,15 @@ internal sealed partial class CombatBeamSolver
             try
             {
                 AssertIncrementalEquivalent(action, [action], next.Snapshot, full);
+                // The single-seat teacher gets a phase flag without a team
+                // owner set. It must consume it before advancing and forking.
+                var teacher = teacherRoot.Successors(default).Single(s => s.Action.ItemId == action.PotionId).Branch;
+                var copy = teacher.ForkForProof();
+                if (!teacher.LastActionAdvancedPhase || copy.RoundNumber != teacherRoot.RoundNumber + 1 ||
+                    copy.WasReady(_player.NetId) || !copy.EndingPlayers().Contains(_player.NetId) ||
+                    ContinuationStamp.CapturePredicted(_player, copy.Simulator, full.Turn).StateText !=
+                        ContinuationStamp.CapturePredicted(_player, full.Simulator, full.Turn).StateText)
+                    throw new InvalidOperationException("Single-seat automatic end did not match the solo continuation.");
                 var direct = ReplayOmissionStep(seed, action)
                     ?? throw new InvalidOperationException("Directed replay rejected the forced potion turn.");
                 try

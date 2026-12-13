@@ -141,6 +141,45 @@ internal static class PredictionRitsuHealingAudit
         return PredictionRitsuCapabilityAudit.UsesDirectRegistry(runtime) ? LifecycleRejection() : null;
     }
 
+    // Called only while logging a freshly captured root. Keep the certificate
+    // rejection stable and never execute a patch to discover its owner.
+    internal static string DescribeHealingPatches(string? rejection)
+    {
+        if (rejection != "ritsu-heal-patch") return "";
+        List<string> entries = [];
+        Inspect(Heal);
+        foreach (var method in HealingMethods)
+        {
+            Inspect(method);
+            Inspect(method?.GetCustomAttribute<AsyncStateMachineAttribute>()?.StateMachineType.GetMethod("MoveNext", Instance));
+        }
+        return $" ritsu_heal_patches=[{string.Join(" | ", entries)}]";
+
+        void Inspect(MethodInfo? target)
+        {
+            if (target == null || Harmony.GetPatchInfo(target) is not { } patches) return;
+            bool allowed = target == Heal;
+            Add("Prefix", patches.Prefixes);
+            Add("Postfix", patches.Postfixes);
+            Add("Transpiler", patches.Transpilers);
+            Add("Finalizer", patches.Finalizers);
+            Add("InnerPrefix", patches.InnerPrefixes);
+            Add("InnerPostfix", patches.InnerPostfixes);
+
+            void Add(string kind, IEnumerable<Patch> group)
+            {
+                foreach (var patch in group)
+                {
+                    var hook = patch.PatchMethod;
+                    if (allowed && kind == "Prefix" && hook == Prefix) { allowed = false; continue; }
+                    entries.Add($"target={target.DeclaringType?.FullName}.{target.Name} kind={kind} " +
+                        $"owner={Uri.EscapeDataString(patch.owner)} assembly={hook.Module.Assembly.GetName().Name} " +
+                        $"patch={hook.DeclaringType?.FullName}.{hook.Name}");
+                }
+            }
+        }
+    }
+
     internal static void ValidateGlobalListeners()
     {
         foreach (var registry in Registries)

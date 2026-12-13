@@ -11,21 +11,13 @@ internal static class CombatCardOrdering
     internal static List<PredictedCard> StableShuffle(this List<PredictedCard> cards, Rng rng,
         CombatPredictionSimulator simulator)
     {
-        Dictionary<DynamicVarSet, string[]>? orderedNames = null;
-        cards.Sort((left, right) => Compare(simulator, left, right, ref orderedNames));
+        cards.Sort((left, right) => Compare(simulator, left, right));
         return cards.UnstableShuffle(rng);
-    }
-
-    internal static int Compare(CombatPredictionSimulator simulator, PredictedCard left, PredictedCard right)
-    {
-        Dictionary<DynamicVarSet, string[]>? orderedNames = null;
-        return Compare(simulator, left, right, ref orderedNames);
     }
 
     // CardModel.CompareTo uses full combat cost after ID, upgrade, enchantment and affliction.
     // Resolve that cost through the same branch hooks used by legal card plays.
-    private static int Compare(CombatPredictionSimulator simulator, PredictedCard left, PredictedCard right,
-        ref Dictionary<DynamicVarSet, string[]>? orderedNames)
+    internal static int Compare(CombatPredictionSimulator simulator, PredictedCard left, PredictedCard right)
     {
         if (ReferenceEquals(left, right)) return 0;
         CardModel a = left.Preview, b = right.Preview;
@@ -45,28 +37,19 @@ internal static class CombatCardOrdering
         if (result != 0) return result;
         DynamicVarSet variables = a.DynamicVars;
         if (variables.Count == 0) return 0;
-        if (variables.Count == 1)
+        // Only the lexicographically first *different* variable decides the
+        // comparison. Find it without allocating a sorted key list for every
+        // duplicated card in a projected shuffle.
+        string? first = null;
+        foreach (var variable in variables)
         {
-            foreach (var variable in variables)
-                if (b.DynamicVars.TryGetValue(variable.Key, out var value))
-                    return variable.Value.BaseValue.CompareTo(value.BaseValue);
-            return 0;
+            if (first != null && string.CompareOrdinal(variable.Key, first) >= 0) continue;
+            if (!b.DynamicVars.TryGetValue(variable.Key, out var other)) continue;
+            int difference = variable.Value.BaseValue.CompareTo(other.BaseValue);
+            if (difference == 0) continue;
+            first = variable.Key;
+            result = difference;
         }
-
-        // Only names are frozen within this one sort. Values and branch costs remain
-        // live to each comparison, and no model or variable set survives the call.
-        orderedNames ??= new(ReferenceEqualityComparer.Instance);
-        if (!orderedNames.TryGetValue(variables, out string[]? names))
-        {
-            names = variables.Keys.Order(StringComparer.Ordinal).ToArray();
-            orderedNames.Add(variables, names);
-        }
-        foreach (string name in names)
-        {
-            if (!b.DynamicVars.TryGetValue(name, out var value)) continue;
-            result = a.DynamicVars[name].BaseValue.CompareTo(value.BaseValue);
-            if (result != 0) return result;
-        }
-        return 0;
+        return result;
     }
 }

@@ -157,6 +157,12 @@ internal static class WorkerProcess
         session = null;
         var cpu = SearchWorkScheduler.TryAcquire(SearchWorkKind.RefineCurrentCombat, token);
         if (cpu == null) { trace?.Fail("cpu_unavailable"); return false; }
+        return StartReserved(request, cpu, onVictory, out session, trace);
+    }
+
+    internal static bool StartReserved(WorkerRequest request, SearchWorkLease cpu, Action<byte[]> onVictory,
+        out IWorkerSession? session, WorkerTrace? trace)
+    {
         return Start(new(request, request.RequestId, request.Nodes, request.TimeMs, trace), cpu, onVictory, out session);
     }
 
@@ -178,13 +184,54 @@ internal static class WorkerProcess
         out IWorkerSession? session) =>
         Start(new(request, request.RequestId, request.Nodes, request.TimeMs), cpu, onUpdate, out session);
 
-    internal sealed record ProcessWork(object Payload, Guid RequestId, int Nodes, int TimeMs, WorkerTrace? Trace = null);
+    internal sealed record ProcessWork(object Payload, Guid RequestId, int Nodes, int TimeMs, WorkerTrace? Trace = null)
+    {
+        // The frame reader is serialized per assignment. A prefix receipt
+        // belongs to one request, never to a PID or a recycled warm slot.
+        private bool _acceptedPrefix;
+
+        internal void RequirePrefixReceipt()
+        {
+            if (Payload is WorkerRequest { TacticalSeed: not null } && !_acceptedPrefix)
+                throw new InvalidDataException("Worker returned a result before verifying its tactical prefix.");
+        }
+
+        internal (long Nodes, long Transitions, long AllocatedBytes) ReadCounts(string control, string verb)
+        {
+            if (verb == "DONE") RequirePrefixReceipt();
+            var fields = control.Split(' ');
+            bool allocation = verb == "DONE" && Payload is WorkerRequest;
+            long bytes = 0;
+            if (fields.Length != (allocation ? 5 : 4) || fields[0] != verb || fields[1] != RequestId.ToString() ||
+                !long.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out long nodes) ||
+                nodes > Nodes || !long.TryParse(fields[3], NumberStyles.None, CultureInfo.InvariantCulture, out long transitions) ||
+                allocation && !long.TryParse(fields[4], NumberStyles.None, CultureInfo.InvariantCulture, out bytes) ||
+                Payload is TeamWorkerRequest && nodes != transitions)
+                throw new InvalidDataException($"Invalid worker {verb} counters for {RequestId}.");
+            return (nodes, transitions, bytes);
+        }
+
+        internal void AcknowledgePrefix(string control)
+        {
+            if (_acceptedPrefix || Payload is not WorkerRequest { TacticalSeed: not null } request || request.PrefixReceipt != control)
+                throw new InvalidDataException("Tactical acknowledgement does not match the dispatched prefix.");
+            Trace?.AcceptPrefix();
+            _acceptedPrefix = true;
+        }
+
+        internal void Progress(string control)
+        {
+            var work = ReadCounts(control, "PROGRESS");
+            Trace?.Report(work.Nodes, work.Transitions, final: false);
+        }
+    }
 
     private static bool Start(ProcessWork request, SearchWorkLease cpu, Action<byte[]> onUpdate, out IWorkerSession? session)
     {
         session = null;
         try
         {
+            if (request.Payload is WorkerRequest solo) request.Trace?.Assign(solo);
             if (cpu.Token.IsCancellationRequested || request.TimeMs <= 0 || request.Nodes <= 0 || !Available)
             {
                 request.Trace?.Fail("unavailable_or_cancelled");
@@ -362,7 +409,11 @@ internal static class WorkerProcess
                 {
                     if (TotalTransitions == null || trace.Read().Stage != WorkerStage.SearchStarted)
                         failure = "incomplete_worker_protocol";
-                    else trace.Advance(WorkerStage.Completed);
+                    else
+                    {
+                        trace.Report(ExpandedNodes.Value, TotalTransitions.Value, final: true);
+                        trace.Advance(WorkerStage.Completed);
+                    }
                 }
             }
             catch (Exception ex)
@@ -443,6 +494,8 @@ internal static class WorkerProcess
                 }
                 else if (line == $"SEARCH {request.RequestId}")
                     request.Trace?.Advance(WorkerStage.SearchStarted);
+                else if (line.StartsWith("PROGRESS ", StringComparison.Ordinal))
+                    request.Progress(line);
                 else if (line.StartsWith("WIN ", StringComparison.Ordinal)
                     && Guid.TryParse(line.AsSpan(4), out Guid id) && id == request.RequestId)
                 {
@@ -467,10 +520,7 @@ internal static class WorkerProcess
                     {
                         Interlocked.Exchange(ref expanded, count);
                         if (fields.Length == 4 && long.TryParse(fields[3], NumberStyles.None, CultureInfo.InvariantCulture, out long total))
-                        {
                             Interlocked.Exchange(ref transitions, total);
-                            request.Trace?.Report(total);
-                        }
                     }
                 }
             }

@@ -11,6 +11,11 @@ internal static class CombatPolicyGuidance
 
     internal static float Bias(float score) => 2 * score / (1 + Math.Abs(score));
 
+    // The best completion inherits the action's score, independent of how
+    // many outcomes a reveal or discard expands into.
+    internal static float WithChoice(float prior, float choice, float best)
+        => prior + Bias(choice - best);
+
     // Damage estimates can miss lethal multi-hits, upgrades or trigger effects.
     // Preserve all attacks, damaging sources, powers and emergency defenses.
     internal static bool Protected(CardType? type, bool requiresChoice, bool requiredPotion,

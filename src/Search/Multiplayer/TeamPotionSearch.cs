@@ -29,7 +29,7 @@ internal static partial class TeamPotionSearch
     internal static TeamSearchResult Search(TeamDecisionRoot root, int transitionBudget, TimeSpan timeBudget,
         CancellationToken cancellation, Action<TeamSearchResult>? onImprovement, int seed, TeamSearchOptions searchOptions,
         TeamAction[]? winningActions, int seedCount, SearchLaneBudget.Lane? lane = null, int priorWork = 0,
-        Action? poll = null)
+        Action? poll = null, Action<int>? reportWork = null)
     {
         var initial = root.NativeRoot ?? throw new InvalidOperationException("Missing frozen team root.");
         using var isolated = SimulationNotificationIsolation.Enter();
@@ -287,7 +287,11 @@ internal static partial class TeamPotionSearch
                     foreach (var next in Candidates(parent, deadline.Token, random))
                     {
                         transitions++;
-                        if ((transitions & 31) == 0) poll?.Invoke();
+                        if ((transitions & 31) == 0)
+                        {
+                            poll?.Invoke();
+                            reportWork?.Invoke(priorWork + transitions);
+                        }
                         if (forced.Length != 0 && next.Terminal && forced.Any(rule => !next.State.ExplicitlyUsed(rule)))
                         {
                             if (AtLimit()) break;

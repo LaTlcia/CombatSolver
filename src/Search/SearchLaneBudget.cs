@@ -14,6 +14,7 @@ internal sealed class SearchLaneBudget
         internal int? Charged;
         internal int Limit => Volatile.Read(ref Granted);
         internal int Capacity => _owner.Capacity;
+        internal int LaneCount => _owner._lanes.Length;
         internal IlsOpeningPool? OpeningPool => _owner._openingPool;
         private readonly long _started = Stopwatch.GetTimestamp();
         private long _lastCheck, _elapsed;
@@ -21,6 +22,7 @@ internal sealed class SearchLaneBudget
         internal int Transitions;
         private int _attempts, _restarts, _accepted;
         private string? _reason, _searchSummary;
+        internal string? StopReason => _reason;
         private bool _retired;
         private StateFingerprint? _lastOpening;
 

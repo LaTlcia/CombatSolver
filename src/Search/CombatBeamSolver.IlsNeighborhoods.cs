@@ -7,13 +7,16 @@ internal sealed partial class CombatBeamSolver
 {
     // The hint only ranks freshly simulated legal successors. Mutable card state,
     // target and choices always come from the current position.
-    private static bool SameIlsMove(PlanAction? actual, PlanAction? hint)
-        => actual != null && hint != null && actual.Turn == hint.Turn
+    private static bool SameIlsDescriptor(PlanAction actual, PlanAction hint)
+        => actual.Turn == hint.Turn
             && actual.Kind == hint.Kind && actual.CardId == hint.CardId
             && actual.CardStateKey == hint.CardStateKey
             && actual.CardStateOccurrence == hint.CardStateOccurrence
             && actual.TargetIndex == hint.TargetIndex && actual.TargetCombatId == hint.TargetCombatId
-            && actual.PotionSlot == hint.PotionSlot && actual.PotionId == hint.PotionId
+            && actual.PotionSlot == hint.PotionSlot && actual.PotionId == hint.PotionId;
+
+    private static bool SameIlsMove(PlanAction? actual, PlanAction? hint)
+        => actual != null && hint != null && SameIlsDescriptor(actual, hint)
             && actual.NestedChoicesBeforePrimary == hint.NestedChoicesBeforePrimary
             && SameObservedChoice(actual.Choice, hint.Choice)
             && SameObservedChoices(actual.NestedChoices, hint.NestedChoices)
@@ -193,12 +196,13 @@ internal sealed partial class CombatBeamSolver
         // All terms are marginal, and the block term is capped by the next projected loss.
         int covered = Math.Min(Math.Max(0, after.PlayerBlock - before.PlayerBlock),
             Math.Max(0, before.PlayerHp - before.ProjectedPlayerHp));
-        double result = (before.EnemyHp - after.EnemyHp) * (style == 1 ? 2.0 : 1.0)
+        double result = IlsDamageWindow.Gain(before, after) * (style == 1 ? 2.0 : 1.0)
             + (after.EnemyVulnerableTurns - before.EnemyVulnerableTurns) * 6.0
             + covered * (style == 0 ? 2.0 : 1.0)
             - (after.CumulativePlayerHpLost - before.CumulativePlayerHpLost) * 3.0
             - (child.PotionStrategicCost - parent.PotionStrategicCost)
-            + (after.PersistentBuffValue - before.PersistentBuffValue
+            + Math.Min(0, after.TacticalChoicePrior)
+            + (IlsDamageWindow.SetupValue(after) - IlsDamageWindow.SetupValue(before)
                 + after.LatentSetupValue - before.LatentSetupValue) * (style == 2 ? 2.0 : 0.3);
         // End-turn resolution can unlock energy, draw and enemy intents. Score its
         // realized effects but do not treat next turn's new hand as a free setup gain.
@@ -210,7 +214,7 @@ internal sealed partial class CombatBeamSolver
             // simulated victories determine the final route.
             if (move.Kind == PlanActionKind.PlayCard && PowerCardIds.Value.Contains(move.CardId))
                 result += 7 * Math.Clamp(before.EnemyHp / 25.0, 1, 6);
-            result += after.TacticalChoicePrior;
+            result += Math.Max(0, after.TacticalChoicePrior);
             result += Math.Max(0, after.OstyHp - before.OstyHp) * 1.5;
             int extraCards = Math.Max(0, after.HandCount - before.HandCount
                 + (move.Kind == PlanActionKind.PlayCard ? 1 : 0));
@@ -222,16 +226,33 @@ internal sealed partial class CombatBeamSolver
         return result;
     }
 
+    // Keep variation *within* a descriptor without buying it more lottery
+    // tickets. For n independent uniforms with maximum m, m^n is uniform.
+    // Shift the group to that ceiling; its internal ordering stays intact.
+    private static void RankExploration(List<SearchNode> children, Random random, Span<double> scores)
+    {
+        for (int start = 0; start < children.Count;)
+        {
+            int end = start;
+            double max = 0;
+            do
+            {
+                double u = random.NextDouble();
+                max = Math.Max(max, u);
+                scores[end++] = u;
+            } while (end < children.Count && SameIlsDescriptor(children[start].Action!, children[end].Action!));
+            int count = end - start;
+            double shift = count == 1 ? 0 : Math.Pow(max, count) - max;
+            for (; start < end; start++) scores[start] = 6d * (scores[start] + shift - .5);
+        }
+    }
+
     private static SearchNode ChooseIlsChild(List<SearchNode> children, SearchNode parent,
         Random random, int style, bool perturb, PlanAction? oldMove, PlanAction? hint, bool valueLongSetup, SearchNode? preferred = null,
         IlsRole role = IlsRole.Primary, bool resourceWalk = false)
     {
         // One randomly chosen alternative at the cut; then a deterministic repair.
-        if (perturb)
-        {
-            List<SearchNode> alternatives = children.Where(n => !SameIlsMove(n.Action, oldMove)).ToList();
-            if (alternatives.Count != 0) return alternatives[random.Next(alternatives.Count)];
-        }
+        if (perturb && SampleIlsAlternative(children, oldMove, random) is { } alternative) return alternative;
         SearchNode? lethal = children.Where(IsSimulatedVictory).MinBy(n => n.PotionStrategicCost);
         if (lethal != null) return lethal;
         if (hint != null && children.Find(n => SameIlsMove(n.Action, hint)) is { } replay)
@@ -245,13 +266,15 @@ internal sealed partial class CombatBeamSolver
                 var s = child.Snapshot;
                 // Projected HP already includes block, pets and direct-death mechanics.
                 // Stress the residual threat without giving block credit a second time.
-                pressure.Add(s.PlayerHp, 0, Math.Max(0, s.PlayerHp - s.ProjectedPlayerHp), parent.Snapshot.EnemyHp - s.EnemyHp);
+                pressure.Add(s.PlayerHp, 0, Math.Max(0, s.PlayerHp - s.ProjectedPlayerHp), IlsDamageWindow.Gain(parent.Snapshot, s));
             }
             CandidatePressure.Evaluate(pressure);
         }
-        int guided = CombatValueGuidance.Enabled(role) ? children.Count : 0;
+        bool explore = role == IlsRole.Explore && !resourceWalk;
+        int guided = explore || CombatValueGuidance.Enabled(role) ? children.Count : 0;
         Span<double> prior = guided <= 128 ? stackalloc double[guided] : new double[guided];
-        if (guided > 0) CombatValueGuidance.RankSolo(children, prior, role);
+        if (explore) RankExploration(children, random, prior);
+        else if (guided > 0) CombatValueGuidance.RankSolo(children, prior, role);
         int bestIndex = 0;
         (bool Safe, double Score, bool Preferred, double Tail) best = default;
         for (int i = 0; i < children.Count; i++)
@@ -261,16 +284,13 @@ internal sealed partial class CombatBeamSolver
             {
                 IlsRole.Rescue => -2d * Math.Max(0, child.Snapshot.PlayerHp - child.Snapshot.ProjectedPlayerHp),
                 IlsRole.Conserve => -2d * (child.PotionStrategicCost - parent.PotionStrategicCost),
-                // Resource probes already sample an explicit perturbation above.
-                // Per-sibling jitter here would also shift every subsequent cut.
-                IlsRole.Explore when !resourceWalk => 6d * (random.NextDouble() - .5),
                 _ => 0
             };
             var rank = (!(child.Snapshot.PlayerDead || child.HasPredictionRisk),
                 IlsRepairScore(parent, child, style, valueLongSetup) + bias + child.Snapshot.ActionPrior + (guided > 0 ? prior[i] : 0) + (pressure?.Scores[i] ??
                     CandidatePressure.Scalar(Math.Clamp(child.Snapshot.PlayerHp, 0, 2048), 0,
                         Math.Clamp(child.Snapshot.PlayerHp - child.Snapshot.ProjectedPlayerHp, 0, 2048),
-                        parent.Snapshot.EnemyHp - child.Snapshot.EnemyHp)),
+                        IlsDamageWindow.Gain(parent.Snapshot, child.Snapshot))),
                 ReferenceEquals(child, preferred), child.Score);
             if (i == 0 || rank.CompareTo(best) > 0) { best = rank; bestIndex = i; }
         }

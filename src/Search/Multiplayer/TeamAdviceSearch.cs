@@ -92,6 +92,13 @@ internal static class TeamAdviceSearch
     internal static TeamSearchResult SearchConfigured(TeamDecisionRoot root, int transitionBudget, TimeSpan timeBudget,
         CancellationToken cancellation, Action<TeamSearchResult>? onImprovement, int seed, TeamSearchOptions options,
         TeamAction[]? incumbent, int seedCount, SearchLaneBudget.Lane? lane = null, Action? poll = null)
+        // Keep the entry point used by installations with the previous worker.
+        => SearchConfigured(root, transitionBudget, timeBudget, cancellation, onImprovement, seed,
+            options, incumbent, seedCount, lane, poll, null);
+
+    internal static TeamSearchResult SearchConfigured(TeamDecisionRoot root, int transitionBudget, TimeSpan timeBudget,
+        CancellationToken cancellation, Action<TeamSearchResult>? onImprovement, int seed, TeamSearchOptions options,
+        TeamAction[]? incumbent, int seedCount, SearchLaneBudget.Lane? lane, Action? poll, Action<int>? reportWork)
     {
         if (root.Boundary != null)
             return new([], [], root.Boundary, false, false, 0) { BoundaryKind = TeamBoundaryKind.UnsupportedSemantic };
@@ -153,7 +160,7 @@ internal static class TeamAdviceSearch
         if (clock.Elapsed >= timeBudget || explored >= transitionBudget)
             return exact ?? Exhausted(explored);
         var result = TeamPotionSearch.Search(root, transitionBudget - explored, timeBudget - clock.Elapsed,
-            cancellation, onImprovement, seed, options, incumbent, seedCount, lane, explored, poll);
+            cancellation, onImprovement, seed, options, incumbent, seedCount, lane, explored, poll, reportWork);
         explored += result.Transitions;
         var archive = new TeamExitCandidates();
         foreach (var exit in result.ExitCandidates) archive.Offer(exit);
@@ -174,7 +181,7 @@ internal static class TeamAdviceSearch
                     .Append(alternate).ToArray();
                 var other = TeamPotionSearch.Search(root, transitionBudget - explored, remaining, cancellation,
                     null, SearchSeedSequence.Advance(seed, offset), options with { PotionDirectives = directives },
-                    null, seedCount - offset, lane, explored, poll);
+                    null, seedCount - offset, lane, explored, poll, reportWork);
                 offset += other.SeedsConsumed;
                 result = result with { Exploration = result.Exploration + other.Exploration };
                 explored += other.Transitions;

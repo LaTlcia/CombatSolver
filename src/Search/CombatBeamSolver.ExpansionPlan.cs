@@ -228,7 +228,8 @@ internal sealed partial class CombatBeamSolver
         CachedTurnProjection? projection)
     {
         bool forcedTurnEnd = finalSnapshot.Turn > node.Turn;
-        PlanAction nodeAction = finalAction with { EndsPlayerTurn = forcedTurnEnd };
+        PlanAction nodeAction = finalAction.EndsPlayerTurn == forcedTurnEnd
+            ? finalAction : finalAction with { EndsPlayerTurn = forcedTurnEnd };
         bool terminal = finalSnapshot.PlayerDead
             || finalSnapshot.AllEnemiesDead
             || finalSnapshot.BoundaryReason != SearchBoundaryReason.None;

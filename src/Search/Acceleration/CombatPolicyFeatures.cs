@@ -21,26 +21,59 @@ internal static class CombatPolicyFeatures
         if (state.Length != StateWidth) throw new ArgumentException("Expected 40 state features.", nameof(state));
         Span<float> row = stackalloc float[CombatValueFeatures.Width];
         CombatValueFeatures.Write(simulator, row);
-        row[..StateWidth].CopyTo(state);
+        // A fixed gather rather than a prefix. The action tower sees
+        // persistent, draw-cycle and inventory signals even at T1.
+        ReadOnlySpan<byte> map =
+        [
+            0, 1, 2, 3, 4, 5, 10, 11, 12, 14,     // health and actor resources
+            17, 18, 19, 20, 22, 23, 24, 25, 26,   // enemy phase and pressure
+            27, 28, 31, 32, 33, 34,               // delayed damage
+            35, 36, 37, 39, 40, 41, 43,           // circulation
+            47, 48, 50, 51, 53, 63,               // growth
+            57, 59,                               // remaining and spent price
+        ];
+        for (int i = 0; i < map.Length; i++) state[i] = row[map[i]];
         if (simulator.State.Players.Count > 1)
         {
             var actor = simulator.State.GetPlayerCombatState(player);
             state[6] = actor.Energy / 4f;
             state[7] = actor.Stars / 8f;
-            state[20] = actor.Hand.Cards.Count / 10f;
+            state[25] = actor.Hand.Cards.Count / 10f;
+            state[26] = CombatValueFeatures.Log(actor.DrawPile.Cards.Count, 12);
+            state[27] = CombatValueFeatures.Log(actor.DiscardPile.Cards.Count, 8);
         }
     }
 
     internal static void WriteAction(CombatPredictionSimulator simulator, Player player,
         CardModel? card, PotionModel? potion, Creature? target, int energyCost, int starCost,
-        PlanCardChoice? choice, Span<float> action, CardModel? revealed = null)
+        PlanCardChoice? choice, Span<float> action, CombatPredictionSimulator? after = null)
     {
         if (action.Length != ActionWidth) throw new ArgumentException("Expected 24 action features.", nameof(action));
         if (card != null && potion != null) throw new ArgumentException("Ambiguous action.");
         action.Clear();
-        if (card == null && potion == null) { action[23] = -1; return; }
         var combat = (SimulatedCombatState)simulator.State.CombatState;
         var pc = simulator.State.GetPlayerCombatState(player);
+        var hand = pc.Hand.Cards;
+        if (card == null && potion == null)
+        {
+            // Signed opportunity costs distinguish ending with idle fuel
+            // and a playable engine piece from a mandatory pass.
+            int usable = 0, cores = 0;
+            bool bound = combat.ReadValueEngine(simulator, player.Creature).BoundSpent;
+            for (int i = 0; i < hand.Count; i++)
+            {
+                var option = hand[i].Preview;
+                if (!CombatValueFeatures.Affordable(pc, option, bound)) continue;
+                usable++;
+                if (CombatValueFeatures.Core(option)) cores++;
+            }
+            action[2] = -pc.Energy / 4f;
+            action[3] = pc.Stars / 10f;
+            action[4] = -cores / 4f;
+            action[5] = -usable / 6f;
+            action[23] = -1;
+            return;
+        }
         var variables = card?.DynamicVars ?? potion!.DynamicVars;
         int Read(string key) => variables.TryGetValue(key, out var v) ? v.IntValue : 0;
         int gain = Math.Max(0, Read("Energy")), stars = Math.Max(0, Read("Stars"));
@@ -53,7 +86,6 @@ internal static class CombatPolicyFeatures
 
         // Local prices are an affordability hint. Exact playability and payment
         // still go through the normal legality and replay paths.
-        var hand = pc.Hand.Cards;
         int unlocked = 0, powers = 0, remaining = 0;
         for (int i = 0; i < hand.Count; i++)
         {
@@ -70,7 +102,7 @@ internal static class CombatPolicyFeatures
         action[4] = unlocked / 4f;
         action[5] = remaining / 6f;
 
-        int damage = Math.Max(0, Read("Damage"));
+        int damage = card == null ? Math.Max(0, Read("Damage")) : CombatValueFeatures.Strike(card, pc);
         int hits = card == null ? 1 : Math.Max(1, CardMechanismFacts.AttackHits(card.Id.Entry, Read("Repeat")));
         float strike = damage == 0 ? 0 : Math.Max(0, damage +
             (card?.Type == CardType.Attack ? combat.GetAmount<StrengthPower>(player.Creature) : 0));
@@ -81,41 +113,93 @@ internal static class CombatPolicyFeatures
                 potion is CosmicConcoction or OrobicAcid or CunningPotion);
         int cards = Math.Max(0, Read("Cards"));
         int shivs = card == null ? 0 : CardMechanismFacts.ImmediateShivSupply(card.Id.Entry, cards, Read("Shivs"));
-        int draw = generates || shivs > 0 || combat.GetAmount<NoDrawPower>(player.Creature) > 0 ? 0 : cards;
+        int draw = generates || shivs > 0 || combat.GetAmount<NoDrawPower>(player.Creature) > 0 ? 0
+            : card == null ? cards : CombatValueFeatures.Draw(card, hand.Count);
         action[6] = attack / 30f;
         action[7] = Read("Block") / 20f;
         action[8] = draw / 4f;
-        action[9] = gain / 3f;
-        action[10] = stars / 5f;
         action[11] = card?.Type == CardType.Power ? 1 : 0;
         action[12] = (Read("Forge") + Read("Summon") + Read("Charge")) / 10f;
         action[13] = generates ? 1 : shivs / 3f;
 
+        int poison = Math.Max(0, Read(nameof(PoisonPower)));
+        int doom = Math.Max(0, Read(nameof(DoomPower)));
+        int advance = Math.Max(0, Read("Accelerant"));
+        if (poison + doom + advance > 0)
+        {
+            // A new multiplier still has setup value before the first source
+            // is drawn. Separate its interaction from the ordinary tick gain.
+            action[10] = advance * .25f;
+            int extra = CombatValueFeatures.ExtraTicks(simulator, combat);
+            var enemies = combat.Enemies;
+            for (int i = 0; i < enemies.Count; i++)
+            {
+                var e = enemies[i];
+                if (target?.Side == CombatSide.Enemy && target != e) continue;
+                var victim = simulator.State.GetCreature(e);
+                if (!victim.IsAlive) continue;
+                int stacks = Math.Max(0, combat.GetAmount<PoisonPower>(e));
+                var window = CombatValueFeatures.Ticks.Read(combat, victim);
+                int ordinary = window.Damage(stacks + poison, 0, 3) - window.Damage(stacks, 0, 3);
+                action[9] += (ordinary + Math.Min(doom, Math.Max(0,
+                    victim.CurrentHp - combat.GetAmount<DoomPower>(e)))) / 24f;
+                if (extra > 0 || advance > 0)
+                    action[10] += (window.Damage(stacks + poison, extra + advance, 3)
+                        - window.Damage(stacks, extra, 3) - ordinary) / 24f;
+            }
+        }
+
         if (target != null && target.Side == CombatSide.Enemy)
         {
             var victim = simulator.State.GetCreature(target);
-            float durability = Math.Max(1, victim.CurrentHp + victim.Block);
-            var groups = combat.CurrentAttacks(target);
-            int threat = 0, strength = combat.GetAmount<StrengthPower>(target);
-            for (int i = 0; i < groups.Count; i++)
-                threat += groups[i].Repeats * Math.Max(0, groups[i].BaseDamage + strength);
+            float durability = Math.Max(1f, victim.CurrentHp + (float)victim.Block);
             float fraction = attack / durability;
-            action[14] = MathF.Log(1 + durability) / 6;
+            // Current plating has already granted this turn's block. Never
+            // charge it twice. The parent separately records future income.
+            action[14] = attack > 0 ? Math.Min(1, victim.Block / attack) : 0;
             action[15] = fraction >= 1 ? 1 : 0;
-            action[16] = Math.Min(1, fraction) * threat / 30f;
-            action[17] = Math.Min(1, fraction);
+            action[16] = Math.Min(1, fraction) * CombatValueFeatures.Threat(combat, target) / 30f;
+            if (combat.GetAmount<AsleepPower>(target) > 0 || combat.GetAmount<SlumberPower>(target) > 0)
+                action[17] = attack > victim.Block ? 1 : attack > 0 ? -1 : 0;
         }
         if (potion != null)
         {
             action[18] = PotionPrice(combat, player, potion) / 20f;
             action[23] = 1;
         }
-        action[19] = powers + (potion is PowerPotion ? 1 : 0) + .25f * (unlocked + draw);
-        float quality = ChoiceQuality(choice, revealed);
-        action[20] = choice?.Effect == PlanChoiceEffect.MoveToDrawTop || effect == PlanChoiceEffect.MoveToDrawTop
-            ? .25f + quality : 0;
-        action[21] = quality;
+        // Preserve the >=1 protection boundary for guaranteed power access.
+        // Charge bottle price only against the speculative follow-up yield.
+        action[19] = powers + (potion is PowerPotion ? 1 : 0)
+            + .25f * (unlocked + draw) / (1 + action[18]);
+        if (draw > 0)
+        {
+            int taken = Math.Min(draw, pc.DrawPile.Cards.Count);
+            float reach = draw > taken ? 1 : taken / (1f + pc.DrawPile.Cards.Count);
+            for (int i = 0; i < taken; i++)
+                if (CombatValueFeatures.Core(pc.DrawPile.Cards[i].Preview)) reach++;
+            action[20] = reach;
+        }
+        float quality = ChoiceQuality(choice, Revealed(after, player, choice));
+        action[21] = choice?.Effect == PlanChoiceEffect.MoveToDrawTop || effect == PlanChoiceEffect.MoveToDrawTop
+            ? .25f + quality : quality;
         action[22] = card?.Type == CardType.Attack ? 1 : card?.Type == CardType.Skill ? -1 : 0;
+    }
+
+    // A reveal is scored only after the normal simulator has made the choice.
+    // The initial action prior never sees the result of a random generation.
+    private static CardModel? Revealed(CombatPredictionSimulator? after, Player player, PlanCardChoice? choice)
+    {
+        if (choice?.Cards is not { Count: 1 } || after == null) return null;
+        var state = after.State.GetPlayerCombatState(player);
+        var token = choice.Cards[0];
+        if (choice.Effect == PlanChoiceEffect.MoveToDrawTop && state.DrawPile.TopCard is { } top && Matches(top.Preview))
+            return top.Preview;
+        if (choice.Effect == PlanChoiceEffect.GenerateToHand)
+            for (int i = state.Hand.Cards.Count - 1; i >= 0; i--)
+                if (Matches(state.Hand.Cards[i].Preview)) return state.Hand.Cards[i].Preview;
+        return null;
+
+        bool Matches(CardModel value) => value.Id.Entry == token.CardId && value.CurrentUpgradeLevel == token.UpgradeLevel;
     }
 
     // Token-only callers can still classify an option by its canonical type.
@@ -135,7 +219,8 @@ internal static class CombatPolicyFeatures
             var token = choice.Cards[i];
             score += (PowerIds.Value.Contains(token.CardId) ? .9f : .25f) + .15f * token.UpgradeLevel;
         }
-        return choice.Effect is PlanChoiceEffect.Exhaust or PlanChoiceEffect.Discard ? -score : score;
+        return choice.Effect is PlanChoiceEffect.Exhaust or PlanChoiceEffect.Discard
+            or PlanChoiceEffect.DiscardAndDraw or PlanChoiceEffect.Transform ? -score : score;
     }
 
     private static int PotionPrice(SimulatedCombatState combat, Player player, PotionModel potion)

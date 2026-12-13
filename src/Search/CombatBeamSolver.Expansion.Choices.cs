@@ -232,11 +232,24 @@ internal sealed partial class CombatBeamSolver
         CardChoiceSpec? choiceSpec,
         PlanCardChoice? requiredEmptyChoice)
     {
-        PrimaryCardChoiceLayer layer = BuildPrimaryCardChoiceLayer(
-            action,
-            probeSnapshot,
-            choiceSpec,
-            requiredEmptyChoice);
+        // Ordinary cards already have their final result. They have no
+        // siblings, so there is no replay budget or occurrence reserve to share.
+        if (choiceSpec == null && requiredEmptyChoice == null
+            && probeSnapshot.BoundaryReason != SearchBoundaryReason.PendingChoice)
+        {
+            if (AcceptFinalChoice(probeSnapshot, null)) yield return (action, probeSnapshot);
+            yield break;
+        }
+        PrimaryCardChoiceLayer layer;
+        try
+        {
+            layer = BuildPrimaryCardChoiceLayer(action, probeSnapshot, choiceSpec, requiredEmptyChoice, node);
+        }
+        catch
+        {
+            probeSnapshot.ReleaseSimulator();
+            throw;
+        }
         foreach ((PlanAction resolvedAction, SimulationSnapshot resolvedSnapshot) in
                  ResolvePrimaryCardChoiceLayer(
                      node,
@@ -252,7 +265,8 @@ internal sealed partial class CombatBeamSolver
         PlanAction action,
         SimulationSnapshot probeSnapshot,
         CardChoiceSpec? choiceSpec,
-        PlanCardChoice? requiredEmptyChoice)
+        PlanCardChoice? requiredEmptyChoice,
+        SearchNode? parent = null)
     {
         IReadOnlyList<PlanCardChoice?> choices;
         if (choiceSpec == null)
@@ -267,11 +281,8 @@ internal sealed partial class CombatBeamSolver
             {
                 PreserveOrderedRoutingResidues = probeSnapshot.SandpitRemaining > 0,
             };
-            IReadOnlyList<PlanCardChoice> builtChoices = CardChoiceSupport.BuildChoices(
-                choiceSpec,
-                displayNames,
-                _profile.MaxPileChoiceBranchesPerAction,
-                _profile.MaxHandChoiceBranchesPerAction);
+            IReadOnlyList<PlanCardChoice> builtChoices = VisibleChoices(
+                parent, action, probeSnapshot, choiceSpec, _cardChoiceReplayCheckpoint != null);
             if (action.ReplayCount > 0 && builtChoices.Count > 1)
             {
                 int choiceEvents = checked(action.ReplayCount + 1);
@@ -287,7 +298,7 @@ internal sealed partial class CombatBeamSolver
                     choiceSpec.Effect,
                     initialSemanticChoiceLimit);
             }
-            choices = builtChoices.Cast<PlanCardChoice?>().ToList();
+            choices = builtChoices;
         }
         if (choices.Count == 0)
             choices = [null];
@@ -383,6 +394,11 @@ internal sealed partial class CombatBeamSolver
                 if (replayedChoice == null)
                     continue;
                 childSnapshot = replayedChoice;
+            }
+            if (childSnapshot.BoundaryReason != SearchBoundaryReason.PendingChoice)
+            {
+                if (AcceptFinalChoice(childSnapshot, branchBudget)) yield return (resolvedAction, childSnapshot);
+                continue;
             }
             foreach ((PlanAction finalAction, SimulationSnapshot finalSnapshot) in
                      ResolveRoundChoiceBranches(
@@ -885,6 +901,20 @@ internal sealed partial class CombatBeamSolver
                 : null;
     }
 
+    private IReadOnlyList<PlanCardChoice> VisibleChoices(SearchNode? node, PlanAction? action,
+        SimulationSnapshot snapshot, CardChoiceSpec spec, bool captured)
+    {
+        if (_choiceExpansion != null && node != null && action is { ReplayCount: 0 }
+            && !snapshot.HasRisk && snapshot.SandpitRemaining <= 0
+            && (captured && CardChoiceSupport.CanRank(spec) ||
+                _choiceExpansion.ChoiceScore != null && action.Choice == null &&
+                action.NestedChoices is not { Count: > 0 } && CardChoiceSupport.ScoreFullRoute(spec)))
+            return _choiceExpansion.SelectChoices(this, node, action, snapshot, spec, displayNames,
+                _profile.MaxPileChoiceBranchesPerAction, _profile.MaxHandChoiceBranchesPerAction);
+        return CardChoiceSupport.BuildChoices(spec, displayNames,
+            _profile.MaxPileChoiceBranchesPerAction, _profile.MaxHandChoiceBranchesPerAction);
+    }
+
     /// <summary>
     /// Inspects the pending boundary without advancing or mutating its simulator. Root-level
     /// choice coordinators use the actual first-layer semantic width instead of silently falling
@@ -892,7 +922,7 @@ internal sealed partial class CombatBeamSolver
     /// layer so the potentially wide choice list is not built twice.
     /// </summary>
     private PendingChoiceBudgetSeed? BuildCurrentPendingChoiceBudgetSeed(
-        SimulationSnapshot snapshot)
+        SimulationSnapshot snapshot, SearchNode? node = null, PlanAction? action = null)
     {
         if (snapshot.BoundaryReason != SearchBoundaryReason.PendingChoice)
             return null;
@@ -916,11 +946,8 @@ internal sealed partial class CombatBeamSolver
             (CombatPredictionSimulator)snapshot.Simulator;
         CardChoiceSpec spec =
             TurnStartChoiceSupport.BuildPendingSpec(simulator, combat, _player);
-        IReadOnlyList<PlanCardChoice> branches = CardChoiceSupport.BuildChoices(
-            spec,
-            displayNames,
-            _profile.MaxPileChoiceBranchesPerAction,
-            _profile.MaxHandChoiceBranchesPerAction);
+        IReadOnlyList<PlanCardChoice> branches = VisibleChoices(node, action, snapshot, spec,
+            node != null && simulator.CapturedExecutionFrame<ExecutionReplayTailFrame>() != null);
         int semanticBranchCount =
             CardChoiceSupport.IsIdentityChangingPersistentChoiceEffect(spec.Effect)
                 ? CardChoiceSupport.CountSemanticChoices(branches)
@@ -1002,15 +1029,23 @@ internal sealed partial class CombatBeamSolver
         WholeActionChoiceBudget? wholeActionBudget = null,
         CardChoiceSpec? budgetPrimaryChoiceSpec = null)
     {
+        if (wholeActionBudget == null && budgetPrimaryChoiceSpec == null && unresolvedPrimaryChoice == null
+            && snapshot.BoundaryReason != SearchBoundaryReason.PendingChoice)
+        {
+            if (AcceptFinalChoice(snapshot, null)) yield return (action, snapshot);
+            yield break;
+        }
         WholeActionChoiceBudget budget;
+        PendingChoiceBudgetSeed? pending;
         ChoiceOccurrenceCollector<DeferredOccurrenceChoiceBranch> occurrenceCollector;
         try
         {
+            pending = wholeActionBudget == null ? BuildCurrentPendingChoiceBudgetSeed(snapshot, node, action) : null;
             budget = wholeActionBudget
                 ?? CreateWholeActionChoiceBudget(
                     budgetPrimaryChoiceSpec,
                     BuildChoiceSpecSemanticBranchCount(budgetPrimaryChoiceSpec),
-                    BuildCurrentPendingChoiceBudgetSeed(snapshot));
+                    pending);
             occurrenceCollector = new ChoiceOccurrenceCollector<DeferredOccurrenceChoiceBranch>(
                 budget.OccurrenceFinalReserve,
                 budget.OccurrenceReplayAttemptQuota);
@@ -1027,7 +1062,7 @@ internal sealed partial class CombatBeamSolver
                      snapshot,
                      unresolvedPrimaryChoice,
                      budget.SemanticSearchBudget,
-                     occurrenceCollector))
+                     occurrenceCollector, pending?.TurnSetupLayer))
         {
             yield return (finalAction, finalSnapshot);
         }
@@ -1038,32 +1073,38 @@ internal sealed partial class CombatBeamSolver
         }
     }
 
+    private bool AcceptFinalChoice(SimulationSnapshot snapshot, ChoiceSearchBudget? budget)
+    {
+        if (GrowthCostPolicy.AllowsBrightestFlame(policy.BrightestFlameMaxHpLossLimit,
+                root.InitialBrightestFlameMaxHpSpent, snapshot.BrightestFlameMaxHpSpent))
+        {
+            if (budget == null || budget.TryConsumeFinal()) return true;
+            RecordChoiceBranchesDroppedByBudget(1);
+        }
+        snapshot.ReleaseSimulator();
+        return false;
+    }
+
     private IEnumerable<(PlanAction Action, SimulationSnapshot Snapshot)> ResolveRoundChoiceBranches(
         SearchNode node,
         PlanAction action,
         SimulationSnapshot snapshot,
         PrimaryChoiceMatch? unresolvedPrimaryChoice,
         ChoiceSearchBudget searchBudget,
-        ChoiceOccurrenceCollector<DeferredOccurrenceChoiceBranch> occurrenceCollector)
+        ChoiceOccurrenceCollector<DeferredOccurrenceChoiceBranch> occurrenceCollector,
+        TurnSetupChoiceLayer? preparedLayer = null)
     {
+        if (snapshot.BoundaryReason != SearchBoundaryReason.PendingChoice)
+        {
+            if (AcceptFinalChoice(snapshot, searchBudget)) yield return (action, snapshot);
+            yield break;
+        }
         if (!GrowthCostPolicy.AllowsBrightestFlame(policy.BrightestFlameMaxHpLossLimit,
                 root.InitialBrightestFlameMaxHpSpent, snapshot.BrightestFlameMaxHpSpent))
         {
             snapshot.ReleaseSimulator();
             yield break;
         }
-        if (snapshot.BoundaryReason != SearchBoundaryReason.PendingChoice)
-        {
-            if (searchBudget.TryConsumeFinal())
-                yield return (action, snapshot);
-            else
-            {
-                RecordChoiceBranchesDroppedByBudget(1);
-                snapshot.ReleaseSimulator();
-            }
-            yield break;
-        }
-
         if (!searchBudget.HasWork)
         {
             _run.ChoiceReplayBudgetExhaustions++;
@@ -1079,7 +1120,7 @@ internal sealed partial class CombatBeamSolver
                 snapshot,
                 unresolvedPrimaryChoice,
                 searchBudget,
-                occurrenceCollector);
+                occurrenceCollector, preparedLayer);
         }
         catch
         {
@@ -1105,7 +1146,8 @@ internal sealed partial class CombatBeamSolver
         SimulationSnapshot snapshot,
         PrimaryChoiceMatch? unresolvedPrimaryChoice,
         ChoiceSearchBudget searchBudget,
-        ChoiceOccurrenceCollector<DeferredOccurrenceChoiceBranch> occurrenceCollector)
+        ChoiceOccurrenceCollector<DeferredOccurrenceChoiceBranch> occurrenceCollector,
+        TurnSetupChoiceLayer? preparedLayer = null)
     {
         SimulatedCombatState combat = (SimulatedCombatState)snapshot.Simulator.State.CombatState;
         if (combat.PendingKnowledgeDemonChoice is { } knowledgeRequest)
@@ -1134,12 +1176,11 @@ internal sealed partial class CombatBeamSolver
         if (combat.PendingTurnStartChoice is { } request)
         {
             CombatPredictionSimulator simulator = (CombatPredictionSimulator)snapshot.Simulator;
-            CardChoiceSpec spec = TurnStartChoiceSupport.BuildPendingSpec(simulator, combat, _player);
-            IReadOnlyList<PlanCardChoice> branches = CardChoiceSupport.BuildChoices(
-                spec,
-                displayNames,
-                _profile.MaxPileChoiceBranchesPerAction,
-                _profile.MaxHandChoiceBranchesPerAction);
+            // The first selector was materialized while computing this exact
+            // replay budget. Never rebuild it or count a second visit.
+            CardChoiceSpec spec = preparedLayer?.Spec ?? TurnStartChoiceSupport.BuildPendingSpec(simulator, combat, _player);
+            var branches = preparedLayer?.Branches ?? VisibleChoices(node, action, snapshot, spec,
+                simulator.CapturedExecutionFrame<ExecutionReplayTailFrame>() != null);
             bool identityChangingLayer =
                 CardChoiceSupport.IsIdentityChangingPersistentChoiceEffect(spec.Effect);
             branches = CardChoiceSupport.TakeChoicesWithIdentityOccurrenceReserve(

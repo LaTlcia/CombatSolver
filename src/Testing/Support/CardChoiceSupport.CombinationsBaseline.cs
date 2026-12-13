@@ -93,7 +93,7 @@ internal static partial class CardChoiceSupport
 
         int effectiveBranchLimit = Math.Max(branchLimit, cardinalityRepresentatives.Count);
         List<IReadOnlyList<PredictedCard>> retained = diversifyHandDiscard
-            ? BuildHandDiscardRepresentatives(spec, selections, effectiveBranchLimit)
+            ? BaselineDiscardRepresentatives(spec, selections, effectiveBranchLimit)
             : cardinalityRepresentatives.ToList();
         if (!diversifyHandDiscard)
         {
@@ -125,6 +125,54 @@ internal static partial class CardChoiceSupport
                 ToTokens(selection, spec.Options, spec.SourceCards, displayNames.Card),
                 ContextId: spec.ContextId))
             .ToList();
+    }
+
+    private static List<IReadOnlyList<PredictedCard>> BaselineDiscardRepresentatives(
+        CardChoiceSpec spec,
+        IReadOnlyList<IReadOnlyList<PredictedCard>> selections,
+        int limit)
+    {
+        List<IReadOnlyList<PredictedCard>> ranked = selections
+            .OrderByDescending(selection => ChoicePriority(spec, selection))
+            .ToList();
+        List<IReadOnlyList<PredictedCard>> retained = [];
+
+        void Add(IReadOnlyList<PredictedCard>? selection)
+        {
+            if (selection != null && retained.Count < limit && !retained.Contains(selection))
+                retained.Add(selection);
+        }
+
+        Add(ranked.FirstOrDefault());
+        Add(ranked
+            .OrderByDescending(selection => selection.Count(card => card.Preview.IsSlyThisTurn))
+            .ThenByDescending(selection => ChoicePriority(spec, selection))
+            .FirstOrDefault());
+        Add(ranked
+            .OrderByDescending(selection => selection.Count(card =>
+                card.Preview.Type is CardType.Status or CardType.Curse
+                || card.Preview.GetKeywordsWithSources(KeywordSources.Local)
+                    .Contains(CardKeyword.Unplayable)))
+            .ThenByDescending(selection => ChoicePriority(spec, selection))
+            .FirstOrDefault());
+        Add(ranked
+            .OrderByDescending(selection => selection.Count(card => card.Preview._hasSingleTurnRetain
+                || card.Preview.LocalKeywords.Contains(CardKeyword.Retain)))
+            .ThenByDescending(selection => ChoicePriority(spec, selection))
+            .FirstOrDefault());
+        Add(ranked
+            .OrderByDescending(selection => selection.Sum(card => DiscardLoss(card.Preview)))
+            .ThenByDescending(selection => ChoicePriority(spec, selection))
+            .FirstOrDefault());
+
+        foreach (PredictedCard option in spec.Options.DistinctBy(ChoiceCardKey))
+        {
+            string optionKey = ChoiceCardKey(option);
+            Add(ranked.FirstOrDefault(selection => selection.Any(card => ChoiceCardKey(card) == optionKey)));
+        }
+        foreach (IReadOnlyList<PredictedCard> selection in ranked)
+            Add(selection);
+        return retained;
     }
 
     private static void BuildCombinationsBaselineForTesting(

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using CombatSolver.Engine.Common;
 using CombatSolver.Engine.InCombat.Simulation;
+using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Extensions;
@@ -11,6 +12,15 @@ namespace CombatSolver;
 
 internal sealed partial class UnattendedTestRunner
 {
+    private static string AssertChoiceCombinationContract(CombatState combat, Player player)
+    {
+        var before = ContinuationStamp.CaptureLive(combat);
+        var result = AssertChoiceCombinationContract(player, SolverDisplayNames.Capture(combat));
+        if (ContinuationStamp.CaptureLive(combat) != before)
+            throw new InvalidOperationException("Choice combination contract changed live combat.");
+        return result;
+    }
+
     private static string AssertChoiceCombinationContract(Player player, SolverDisplayNames names)
     {
         // Recovering either adjacent copy leaves the same pile; the separated copy does not.

@@ -17,9 +17,11 @@
 
 单人 ILS 合同使用 `IRONCLAD` 和 `FUZZY_WURM_CRAWLER_WEAK`。在离线宿主设置 `OFFLINE_HARNESS_COMBAT_CONTRACT=1`，用 `--milestone M1` 运行对应的 `scenarioId`。
 
-- [SOLO-POLICY-WIDENING](Contracts/Search/UnattendedTestRunner.PolicyExpansion.cs) 检查保护动作、逐次拓宽、禁药探测、控顶和生成选牌的完整重放。
-- [SOLO-ILS-JOINT](Contracts/Search/UnattendedTestRunner.IlsJoint.cs) 检查 2–4 步替换、药水解锁、控顶和自动出牌跨回合。
-- [ILS-OPENING-MACROS](Contracts/Search/UnattendedTestRunner.OpeningMacros.cs) 比较三类开局在第二回合抽牌后的状态和跨路重放结果。
+- [SOLO-POLICY-WIDENING](Contracts/Search/UnattendedTestRunner.PolicyExpansion.cs) 检查选牌网络特征与教师一致、弃牌分差、65 项 SIMD 哨兵和零分配，以及选牌暂停后的 4/8/15 拓宽、严格重放、洗牌顺序、非空小批评分、条件选牌、分层抽样、弃牌与延迟伤害窗口、保护动作、逐次拓宽、禁药探测、控顶和生成选牌的完整重放。
+- [SOLO-ILS-JOINT](Contracts/Search/UnattendedTestRunner.IlsJoint.cs) 检查失败前沿、2–4 步替换、药水解锁、控顶、自动出牌跨回合及余费补打和省药严格重放。
+- [SOLO-RUNTIME-DIAGNOSTICS](Contracts/Search/UnattendedTestRunner.RuntimeDiagnostics.cs) 检查异构角色、前缀回执、主路取消、子进程累计进度、治疗补丁来源与同根退避。
+- [ILS-OPENING-MACROS](Contracts/Search/UnattendedTestRunner.OpeningMacros.cs) 比较四族开局从第二至第五回合的实际抽牌与跨路重放，拒绝被改写的动作、指纹和账本。
+- [CHOICE-COMBINATION-CONTRACT](Contracts/Combat/UnattendedTestRunner.ChoiceCombinations.cs) 对照完整枚举的顺序、重复卡和不同牌堆的物理位置。
 - [SOLO-TURN-CACHE](Contracts/Search/UnattendedTestRunner.IlsTurnCache.cs) 检查可交换动作的全部后继、相同散列下的单字段突变、最近检查点及容量淘汰。
 
 团队合同使用 `IRONCLAD` 和 `FUZZY_WURM_CRAWLER_WEAK`，请求设 `schemaVersion=1`、`cards=[]`。以下场景名均以 `TEAM-POTION-JOINT-` 开头。

@@ -169,11 +169,12 @@ internal sealed record PlanAction(
                 $"动作内前置选择数量越界：{NestedChoicesBeforePrimary}/{nested.Count}。");
         }
 
-        List<PlanCardChoice> ordered = new(nested.Count + (Choice == null ? 0 : 1));
-        ordered.AddRange(nested.Take(NestedChoicesBeforePrimary));
-        if (Choice != null)
-            ordered.Add(Choice);
-        ordered.AddRange(nested.Skip(NestedChoicesBeforePrimary));
+        if (Choice == null) return nested;
+        if (nested.Count == 0) return [Choice];
+        var ordered = new PlanCardChoice[nested.Count + 1];
+        for (int i = 0; i < nested.Count; i++)
+            ordered[i < NestedChoicesBeforePrimary ? i : i + 1] = nested[i];
+        ordered[NestedChoicesBeforePrimary] = Choice;
         return ordered;
     }
 }
@@ -1375,6 +1376,7 @@ internal sealed class SimulationSnapshot(
     internal (float WinLogit, float Loss)? ValueHeads { get; set; }
     internal float TacticalChoicePrior { get; set; }
     internal float ActionPrior { get; set; }
+    internal IlsDamageWindow DamageWindow { get; init; }
 
     public void ReleaseSimulator(
         [CallerMemberName] string caller = "",

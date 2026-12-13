@@ -137,11 +137,7 @@ internal sealed partial class UnattendedTestRunner
             if (request.ScenarioId == "CHOICE-COMBINATION-CONTRACT")
             {
                 runner.SetStage("choice_combination_contract");
-                string before = ContinuationStamp.CaptureLive(scenario.CombatState).StateText;
-                runner._completedChecks.Add(AssertChoiceCombinationContract(scenario.Player,
-                    SolverDisplayNames.Capture(scenario.CombatState)));
-                if (ContinuationStamp.CaptureLive(scenario.CombatState).StateText != before)
-                    throw new InvalidOperationException("Choice combination contract changed live combat.");
+                runner._completedChecks.Add(AssertChoiceCombinationContract(scenario.CombatState, scenario.Player));
             }
             if (request.ScenarioId == "CHOICE-TOKEN-CONTRACT")
             {

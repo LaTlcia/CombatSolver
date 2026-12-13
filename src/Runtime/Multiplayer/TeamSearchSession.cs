@@ -298,7 +298,7 @@ internal static class TeamSearchSession
                     }
                 }
                 Entry.Logger.Info($"[CombatSolver/TeamSearch] slice foreground={foreground} localTransitions={result?.Transitions} " +
-                    $"workerTransitions={usage.Transitions} workerUnreportedQuota={usage.UnreportedQuota} " +
+                    $"workerFinalTransitions={usage.Transitions} workerUnreportedQuota={usage.UnreportedQuota} " +
                     $"verificationCount={checks} verificationMs={checkTicks * 1000 / Stopwatch.Frequency} valueCuts={result?.ValueCuts}");
                 if (best?.Complete == true || result != null && result.Transitions + (long)usage.Transitions + usage.UnreportedQuota == 0) break;
                 // Reuse denied reservations once within the same foreground deadline.

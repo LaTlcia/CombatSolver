@@ -55,7 +55,8 @@ internal sealed partial class CombatBeamSolver
             proposal = null;
             if (current is not { Count: > 2 } || attempt < 5) return false;
             bool expensive = (attempt & 7) == 1 && winner != null && ExpensiveWin(root, winner, solver.VictoryValue(winner));
-            if (!AdaptiveIlsSchedule.JointSlot(attempt, expensive)) return false;
+            bool tempo = options.TacticalPreference == OpeningFamily.Tempo;
+            if (!AdaptiveIlsSchedule.JointSlot(attempt, expensive || tempo)) return false;
             var random = perturbations ??= new Random(unchecked(options.Seed ^ 0x48534a54));
             // Stagger potion-led sequences across roles. Slot 1 is reserved for
             // costly wins even if most damage occurred many turns after setup.
@@ -77,7 +78,8 @@ internal sealed partial class CombatBeamSolver
                     && (cut + 2 >= reference.Count || reference[cut + 2].Turn != reference[cut].Turn)) cut--;
             }
             var anchor = reference[cut];
-            int width = Math.Min(2 + (trials + (int)options.Role) % 3, options.MaxActions - anchor.ActionCount);
+            int width = Math.Min(tempo ? 3 + trials % 2 : 2 + (trials + (int)options.Role) % 3,
+                options.MaxActions - anchor.ActionCount);
             if (width < 2 || anchor.Turn - root.Turn >= options.MaxTurns || stop()) return false;
             trials++;
             if (rebuild)
@@ -208,6 +210,8 @@ internal sealed partial class CombatBeamSolver
         {
             SearchNode? selected = null, pass = null;
             double score = double.NegativeInfinity;
+            PlanAction? previous = null;
+            double jitter = 0;
             var before = node.Snapshot;
             foreach (var child in children)
             {
@@ -226,10 +230,13 @@ internal sealed partial class CombatBeamSolver
                 if (potionOnly && after.Energy <= before.Energy && after.Stars <= before.Stars
                     && after.HandCount <= before.HandCount && after.ZeroCostPlayableCount <= before.ZeroCostPlayableCount
                     && CountChosenPowers(move) == 0) continue;
+                if (previous == null || !SameIlsDescriptor(move, previous))
+                    jitter = random.NextDouble() * (rebuild ? 12 : 24);
+                previous = move;
                 double gain = BlockScore(node, child, Commitment(child), rebuild, potionOnly ? 0 : 1)
                     + (after.HandCount - before.HandCount + (potionOnly ? 0 : 1)) * 5
                     + 5 * (after.Energy - before.Energy) + 2 * (after.Stars - before.Stars)
-                    + random.NextDouble() * (rebuild ? 12 : 24);
+                    + jitter;
                 if (gain > score) { score = gain; selected = child; }
             }
             return allowPass && pass != null && score < -4 ? pass : selected ?? pass;
@@ -246,7 +253,7 @@ internal sealed partial class CombatBeamSolver
             double growth = IlsGrowthPotential(last, before) + intent;
             int prevented = Math.Max(0, before.PlayerHp - before.ProjectedPlayerHp)
                 - Math.Max(0, after.PlayerHp - after.ProjectedPlayerHp);
-            return (before.EnemyHp - after.EnemyHp) * (rebuild ? .65 : 1)
+            return IlsDamageWindow.Gain(before, after) * (rebuild ? .65 : 1)
                 + growth * (rebuild ? 1 : .4) + Math.Min(0, after.PlayerHp - before.PlayerHp) * 2
                 + prevented * 1.5 - (last.PotionStrategicCost - anchor.PotionStrategicCost) * priceWeight;
         }

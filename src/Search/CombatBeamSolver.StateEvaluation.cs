@@ -139,7 +139,13 @@ internal sealed partial class CombatBeamSolver
         bool forecast = !won && boundary == SearchBoundaryReason.None;
         ThreatProjection threat = new(player.CurrentHp, 0, 0);
         bool miss = forecast && !_run.ThreatProjectionCache.TryGetValue((key, roundIndex), out threat);
-        ThreatFocus focus = EvaluateIntents(simulator, combat, player, miss, ref threat);
+        int accelerant = 0;
+        var allies = combat.Allies;
+        for (int i = 0; i < allies.Count; i++)
+            if (simulator.State.GetCreature(allies[i]).IsAlive)
+                accelerant += Math.Max(0, combat.GetAmount<AccelerantPower>(allies[i]));
+        ThreatFocus focus = EvaluateIntents(simulator, combat, player, miss, ref threat,
+            accelerant, out var damageWindow, out var delayedDamageValue);
         if (miss) _run.ThreatProjectionCache.Add((key, roundIndex), threat);
         int projectedHp = threat.Hp;
         _run.Performance.End(SearchMetricPhase.ThreatProjection, threatMeasurement);
@@ -219,14 +225,22 @@ internal sealed partial class CombatBeamSolver
         if (_theftPolicy == SolverTheftPolicy.PreserveResources)
             score += outstandingStolenResource * SolverWeights.OutstandingStolenResourcePenalty;
         int retainedAttackValue = 0;
+        int poisonSupply = 0;
         foreach (PredictedCard liveCard in liveCards)
         {
+            if (accelerant > 0 && liveCard.Preview.DynamicVars.TryGetValue(nameof(PoisonPower), out var stacks))
+                poisonSupply = Math.Max(poisonSupply, stacks.IntValue);
             if (liveCard.Preview.Type != CardType.Attack)
                 continue;
             retainedAttackValue += Math.Max(
                 1,
                 (int)Math.Round(BranchCardValue(simulator, combat, liveCard)));
         }
+        // A multiplier can be played before its first source is drawn. Price
+        // one future application from the live cycle, never exhausted cards.
+        if (poisonSupply > 0)
+            damageWindow.Setup += Math.Min(Math.Max(0, rawEnemyHp - damageWindow.Pending),
+                IlsDamageWindow.Poison(poisonSupply, accelerant, 3) - IlsDamageWindow.Poison(poisonSupply, 0, 3));
         IReadOnlyList<PowerModel> effectivePowers = combat.EffectivePowers();
         // Requirements and evaluation inspect the same immutable snapshot. Native
         // GetTypeForAmount boxes its enum comparisons, so keep this one-pass decision
@@ -343,6 +357,7 @@ internal sealed partial class CombatBeamSolver
                 effectContext = effectContext with { RecurringEnergyGain = gain };
             }
             StrategicEffectVector effect = StrategicEffectModel.Evaluate(power, effectContext);
+            if (power is ThornsPower) damageWindow.ReflectedBuff += effect.DamagePotential;
             strategicEffects += effect;
             offensivePersistentBuffValue += effect.DamagePotential + effect.ScalingPotential;
             persistentSetupTraits |= PersistentPowerSetupTrait(power);
@@ -409,26 +424,7 @@ internal sealed partial class CombatBeamSolver
             : simulator.State.GetCreature(currentOsty).CurrentHp;
         int ostyMaxHp = combat.GetOstyMaxHp(simulator, _player);
         persistentBuffValue += liveCards.Count(card => card.Preview is Soul);
-        // Where + Sum 两个闭包加一个装箱的 ForkableList 枚举器，换成按下标累加：
-        // 筛选条件、累加顺序与每项的整数运算完全不变。
         IReadOnlyList<Creature> knownEnemies = combat.KnownEnemies;
-        int delayedDamageValue = 0;
-        for (int enemyIndex = 0; enemyIndex < knownEnemies.Count; enemyIndex++)
-        {
-            Creature enemy = knownEnemies[enemyIndex];
-            if (!combat.ContainsCreature(enemy) || !simulator.State.GetCreature(enemy).IsAlive)
-                continue;
-            int poison = Math.Max(0, combat.GetAmount<PoisonPower>(enemy));
-            int demise = Math.Max(0, combat.GetAmount<DemisePower>(enemy));
-            int doom = Math.Max(0, combat.GetAmount<DoomPower>(enemy));
-            int currentHp = Math.Max(0, simulator.State.GetCreature(enemy).CurrentHp);
-            int cappedDoom = Math.Min(currentHp, doom);
-            int doomProgress = currentHp <= 0
-                ? 0
-                : (int)Math.Min(currentHp, (long)cappedDoom * cappedDoom / currentHp);
-            // Enumerable.Sum 对 int 是 checked 累加，这里照搬同样的溢出语义。
-            delayedDamageValue = checked(delayedDamageValue + poison + demise + doomProgress);
-        }
         int reactiveDamageValue = Math.Max(
             0,
             combat.GetAmount<SleightOfFleshPower>(_player.Creature));
@@ -593,6 +589,7 @@ internal sealed partial class CombatBeamSolver
             simulator.TerminalStamp)
         {
             DefensiveBlockValue = MeasureDefensiveBlockReserve(combat, player, threat),
+            DamageWindow = damageWindow,
             ExplicitPotionStrategicCost = combat.PotionUses
                 .Where(use => !use.Automatic).Sum(use => use.StrategicHpCost),
             GrowthHpCredit = growthHpCredit,
@@ -1267,7 +1264,8 @@ internal sealed partial class CombatBeamSolver
     // Walk the active roster in attack order, including zero-threat wounded focus targets.
     // A projection cache hit skips HP hooks but still uses the same compact attack groups.
     private ThreatFocus EvaluateIntents(CombatPredictionSimulator simulator, SimulatedCombatState combat,
-        SimCreatureState player, bool project, ref ThreatProjection threat)
+        SimCreatureState player, bool project, ref ThreatProjection threat, int accelerant,
+        out IlsDamageWindow damageWindow, out int delayedDamageValue)
     {
         int hp = player.CurrentHp, block = player.Block, ostyHp = 0;
         int? wuppyHp = null;
@@ -1299,13 +1297,16 @@ internal sealed partial class CombatBeamSolver
 
         Creature? best = null;
         int bestPressure = 0, bestRemainingHp = int.MaxValue, bestThreat = 0, total = 0, hits = 0;
+        int thorns = Math.Max(0, combat.GetAmount<ThornsPower>(_player.Creature));
+        damageWindow = new() { Round = combat.RoundNumber };
+        delayedDamageValue = 0;
         var enemies = combat.Enemies;
         for (int i = 0; i < enemies.Count; i++)
         {
             Creature enemy = enemies[i];
             var state = simulator.State.GetCreature(enemy);
             if (!state.IsAlive) continue;
-            int current = 0;
+            int current = 0, previousHits = hits;
             if (enemy.Monster != null && !combat.WillSkipNextMove(enemy))
             {
                 var attacks = combat.CurrentAttacks(enemy);
@@ -1326,6 +1327,13 @@ internal sealed partial class CombatBeamSolver
             }
             total += current;
             int max = Math.Max(1, state.MaxHp), remaining = state.CurrentHp;
+            int poison = Math.Max(0, combat.GetAmount<PoisonPower>(enemy));
+            int demise = Math.Max(0, combat.GetAmount<DemisePower>(enemy));
+            int doom = Math.Max(0, combat.GetAmount<DoomPower>(enemy));
+            int cappedDoom = Math.Min(remaining, doom);
+            int doomProgress = (int)((long)cappedDoom * cappedDoom / remaining);
+            delayedDamageValue = checked(delayedDamageValue + poison + demise + doomProgress);
+            damageWindow.Add(combat, state, hits - previousHits, thorns, accelerant, poison, demise, doom);
             if (remaining >= max || !enemy.CombatId.HasValue) continue;
             int pressure = (int)Math.Min(int.MaxValue, (long)(max - remaining) * (16 + Math.Min(64, current)) * 1024 / max);
             if (pressure < bestPressure || pressure == bestPressure && (current < bestThreat ||
@@ -1344,7 +1352,7 @@ internal sealed partial class CombatBeamSolver
     {
         ThreatProjection threat = default;
         EvaluateIntents(snapshot.Simulator, (SimulatedCombatState)snapshot.Simulator.State.CombatState,
-            snapshot.Simulator.State.GetCreature(_player.Creature), true, ref threat);
+            snapshot.Simulator.State.GetCreature(_player.Creature), true, ref threat, 0, out _, out _);
         return (threat.Hp, threat.DeathSaveUseCount, threat.DeathSaveHpRestored);
     }
 

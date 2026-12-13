@@ -11,7 +11,7 @@ internal static class AdaptiveIlsSchedule
 
     // Keep independent draws without replacement for each style. A wide opening
     // must not spend the entire stall budget on the first repair style.
-    internal sealed class RepairOrder(int alternatives, bool interleave)
+    internal sealed class RepairOrder(int alternatives, bool interleave, Func<Random, int, int>? draw = null)
     {
         private readonly int[][] bags = new int[3][];
         private int emitted;
@@ -21,12 +21,13 @@ internal static class AdaptiveIlsSchedule
             if (emitted == alternatives * bags.Length) return null;
             int style = interleave ? emitted % bags.Length : emitted / alternatives;
             int taken = interleave ? emitted / bags.Length : emitted % alternatives;
+            emitted++;
+            if (draw != null) return (draw(random, style), style);
             int[] bag = bags[style] ??= Enumerable.Range(0, alternatives).ToArray();
             int remaining = alternatives - taken;
             int index = random.Next(remaining);
             int choice = bag[index];
             bag[index] = bag[remaining - 1];
-            emitted++;
             return (choice, style);
         }
     }

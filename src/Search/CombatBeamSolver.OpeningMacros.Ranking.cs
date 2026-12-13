@@ -1,9 +1,85 @@
 using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Models.Powers;
 
 namespace CombatSolver;
 
 internal sealed partial class CombatBeamSolver
 {
+    // This is a lane-local hint, never a routing key. Pick a scarce recurring
+    // payoff from the three live piles once, not from the permanent deck.
+    private readonly record struct OpeningTactics(string? Payload, int Asleep, bool Extended)
+    {
+        internal static OpeningTactics Capture(CombatBeamSolver solver, SimulationSnapshot root)
+        {
+            var state = root.Simulator.State;
+            var player = state.GetPlayerCombatState(solver._player);
+            var candidates = new Dictionary<string, (int Copies, double Value)>();
+            int flow = 0;
+            bool delayed = root.DelayedDamageValue > 0;
+            foreach (var pile in new[] { player.Hand, player.DrawPile, player.DiscardPile })
+                for (int i = 0; i < pile.Cards.Count; ++i)
+                {
+                    var card = pile.Cards[i].Preview;
+                    var vars = card.DynamicVars;
+                    double draws = CardChoiceSupport.DynamicVarBaseValue(vars, "Cards");
+                    if (draws > 0) flow += Math.Min(4, (int)draws);
+                    bool recurring = CardChoiceSupport.DynamicVarBaseValue(vars, nameof(PoisonPower)) > 0 ||
+                        CardChoiceSupport.DynamicVarBaseValue(vars, nameof(DoomPower)) > 0 ||
+                        CardChoiceSupport.DynamicVarBaseValue(vars, "Demise") > 0;
+                    delayed |= recurring;
+                    if (card.Type == CardType.Power) continue;
+                    var current = candidates.GetValueOrDefault(card.Id.Entry);
+                    double value = CardChoiceSupport.DiscardLoss(card) + (recurring ? 24 : 0);
+                    candidates[card.Id.Entry] = (current.Copies + 1, Math.Max(value, current.Value));
+                }
+            string? payload = null;
+            double best = 0;
+            foreach (var (id, candidate) in candidates)
+                if (candidate.Value > best * candidate.Copies)
+                    (best, payload) = (candidate.Value / candidate.Copies, id);
+            int asleep = Sleep(root);
+            bool extended = delayed || asleep > 0 || root.RevivingEnemyCount != 0 || root.EnemyHp > root.RawEnemyHp
+                || root.SandpitRemaining > 0 || flow >= Math.Max(5, root.LiveDeckSize / 2);
+            return new(payload, asleep, extended);
+        }
+
+        internal static int Sleep(SimulationSnapshot snapshot)
+        {
+            var combat = (SimulatedCombatState)snapshot.Simulator.State.CombatState;
+            int remaining = 0;
+            for (int i = 0; i < combat.Enemies.Count; i++)
+            {
+                var enemy = combat.Enemies[i];
+                remaining = Math.Max(remaining, Math.Max(combat.GetAmount<AsleepPower>(enemy),
+                    combat.GetAmount<SlumberPower>(enemy)));
+            }
+            return remaining;
+        }
+
+        // Card pile index zero is the next draw. A payoff in discard has to
+        // survive a reshuffle; never assume that the shuffle puts it on top.
+        internal double Access(CombatBeamSolver solver, SimulationSnapshot snapshot, out double progress)
+        {
+            progress = 0;
+            if (Payload == null || !snapshot.HasSimulator) return 0;
+            var state = snapshot.Simulator.State.GetPlayerCombatState(solver._player);
+            var hand = state.Hand.Cards;
+            var draw = state.DrawPile.Cards;
+            var discard = state.DiscardPile.Cards;
+            progress = 1 - Math.Min(1, (double)draw.Count / Math.Max(1, snapshot.LiveDeckSize));
+            for (int i = 0; i < hand.Count; i++)
+                if (hand[i].Preview.Id.Entry == Payload)
+                    return ((SimulatedCombatState)snapshot.Simulator.State.CombatState)
+                        .CanPlayCard(snapshot.Simulator, hand[i]) ? 26 : 10;
+            for (int i = 0; i < draw.Count; i++)
+                if (draw[i].Preview.Id.Entry == Payload) return 22d / (1 + .25 * i);
+            for (int i = 0; i < discard.Count; i++)
+                if (discard[i].Preview.Id.Entry == Payload)
+                    return 20d / (1 + .25 * (draw.Count + (discard.Count - 1) * .5));
+            return 0;
+        }
+    }
+
     // The active Power projection (including per-character opening commitments)
     // overlaps the snapshot's persistent buffs. Use the stronger signal once.
     // A projected return can guide a repair but never changes a victory cost.
@@ -18,21 +94,23 @@ internal sealed partial class CombatBeamSolver
                     projected -= prior.PowerCommitment?.ProvisionalPotential ?? 0;
                     break;
                 }
-        double accrued = .45 * (now.PersistentBuffValue - (double)baseline.PersistentBuffValue)
+        double accrued = .45 * (IlsDamageWindow.SetupValue(now) - (double)IlsDamageWindow.SetupValue(baseline))
             + .20 * (now.LatentSetupValue - (double)baseline.LatentSetupValue);
         return Math.Clamp((projected > 0 ? Math.Max(accrued, .35 * projected) : accrued)
             + .30 * (now.FutureResourceValue - (double)baseline.FutureResourceValue)
             + .65 * (now.RetainedAttackValue - (double)baseline.RetainedAttackValue)
-            + .60 * (now.OstyHp - (double)baseline.OstyHp)
-            + .55 * (now.DelayedDamageValue - (double)baseline.DelayedDamageValue), -32, 72);
+            + .60 * (now.OstyHp - (double)baseline.OstyHp), -32, 72);
     }
 
     private readonly record struct OpeningLine(SearchNode Node, ulong Shape = 0, ulong Engines = 0,
         int Powers = 0, float Topdeck = 0, bool Fueled = false, bool Efficient = false,
         bool EngineFirst = false, bool ResourceBoost = false,
-        double Engine = 0, double Guard = 0, double Control = 0, OpeningFamily Family = default)
+        double Engine = 0, double Guard = 0, double Tempo = 0, double Cycle = 0,
+        int Casts = 0, int Asleep = 0, bool Woke = false, OpeningFamily Family = default,
+        ulong Origin = 0, ulong FirstMove = 0, bool PayloadFirst = false)
     {
-        internal OpeningLine Advance(CombatBeamSolver solver, SearchNode child, SimulationSnapshot root, bool settled)
+        internal OpeningLine Advance(CombatBeamSolver solver, SearchNode child, SimulationSnapshot root, bool settled,
+            OpeningTactics tactics)
         {
             var before = Node.Snapshot;
             var now = child.Snapshot;
@@ -47,6 +125,10 @@ internal sealed partial class CombatBeamSolver
                 (chosen != 0 || now.Energy > before.Energy || now.Stars > before.Stars ||
                  now.HandCount > before.HandCount || now.ZeroCostPlayableCount > before.ZeroCostPlayableCount);
             float top = Math.Max(Topdeck, now.TacticalChoicePrior);
+            int casts = Casts + (move.Kind == PlanActionKind.PlayCard && move.CardId == tactics.Payload ? 1 : 0);
+            int asleep = tactics.Asleep == 0 || !now.HasSimulator ? 0 : OpeningTactics.Sleep(now);
+            bool woke = Woke || Asleep > (settled ? 1 : 0) && asleep == 0;
+            double access = tactics.Access(solver, now, out double progress);
 
             // A commutative tactic bucket prevents equivalent play orders and
             // interchangeable potion slots from filling every sampling seat.
@@ -54,6 +136,9 @@ internal sealed partial class CombatBeamSolver
             action.Add(move.CardId);
             action.Add(move.PotionId);
             action.Add(move.TargetCombatId ?? uint.MaxValue);
+            ulong first = FirstMove == 0 ? action.Finish().First : FirstMove;
+            bool lead = PayloadFirst || FirstMove == 0 && move.Kind == PlanActionKind.PlayCard &&
+                move.CardId == tactics.Payload;
             if (move.Choice != null)
                 foreach (var token in move.Choice.Cards) action.Add(token.CardId);
             ulong key = action.Finish().First;
@@ -61,7 +146,7 @@ internal sealed partial class CombatBeamSolver
             ulong shape = unchecked(Shape + key);
             if (settled)
             {
-                // Cluster by the resulting engine and hand economy at T2.
+                // Cluster by the resulting engine and hand economy at turn start.
                 // Distinct action sets are not necessarily different starts.
                 StateFingerprintBuilder board = new();
                 board.Add(engines);
@@ -71,14 +156,27 @@ internal sealed partial class CombatBeamSolver
                 board.Add(now.RetainedAttackValue / 10);
                 board.Add(now.PersistentBuffValue / 10);
                 board.Add(now.AliveEnemyMask);
+                if (tactics.Extended)
+                {
+                    board.Add(now.DamageWindow.Pending);
+                    board.Add(casts);
+                    board.Add(asleep);
+                    board.Add(now.ShufflesCrossed);
+                    board.Add((int)access / 4);
+                }
                 shape = board.Finish().First;
             }
 
             int loss = root.PlayerHp - now.PlayerHp;
             int price = now.PotionStrategicCost - root.PotionStrategicCost;
+            // A raw potion ledger omits the end-of-act exchange rate and
+            // replacement credit. Keep the ledger on receipts unchanged.
+            if (tactics.Extended && price > 0 && solver._potionPolicy == SolverPotionPolicy.Smart)
+                price = solver.VictoryValue(child).PotionPrice;
             int threat = Math.Max(0, now.PlayerHp - now.ProjectedPlayerHp);
             int atRisk = settled ? loss : loss + threat;
-            double damage = root.EnemyHp - now.EnemyHp;
+            double damage = now.Turn <= root.Turn + 1 ? IlsDamageWindow.Gain(root, now)
+                : root.EnemyHp - now.EnemyHp + now.DamageWindow.Pending - root.DamageWindow.Pending;
             double initiative = 8 * (root.AliveEnemyCount - now.AliveEnemyCount)
                 + 2 * now.EnemyWeakTurns + 3 * now.EnemyVulnerableTurns
                 + 2 * now.EnemyStrengthSuppression;
@@ -100,13 +198,31 @@ internal sealed partial class CombatBeamSolver
                 - 4 * atRisk - danger - price - 12 * extra + (atRisk <= 0 ? 35 : 0);
             double trade = .6 * growth + 1.15 * resources + .85 * damage + initiative + control
                 + FocusGain(root, now) - 1.5 * atRisk - danger - price - 10 * extra;
+            int pending = Math.Min(now.EnemyHp, now.DamageWindow.Pending);
+            if (tactics.Extended)
+            {
+                engine += .80 * pending + .45 * Math.Max(0, pending - before.DamageWindow.Pending);
+                trade += .45 * Math.Max(0, root.EnemyHp - now.EnemyHp) + (woke ? 8 : 0);
+                guard += 3 * asleep - (settled ? .4 * threat : 0);
+            }
+            // Reward an actual redraw more than approaching the next shuffle.
+            // A cycle without a payoff earns no accumulating shuffle bonus.
+            double cycle = 38 * casts + 1.3 * access + .35 * resources + .5 * damage
+                + .3 * growth + 10 * (progress + Math.Min(casts, now.ShufflesCrossed))
+                - 2 * atRisk - danger - price - 10 * extra;
             // Use the actual T2 draw and settled powers, never a projected end-turn hand.
-            double hint = settled ? CombatValueGuidance.RankOpening(child) : now.ActionPrior;
+            double hint = settled ? CombatValueGuidance.RankOpening(child)
+                : now.ActionPrior + (tactics.Extended ? Math.Min(0, now.TacticalChoicePrior) : 0);
+            if (tactics.Extended && settled && Node.Parent?.Turn != Node.Turn &&
+                before.Energy > 0 && before.HandCount > 0 && Asleep == 0)
+                hint -= 18;
             engine += hint;
             guard += hint;
             trade += hint;
             bool efficient = powers >= 2 && extra == 0 && atRisk <= Math.Max(1, root.PlayerMaxHp / 12);
-            return new(child, shape, engines, powers, top, fueled, efficient, early, boost, engine, guard, trade);
+            return new(child, shape, engines, powers, top, fueled, efficient, early, boost,
+                engine, guard, trade, cycle + hint, casts, asleep, woke, Origin: Origin,
+                FirstMove: first, PayloadFirst: lead);
         }
 
         private static double HandSetup(CombatBeamSolver solver, SimulationSnapshot now, bool settled, int chosen)
@@ -160,7 +276,7 @@ internal sealed partial class CombatBeamSolver
         }
     }
 
-    private static List<OpeningLine> SelectOpeningLines(List<OpeningLine> candidates, int width)
+    private static List<OpeningLine> SelectOpeningLines(List<OpeningLine> candidates, int width, bool extended)
     {
         // Reserve a representative of each family before adding cheaper,
         // potion-enabled and alternative tactical orders. Relax the diversity
@@ -168,9 +284,15 @@ internal sealed partial class CombatBeamSolver
         var leaders = new List<OpeningLine>(width);
         Span<StateFingerprint> states = stackalloc StateFingerprint[width];
         Span<ulong> shapes = stackalloc ulong[width];
+        Span<ulong> origins = stackalloc ulong[width];
+        Span<ulong> firstMoves = stackalloc ulong[width];
         for (int slot = 0; slot < width && slot < candidates.Count; slot++)
         {
-            var family = (OpeningFamily)(slot % 3);
+            // Keep the first short-horizon combat probes in their original order.
+            // Reserve a complete cycle tranche for every settled layer.
+            var family = extended ? (OpeningFamily)(slot % 4)
+                : width == IlsOpeningPool.Capacity && slot >= 3 && slot == Math.Min(width, candidates.Count) - 1
+                    ? OpeningFamily.Cycle : (OpeningFamily)(slot % 3);
             int best = -1, admitted = -1;
             double score = double.NegativeInfinity;
             for (int i = 0; i < candidates.Count; i++)
@@ -178,7 +300,16 @@ internal sealed partial class CombatBeamSolver
                 var line = candidates[i];
                 if (states[..slot].Contains(line.Node.StateKey)) continue;
                 int priority = shapes[..slot].Contains(line.Shape) ? 0 : 1;
-                bool preserve = slot switch
+                bool preserve = extended ? slot switch
+                {
+                    0 => line.Efficient || line.EngineFirst && line.Node.PotionCount <= 1,
+                    1 => line.Asleep > 0,
+                    2 => line.Woke,
+                    3 => line.PayloadFirst && line.Node.PotionCount == 0,
+                    4 or 5 or 6 or 7 => line.Node.PotionCount == 0,
+                    8 => line.ResourceBoost && line.Node.PotionCount == 1,
+                    _ => false,
+                } : slot switch
                 {
                     // Keep one engine that acts before any generator spends its
                     // triggers. A second seat protects real resource enablers.
@@ -188,13 +319,29 @@ internal sealed partial class CombatBeamSolver
                     7 or 8 => line.Fueled && line.Node.PotionCount == 1,
                     _ => false,
                 };
-                if (preserve) priority += 2;
                 double rank = family switch
                 {
                     OpeningFamily.Guard => line.Guard,
-                    OpeningFamily.Control => line.Control,
+                    OpeningFamily.Tempo => line.Tempo,
+                    OpeningFamily.Cycle => line.Cycle,
                     _ => line.Engine
                 };
+                if (extended)
+                {
+                    // Soft variety within an equal-cost tranche. Do not let a
+                    // novel play order outrank a full turn of avoided damage.
+                    rank += 9 * priority;
+                    if (line.Origin != 0)
+                        rank -= 14 * origins[..slot].Count(line.Origin);
+                    priority = slot < 8 && line.Node.PotionCount == 0 ? 2 : 0;
+                    if (preserve) priority++;
+                }
+                else if (preserve) priority += 2;
+                // The same opener can produce many different discards. Give
+                // a second starting order room to demonstrate its payoff.
+                if (extended && slot >= 2 && !firstMoves[..slot].Contains(line.FirstMove) &&
+                    line.Node.Action?.Kind != PlanActionKind.EndTurn) rank += 22;
+                if (extended && slot >= 4) rank -= 6 * firstMoves[..slot].Count(line.FirstMove);
                 if (priority > admitted || priority == admitted && rank > score)
                     (best, admitted, score) = (i, priority, rank);
             }
@@ -203,6 +350,8 @@ internal sealed partial class CombatBeamSolver
             leaders.Add(selected with { Family = family });
             states[slot] = selected.Node.StateKey;
             shapes[slot] = selected.Shape;
+            origins[slot] = selected.Origin;
+            firstMoves[slot] = selected.FirstMove;
         }
         return leaders;
     }

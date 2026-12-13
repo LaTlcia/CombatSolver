@@ -22,6 +22,9 @@ internal sealed record IlsOptions(int Seed, int StallLimit = 48, int MaxActions 
     internal bool Enabled(IlsFeatures flag) => (Features & flag) == flag;
     // Optional offline observation. Only immutable, already verified decisions leave a lane.
     internal Action<IlsRole, IlsOpeningPool.Seed>? OpeningObserver { get; init; }
+    // Imported prefixes are evidence to replay, never an admission to the proof tree.
+    internal IlsOpeningPool.Seed? TacticalSeed { get; init; }
+    internal OpeningFamily? TacticalPreference { get; init; }
     internal IlsRole Role { get; init; }
     public bool LossFirst { get; init; }
     public bool ExtendStallAfterDeath { get; init; }

@@ -48,7 +48,7 @@ internal static partial class WorkerPortfolio
         // At least half the request belongs to the primary until it finishes. A
         // delayed child can only take quota from the other half, never from lane zero.
         int primaryReserve = nodes - nodes / 2;
-        int auxiliarySlots = timeMs > MinimumWorkerWindowMs ? childCount : helpers;
+        int auxiliarySlots = childCount > helpers && CanStartWorkers(timeMs) ? childCount : helpers;
         int share = Math.Max(1, nodes / 2 / Math.Max(1, auxiliarySlots));
         var started = Stopwatch.GetTimestamp();
         using var isolation = SimulationNotificationIsolation.Enter(root.SupportsLocalLanes);
@@ -139,11 +139,9 @@ internal static partial class WorkerPortfolio
             else if (progress != null && takeover.CanBeCanceled) onProgress = PublishPrimary;
             var work = SolveWithWorkers(capture, childCount - lanes.Count, primaryReserve, root, names, damage, main,
                 token, stop.Token, onProgress, refining, seeds, activity,
-                lanes.Count == 0 ? null : RewardPrimary);
+                lanes.Count == 0 ? null : RewardPrimary, lanes.Count == 0 ? null : AdvanceFrontier);
             Volatile.Write(ref primaryFinished, 1);
             if (lanes.Count == 0) return work;
-            budget![0].Finish(checked((int)(work.TotalExpandedNodes + work.UnreportedWorkerNodeQuota)),
-                takeover.IsCancellationRequested ? "takeover" : null);
             if (work.ProvedIlsOptimum || WinCost.PolicyOptimal(work.CompleteVictoryCost) ||
                 policy.Interaction?.CurrentTakeoverRequest != null) stop.Cancel();
             WaitForLocalLanes(Task.WhenAll(lanes.Select(l => l.Completion)), stop.Token, () =>
@@ -214,13 +212,13 @@ internal static partial class WorkerPortfolio
                 progress?.Invoke(update with { Generation = takeover });
         }
 
-        void Reward(SearchLaneBudget.Lane lane, WinCost cost)
+        bool AdvanceFrontier(WinCost cost)
         {
             lock (frontier)
             {
-                bool global = verifiedBest is not { } bestCost || cost.CompareTo(bestCost) < 0;
-                if (global) verifiedBest = cost;
-                lane.Improved(global);
+                if (verifiedBest is { } bestCost && cost.CompareTo(bestCost) >= 0) return false;
+                verifiedBest = cost;
+                return true;
             }
         }
 
@@ -228,7 +226,7 @@ internal static partial class WorkerPortfolio
         {
             if (verifiedPrimary is { } previous && cost.CompareTo(previous) >= 0) return;
             verifiedPrimary = cost;
-            Reward(budget![0], cost);
+            budget![0].Improved(AdvanceFrontier(cost));
         }
 
         void Search(LocalLane lane, CombatRootSnapshot frozen, IlsRole role, int seed, CancellationToken cancellation)
@@ -267,7 +265,7 @@ internal static partial class WorkerPortfolio
                 cancellation.ThrowIfCancellationRequested();
                 activity.Verified();
                 published = cost;
-                Reward(lane.Quota, cost);
+                lane.Quota.Improved(AdvanceFrontier(cost));
                 lane.Offer(verified);
             }
             var final = CombatSearchCoordinator.Solve(frozen, names, damage, independent, cancellation, update =>

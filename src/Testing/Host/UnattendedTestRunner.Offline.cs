@@ -170,7 +170,11 @@ internal sealed partial class UnattendedTestRunner
                 case "SOLO-TURN-CACHE": await _runner.AssertIlsTurnCacheAsync(combat, combat.Players.Single()); break;
                 case "ILS-OPENING-MACROS": await _runner.AssertOpeningMacrosAsync(combat, combat.Players.Single()); break;
                 case "SOLO-POLICY-WIDENING": await _runner.AssertPolicyExpansionAsync(combat); break;
+                case "CHOICE-COMBINATION-CONTRACT":
+                    _runner._completedChecks.Add(AssertChoiceCombinationContract(combat, combat.Players.Single()));
+                    break;
                 case "SOLO-ILS-JOINT": await _runner.AssertIlsJointContractAsync(combat); break;
+                case "SOLO-RUNTIME-DIAGNOSTICS": await _runner.AssertRuntimeDiagnosticsAsync(combat); break;
                 case "SOLO-LANE-QUOTAS":
                     await AssertLaneQuotasAsync();
                     _runner._completedChecks.Add("LaneQuota:PrimaryFloor:RecentWins:NewOpenings:Retirement:Takeover:Generation");

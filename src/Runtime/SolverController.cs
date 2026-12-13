@@ -1292,7 +1292,8 @@ internal static partial class SolverController
                 $"strategic_hp_recovery_bound_postcombat_heal_hp={(rootSnapshot.HasOnlyPostCombatHealing ? Math.Max(0, rootSnapshot.PostCombatRelicHeal.UnconditionalHeal).ToString() : "unbounded")} " +
                 $"potion_reward={rootSnapshot.PotionRewardOutlook.Forecast}" +
                 $"/{rootSnapshot.PotionRewardOutlook.ForecastPotionId ?? "-"}" +
-                $"/credit={rootSnapshot.PotionRewardOutlook.ReplacementHpCredit}");
+                $"/credit={rootSnapshot.PotionRewardOutlook.ReplacementHpCredit}" +
+                PredictionRitsuHealingAudit.DescribeHealingPatches(rootSnapshot.HealingBoundCertificationSourceId));
             search.PotionRewardOutlook = rootSnapshot.PotionRewardOutlook;
             _combat.State = state;
             _combat.LatestResult = null;

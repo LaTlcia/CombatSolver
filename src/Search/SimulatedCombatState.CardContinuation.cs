@@ -49,11 +49,22 @@ internal sealed partial class SimulatedCombatState : ICombatPredictionCardContin
         public ICombatPredictionCapturedCardChoice Fork(PredictionForkContext context)
         {
             CardChoiceSpec spec = request.Spec!;
+            PredictedCard[] options = Remap(spec.Options);
+            bool same = spec.Options.Count == spec.SourceCards.Count;
+            for (int i = 0; same && i < options.Length; i++)
+                same = ReferenceEquals(spec.Options[i], spec.SourceCards[i]);
             return new CapturedManualChoice(request with { Spec = spec with
             {
-                Options = spec.Options.Select(context.RequireRemap).ToArray(),
-                SourceCards = spec.SourceCards.Select(context.RequireRemap).ToArray(),
+                Options = options,
+                SourceCards = same ? options : Remap(spec.SourceCards),
             } });
+
+            PredictedCard[] Remap(IReadOnlyList<PredictedCard> cards)
+            {
+                var mapped = new PredictedCard[cards.Count];
+                for (int i = 0; i < mapped.Length; i++) mapped[i] = context.RequireRemap(cards[i]);
+                return mapped;
+            }
         }
 
         public bool Resolve(CombatSolver.Engine.InCombat.Simulation.CombatPredictionSimulator simulator,

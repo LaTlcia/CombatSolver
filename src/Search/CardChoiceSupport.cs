@@ -112,7 +112,7 @@ internal static partial class CardChoiceSupport
 
         SimPlayerCombatState owner = simulator.State.GetPlayerCombatState(playedCard.Preview.Owner);
         CardModel card = playedCard.Preview;
-        IEnumerable<PredictedCard> discardBeforeResolution = owner.DiscardPile.Cards
+        IEnumerable<PredictedCard> DiscardBeforeResolution() => owner.DiscardPile.Cards
             .Where(item => !ReferenceEquals(item.Original, playedCard.Original));
 
         CombatPredictionCardGenerationOptionsEntry? generated = simulator.History.FindLatestCardGenerationOptions(playedCard);
@@ -137,11 +137,9 @@ internal static partial class CardChoiceSupport
             LockedIn => Spec(owner, PlanChoiceEffect.MoveToHand, PileType.Draw, 1,
                 owner.DrawPile.Cards.Where(item => item.Preview.Tags.Contains(CardTag.Shoot))),
             TrueGrit when card.IsUpgraded => Spec(owner, PlanChoiceEffect.Exhaust, PileType.Hand, 1, owner.Hand.Cards),
-            Hologram => Spec(owner, PlanChoiceEffect.MoveToHand, PileType.Discard, 1, discardBeforeResolution),
-            Graveblast => Spec(owner, PlanChoiceEffect.MoveToHand, PileType.Discard, 1, discardBeforeResolution),
+            Hologram or Graveblast => Spec(owner, PlanChoiceEffect.MoveToHand, PileType.Discard, 1, DiscardBeforeResolution()),
             WahKi when simulator.IsEnding || simulator.State.GetCreature(card.Owner.Creature).IsDead => null,
-            Headbutt or WahKi => Spec(owner, PlanChoiceEffect.MoveToDrawTop, PileType.Discard, 1, discardBeforeResolution),
-            CosmicIndifference => Spec(owner, PlanChoiceEffect.MoveToDrawTop, PileType.Discard, 1, discardBeforeResolution),
+            Headbutt or WahKi or CosmicIndifference => Spec(owner, PlanChoiceEffect.MoveToDrawTop, PileType.Discard, 1, DiscardBeforeResolution()),
             SecretWeapon => Spec(owner, PlanChoiceEffect.MoveToHand, PileType.Draw, 1,
                 owner.DrawPile.Cards.Where(item => item.Preview.Type == CardType.Attack)),
             SecretTechnique => Spec(owner, PlanChoiceEffect.MoveToHand, PileType.Draw, 1,
@@ -150,12 +148,12 @@ internal static partial class CardChoiceSupport
             Dredge => Spec(owner, PlanChoiceEffect.MoveToHand, PileType.Discard,
                 Math.Min(card.DynamicVars.Cards.IntValue,
                     simulator.GetMaxHandSize(card.Owner) - owner.Hand.Cards.Count),
-                discardBeforeResolution),
+                DiscardBeforeResolution()),
             NeowsFury => RangeSpec(owner, PlanChoiceEffect.MoveToHand, PileType.Discard,
                 0,
                 Math.Min(card.DynamicVars.Cards.IntValue,
                     simulator.GetMaxHandSize(card.Owner) - owner.Hand.Cards.Count),
-                discardBeforeResolution),
+                DiscardBeforeResolution()),
             Survivor or Acrobatics or DaggerThrow => Spec(owner, PlanChoiceEffect.Discard, PileType.Hand, 1, owner.Hand.Cards),
             BurningPact => Spec(owner, PlanChoiceEffect.Exhaust, PileType.Hand, 1, owner.Hand.Cards),
             Prepared => Spec(owner, PlanChoiceEffect.Discard, PileType.Hand, card.DynamicVars.Cards.IntValue, owner.Hand.Cards),
@@ -215,7 +213,8 @@ internal static partial class CardChoiceSupport
         int count = Math.Min(spec.MinCount, spec.Options.Count);
         bool fromHand = spec.SourcePile == PileType.Hand;
         List<PredictedCard> selection = (fromHand
-                ? spec.Options.OrderBy(card => CardValue(card.Preview))
+                ? spec.Options.OrderBy(card => spec.Effect is PlanChoiceEffect.Discard or PlanChoiceEffect.DiscardAndDraw
+                    ? RemovalPriority(spec, card) : CardValue(card.Preview))
                 : spec.Options.OrderByDescending(card => CardValue(card.Preview)))
             .ThenBy(ChoiceCardKey, StringComparer.Ordinal)
             .Take(count)
@@ -262,7 +261,13 @@ internal static partial class CardChoiceSupport
         SolverDisplayNames displayNames,
         int maxPileBranches,
         int maxHandBranches)
+        => BuildChoices(spec, displayNames, maxPileBranches, maxHandBranches, null, out _);
+
+    internal static IReadOnlyList<PlanCardChoice> BuildChoices(
+        CardChoiceSpec spec, SolverDisplayNames displayNames, int maxPileBranches, int maxHandBranches,
+        ChoiceWindow? window, out int offered)
     {
+        offered = 0;
         if (spec.MaxCount < spec.MinCount)
             return [];
         if (spec.IsImplicitAllSelection)
@@ -297,9 +302,9 @@ internal static partial class CardChoiceSupport
                 : spec.Options.OrderByDescending(card => CardValue(card.Preview)))
             .ThenBy(ChoiceCardKey, StringComparer.Ordinal)
             .ToList();
-        string[] orderedSemanticKeys = ordered
-            .Select(ChoiceCardKey)
-            .ToArray();
+        string[] orderedSemanticKeys = new string[ordered.Count];
+        for (int index = 0; index < ordered.Count; index++)
+            orderedSemanticKeys[index] = ChoiceCardKey(ordered[index]);
         // Removing equal cards from separate runs changes the remaining ordered pile.
         // Adjacent equal copies still produce the same routing result and can share a branch.
         Dictionary<PredictedCard, int>? routingRuns = null;
@@ -362,15 +367,23 @@ internal static partial class CardChoiceSupport
         }
 
         int effectiveBranchLimit = Math.Max(branchLimit, cardinalityRepresentatives.Count);
-        List<IReadOnlyList<PredictedCard>> retained = diversifyHandDiscard
+        // If the configured semantic budget covers every discard, admission
+        // can rank them directly. Do not create tokens for postponed choices.
+        bool direct = diversifyHandDiscard && window is { } batch && selections.Count > batch.Width
+            && selections.Count <= effectiveBranchLimit && selections.Count <= (spec.MaxBranches ?? int.MaxValue);
+        List<IReadOnlyList<PredictedCard>> retained = direct ? selections : diversifyHandDiscard
             ? BuildHandDiscardRepresentatives(spec, selections, effectiveBranchLimit)
-            : cardinalityRepresentatives.ToList();
+            : cardinalityRepresentatives;
         if (!diversifyHandDiscard)
         {
-            retained.AddRange(selections
-                .OrderByDescending(selection => ChoicePriority(spec, selection))
-                .Where(selection => !retained.Contains(selection))
-                .Take(effectiveBranchLimit - retained.Count));
+            if (minTake == maxTake && !IsIdentityChangingPersistentChoiceEffect(spec.Effect)
+                && selections.Count <= effectiveBranchLimit)
+                retained = selections;
+            else
+                retained.AddRange(selections
+                    .OrderByDescending(selection => ChoicePriority(spec, selection))
+                    .Where(selection => !retained.Contains(selection))
+                    .Take(effectiveBranchLimit - retained.Count));
         }
 
         // With unique option keys, every combination already has a unique semantic
@@ -385,6 +398,12 @@ internal static partial class CardChoiceSupport
                 effectiveBranchLimit,
                 MaximumIdentityOccurrenceReservedBranches);
         }
+        else if (window is { } sample && retained.Count <= (spec.MaxBranches ?? int.MaxValue))
+        {
+            offered = retained.Count;
+            if (retained.Count > sample.Width)
+                AdmitCombinations(sample, spec, retained);
+        }
 
         IEnumerable<IReadOnlyList<PredictedCard>> orderedRetained = retained
             .OrderByDescending(selection => ChoicePriority(spec, selection));
@@ -394,16 +413,31 @@ internal static partial class CardChoiceSupport
         // A physical card's token is immutable while this choice set is built. Multi-card
         // branches often select it repeatedly; preserve its exact source/option occurrence
         // while sharing only the resulting value, never a cache across calls or mutations.
-        Dictionary<PredictedCard, PlanCardToken>? tokensByCard = maxTake > 1 && retained.Count > 1
-            ? new(ReferenceEqualityComparer.Instance) : null;
-        return orderedRetained
-            .Take(spec.MaxBranches ?? int.MaxValue)
-            .Select(selection => new PlanCardChoice(
-                spec.Effect,
-                spec.SourcePile,
-                ToTokensWithReuse(selection, spec.Options, spec.SourceCards, displayNames.Card, tokensByCard),
-                ContextId: spec.ContextId))
-            .ToList();
+        int takeCount = Math.Clamp(spec.MaxBranches ?? int.MaxValue, 0, retained.Count);
+        if (takeCount == 0) return [];
+        Dictionary<PredictedCard, PlanCardToken>? tokensByCard = maxTake > 1 && takeCount > 1
+            ? new(Math.Min(spec.Options.Count, 16), ReferenceEqualityComparer.Instance) : null;
+        Func<CardModel, string> title = displayNames.Card;
+        var choices = new List<PlanCardChoice>(takeCount);
+        var route = window.GetValueOrDefault();
+        bool score = route.Routed != null && route.Scorer != null && takeCount > 1;
+        int optionCount = score ? spec.Options.Count : 0;
+        Span<CombatChoiceFeatures.Option> options = optionCount <= 96
+            ? stackalloc CombatChoiceFeatures.Option[optionCount] : new CombatChoiceFeatures.Option[optionCount];
+        Span<float> row = stackalloc float[score ? ChoiceFeatureCount : 0];
+        var prompt = score ? new CombatChoiceFeatures(route.Simulator, route.Player, spec, options, row) : default;
+        foreach (var selection in orderedRetained)
+        {
+            var tokens = ToTokensWithReuse(selection, spec.Options, spec.SourceCards, title, tokensByCard);
+            if (score)
+            {
+                prompt.Read(selection, out _, out _);
+                route.Routed![tokens] = route.Scorer!(row);
+            }
+            choices.Add(new PlanCardChoice(spec.Effect, spec.SourcePile, tokens, ContextId: spec.ContextId));
+            if (choices.Count == takeCount) break;
+        }
+        return choices;
     }
 
     internal static bool IsIdentityChangingPersistentChoiceEffect(PlanChoiceEffect effect)
@@ -795,52 +829,87 @@ internal static partial class CardChoiceSupport
         return true;
     }
 
+    private readonly record struct DiscardTraits(bool Sly, bool Dead, bool Retained, double Loss);
+
+    // Stable descending priority already settles every tie. Compute each
+    // option's traits once, then take the first maximum for each objective.
     private static List<IReadOnlyList<PredictedCard>> BuildHandDiscardRepresentatives(
         CardChoiceSpec spec,
         IReadOnlyList<IReadOnlyList<PredictedCard>> selections,
         int limit)
     {
-        List<IReadOnlyList<PredictedCard>> ranked = selections
-            .OrderByDescending(selection => ChoicePriority(spec, selection))
-            .ToList();
-        List<IReadOnlyList<PredictedCard>> retained = [];
-
-        void Add(IReadOnlyList<PredictedCard>? selection)
+        var ranked = selections.OrderByDescending(selection => ChoicePriority(spec, selection)).ToList();
+        if (ranked.Count <= 1) return ranked;
+        Span<DiscardTraits> traits = spec.Options.Count <= 96
+            ? stackalloc DiscardTraits[spec.Options.Count] : new DiscardTraits[spec.Options.Count];
+        for (int i = 0; i < traits.Length; i++)
         {
-            if (selection != null && retained.Count < limit && !retained.Contains(selection))
-                retained.Add(selection);
+            var card = spec.Options[i].Preview;
+            traits[i] = new(card.IsSlyThisTurn,
+                card.Type is CardType.Status or CardType.Curse
+                    || card.GetKeywordsWithSources(KeywordSources.Local).Contains(CardKeyword.Unplayable),
+                card._hasSingleTurnRetain || card.LocalKeywords.Contains(CardKeyword.Retain),
+                DiscardLoss(card));
+        }
+        int sly = 0, dead = 0, retained = 0, loss = 0;
+        int mostSly = 0, mostDead = 0, mostRetained = 0;
+        double mostLoss = 0;
+        for (int i = 0; i < ranked.Count; i++)
+        {
+            int s = 0, d = 0, r = 0;
+            double l = 0;
+            var selection = ranked[i];
+            for (int j = 0; j < selection.Count; j++)
+            {
+                var t = traits[OptionIndex(spec, selection[j])];
+                if (t.Sly) s++;
+                if (t.Dead) d++;
+                if (t.Retained) r++;
+                l += t.Loss;
+            }
+            if (s > mostSly) (mostSly, sly) = (s, i);
+            if (d > mostDead) (mostDead, dead) = (d, i);
+            if (r > mostRetained) (mostRetained, retained) = (r, i);
+            if (l > mostLoss) (mostLoss, loss) = (l, i);
         }
 
-        Add(ranked.FirstOrDefault());
-        Add(ranked
-            .OrderByDescending(selection => selection.Count(card => card.Preview.IsSlyThisTurn))
-            .ThenByDescending(selection => ChoicePriority(spec, selection))
-            .FirstOrDefault());
-        Add(ranked
-            .OrderByDescending(selection => selection.Count(card =>
-                card.Preview.Type is CardType.Status or CardType.Curse
-                || card.Preview.GetKeywordsWithSources(KeywordSources.Local)
-                    .Contains(CardKeyword.Unplayable)))
-            .ThenByDescending(selection => ChoicePriority(spec, selection))
-            .FirstOrDefault());
-        Add(ranked
-            .OrderByDescending(selection => selection.Count(card => card.Preview._hasSingleTurnRetain
-                || card.Preview.LocalKeywords.Contains(CardKeyword.Retain)))
-            .ThenByDescending(selection => ChoicePriority(spec, selection))
-            .FirstOrDefault());
-        Add(ranked
-            .OrderByDescending(selection => selection.Sum(card => CardValue(card.Preview)))
-            .ThenByDescending(selection => ChoicePriority(spec, selection))
-            .FirstOrDefault());
-
-        foreach (PredictedCard option in spec.Options.DistinctBy(ChoiceCardKey))
+        List<IReadOnlyList<PredictedCard>> result = new(Math.Min(limit, ranked.Count));
+        void Add(int index)
         {
-            string optionKey = ChoiceCardKey(option);
-            Add(ranked.FirstOrDefault(selection => selection.Any(card => ChoiceCardKey(card) == optionKey)));
+            var candidate = ranked[index];
+            if (result.Count < limit && !result.Contains(candidate)) result.Add(candidate);
         }
-        foreach (IReadOnlyList<PredictedCard> selection in ranked)
-            Add(selection);
-        return retained;
+        Add(0);
+        Add(sly);
+        Add(dead);
+        Add(retained);
+        Add(loss);
+        for (int i = 0; i < spec.Options.Count && result.Count < limit; i++)
+        {
+            string key = ChoiceCardKey(spec.Options[i]);
+            for (int j = 0; j < ranked.Count; j++)
+            {
+                if (!ContainsKey(ranked[j], key)) continue;
+                Add(j);
+                break;
+            }
+        }
+        for (int i = 0; i < ranked.Count && result.Count < limit; i++) Add(i);
+        return result;
+
+        static bool ContainsKey(IReadOnlyList<PredictedCard> selection, string key)
+        {
+            for (int i = 0; i < selection.Count; i++)
+                if (ChoiceCardKey(selection[i]) == key) return true;
+            return false;
+        }
+    }
+
+    private static int OptionIndex(CardChoiceSpec spec, PredictedCard option)
+    {
+        for (int i = 0; i < spec.Options.Count; i++)
+            if (ReferenceEquals(spec.Options[i], option)) return i;
+        throw new InvalidOperationException("Selection contains a card outside the captured option list.");
     }
 
     public static PlanCardChoice BuildRequestedChoice(
@@ -974,14 +1043,32 @@ internal static partial class CardChoiceSupport
     // A completed selection is immutable and belongs to exactly one BuildChoices call.
     // Lazy scoring preserves paths that never inspect a priority (including Take(0)).
     // Identity supplements create their own selections and use the original evaluator.
-    private sealed class ScoredCardSelection(PredictedCard[] cards) : IReadOnlyList<PredictedCard>
+    private sealed class ScoredCardSelection : IReadOnlyList<PredictedCard>
     {
+        // The common one- and two-card choices only need two references,
+        // including combinations that admission will defer before tokenization.
+        private readonly PredictedCard? _first, _second;
+        private readonly PredictedCard[]? _many;
         private bool _hasPriority;
         private double _priority;
-        public int Count => cards.Length;
-        public PredictedCard this[int index] => cards[index];
+        public ScoredCardSelection(List<PredictedCard> cards)
+        {
+            Count = cards.Count;
+            if (Count > 2) _many = cards.ToArray();
+            else
+            {
+                if (Count > 0) _first = cards[0];
+                if (Count > 1) _second = cards[1];
+            }
+        }
+        public int Count { get; }
+        public PredictedCard this[int index] => _many != null ? _many[index]
+            : index == 0 && _first != null ? _first
+            : index == 1 && _second != null ? _second : throw new ArgumentOutOfRangeException(nameof(index));
         public IEnumerator<PredictedCard> GetEnumerator()
-            => ((IEnumerable<PredictedCard>)cards).GetEnumerator();
+        {
+            for (int i = 0; i < Count; i++) yield return this[i];
+        }
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
 
         public double Priority(CardChoiceSpec spec)
@@ -1009,9 +1096,7 @@ internal static partial class CardChoiceSupport
             return;
         if (current.Count == count)
         {
-            // Consumers only inspect a completed selection. Its array remains exclusive,
-            // while the recursion's temporary list is reused for the next cardinality.
-            output.Add(new ScoredCardSelection(current.ToArray()));
+            output.Add(new ScoredCardSelection(current));
             return;
         }
         for (int i = start; i <= options.Count - (count - current.Count); i++)
@@ -1048,12 +1133,14 @@ internal static partial class CardChoiceSupport
         Func<CardModel, string> displayName,
         Dictionary<PredictedCard, PlanCardToken>? tokensByCard)
     {
-        List<PlanCardToken> tokens = new(selected.Count);
-        foreach (PredictedCard card in selected)
+        if (selected.Count == 0) return [];
+        var tokens = new PlanCardToken[selected.Count];
+        for (int i = 0; i < selected.Count; i++)
         {
+            var card = selected[i];
             if (tokensByCard is not null && tokensByCard.TryGetValue(card, out PlanCardToken? cached))
             {
-                tokens.Add(cached);
+                tokens[i] = cached;
                 continue;
             }
             string stateKey = ChoiceCardKey(card);
@@ -1068,7 +1155,7 @@ internal static partial class CardChoiceSupport
                 optionOccurrence,
                 displayName(card.Preview));
             tokensByCard?.Add(card, token);
-            tokens.Add(token);
+            tokens[i] = token;
         }
         return tokens;
     }
@@ -1087,12 +1174,19 @@ internal static partial class CardChoiceSupport
         return occurrence;
     }
 
+    private static List<PredictedCard> ResolveTokens(IReadOnlyList<PredictedCard> source, IReadOnlyList<PlanCardToken> tokens)
+    {
+        var selected = new List<PredictedCard>(tokens.Count);
+        for (int i = 0; i < tokens.Count; i++) selected.Add(Find(source, tokens[i]));
+        return selected;
+    }
+
     private static PredictedCard Find(IReadOnlyList<PredictedCard> cards, PlanCardToken token)
     {
-        return cards.Where(card => MatchesToken(card, token))
-            .Skip(token.SourceOccurrence)
-            .FirstOrDefault()
-            ?? throw new InvalidPlannedChoiceBranchException(
+        int occurrence = token.SourceOccurrence;
+        for (int i = 0; i < cards.Count; i++)
+            if (MatchesToken(cards[i], token) && occurrence-- == 0) return cards[i];
+        throw new InvalidPlannedChoiceBranchException(
                 $"选牌回放时找不到 {token.CardId}+{token.UpgradeLevel}#{token.SourceOccurrence}；" +
                 $"候选={string.Join(',', cards.Select(ChoiceCardKey))}。");
     }
@@ -1107,16 +1201,21 @@ internal static partial class CardChoiceSupport
 
     private static double EvaluateChoicePriority(CardChoiceSpec spec, IReadOnlyList<PredictedCard> cards)
     {
-        double value = cards.Sum(card => spec.Effect is PlanChoiceEffect.Transform or PlanChoiceEffect.Exhaust
-            ? RemovalPriority(spec, card)
-            : CardValue(card.Preview));
         if (spec.Effect == PlanChoiceEffect.Discard && spec.SourcePile != PileType.Hand)
             return ReorderDiscardPriority(spec, cards);
+        if (spec.Effect is PlanChoiceEffect.Discard or PlanChoiceEffect.DiscardAndDraw)
+        {
+            double loss = 0;
+            for (int i = 0; i < cards.Count; i++) loss += RemovalPriority(spec, cards[i]);
+            return -loss;
+        }
+        double value = 0;
+        for (int i = 0; i < cards.Count; i++)
+            value += spec.Effect is PlanChoiceEffect.Transform or PlanChoiceEffect.Exhaust
+                ? RemovalPriority(spec, cards[i]) : CardValue(cards[i].Preview);
         return spec.Effect switch
         {
             PlanChoiceEffect.Transform => cards.Count * spec.ReplacementValue - value,
-            PlanChoiceEffect.Discard or PlanChoiceEffect.DiscardAndDraw =>
-                cards.Sum(DiscardTriggerValue) - value,
             PlanChoiceEffect.Exhaust => -value,
             _ => value,
         };
@@ -1173,6 +1272,10 @@ internal static partial class CardChoiceSupport
     /// </remarks>
     private static double RemovalPriority(CardChoiceSpec spec, PredictedCard card)
     {
+        if (spec.SourcePile == PileType.Hand && spec.Effect is PlanChoiceEffect.Discard or PlanChoiceEffect.DiscardAndDraw)
+            return card.Preview.IsSlyThisTurn
+                ? -Math.Max(DiscardLoss(card.Preview), DiscardTriggerValue(card))
+                : DiscardLoss(card.Preview);
         double value = spec.Effect is PlanChoiceEffect.Exhaust or PlanChoiceEffect.Transform
             ? BasicCardRemovalValue(card.Preview) ?? CardValue(card.Preview)
             : CardValue(card.Preview);

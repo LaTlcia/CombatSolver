@@ -101,7 +101,12 @@ internal sealed partial class CombatBeamSolver
         int? optimalAtExpansion = null;
         bool policyOptimal = false;
         bool useJoint = options.Enabled(IlsFeatures.Joint) && !anneal;
+        var polish = useJoint && options.LossFirst && VerificationRoute == null && !collectProof
+            ? new IlsPolishTrack(policy.LocalLane?.LaneCount ?? 1) : null;
         var joint = new IlsJointTrack();
+        var failures = useJoint && options.LossFirst && playableRoots.Length == 1 && !collectProof &&
+            (options.Role != IlsRole.Primary || policy.LocalLane == null)
+            ? new IlsFailureFrontier<List<SearchNode>>() : null;
         var macros = !anneal && options.Enabled(IlsFeatures.Opening)
             ? CreateOpeningMacros(playableRoots, options, clock) : null;
         // The main lane, exact domains and diagnostic paths always expand the full action set.
@@ -143,6 +148,18 @@ internal sealed partial class CombatBeamSolver
             while (!ShouldStop() && playableRoots.Length != 0
                 && (OpeningWarmupPending() || stalled < options.StallLimit || HasPendingTurnWork() || ContinueAfterDeath() || TryRestart()))
             {
+                // Audit each improved incumbent once, outside Observe so replay cannot
+                // recursively audit a sibling or hold the previous batch's simulators.
+                if (polish != null && _lossFirstBest is { } incumbent && polish.NeedsReview(incumbent))
+                {
+                    polish.Review(this, incumbent, ShouldStop, n =>
+                    {
+                        if (beforeParent(n, 1, completed.Count)) return true;
+                        interrupted = true;
+                        return false;
+                    }, n => afterParent(n, 1, completed.Count), Observe);
+                    if (ShouldStop()) break;
+                }
                 List<SearchNode>? turnPath = null;
 #if OFFLINE_SEARCH_EXPERIMENTS
                 if (turns != null)
@@ -205,6 +222,7 @@ internal sealed partial class CombatBeamSolver
                     {
                         openingFamily = macros.LastFamily;
                         if (useJoint) joint.ConsiderOpening(turnPath);
+                        if (auxiliary) macros.Relay(turnPath[^1], Children, ShouldStop);
                     }
                 }
                 int protectionPeriod = options.Role == IlsRole.Conserve ? 2 : 4;
@@ -252,10 +270,20 @@ internal sealed partial class CombatBeamSolver
                 bool probe = openingIncumbents != null && openingPass == 0;
                 if (openingIncumbents != null) current = openingIncumbents[rootSlot];
                 int localAttempt = openingIncumbents == null || extraVisit ? startAttempt : Math.Max(0, openingPass - 1);
+                // A failed engine can break through a whole turn earlier than
+                // the survival leader. Nominate it for a joint or single cut
+                // without replacing the incumbent or its no-repeat schedule.
+                // Keep one unperturbed survival track until a complete
+                // rotation of repair styles has failed to improve it.
+                List<SearchNode>? alternate = turnPath == null && localAttempt >= 3 &&
+                    (options.Role != IlsRole.Rescue || stalled >= 9) &&
+                    (localAttempt & 7) is 3 or 6 && _lossFirstBest == null && current is { Count: > 2 }
+                    ? failures?.Alternate(current) : null;
+                var reference = alternate ?? current;
                 // Joint repairs and real next-turn openings use the ordinary suffix rollout,
                 // terminal comparison and potion audit. A partial probe cannot evict a win.
                 if (useJoint && turnPath == null && playableRoots.Length == 1 &&
-                    joint.TryRepair(this, playableRoots[rootSlot], current, _lossFirstBest, options,
+                    joint.TryRepair(this, playableRoots[rootSlot], reference, _lossFirstBest, options,
                         localAttempt, Children, ShouldStop, out var proposal))
                 {
                     if (proposal is not { Count: > 1 }) { stalled++; attempts++; continue; }
@@ -263,8 +291,9 @@ internal sealed partial class CombatBeamSolver
                 }
                 int style = openingFamily switch
                 {
-                    OpeningFamily.Engine => 2,
+                    OpeningFamily.Engine or OpeningFamily.Cycle => 2,
                     OpeningFamily.Guard => 0,
+                    _ when options.TacticalPreference == OpeningFamily.Tempo => localAttempt % 3 == 0 ? 0 : 1,
                     _ => options.Role switch
                     {
                         IlsRole.Rescue => localAttempt % 3 == 2 ? 1 : 0,
@@ -276,7 +305,8 @@ internal sealed partial class CombatBeamSolver
                 // A low-cost setup deserves a complete trial without spending the
                 // remaining inventory. These restricted edges stay out of the proof tree.
                 if (smart && turnPath is { Count: > 1 } && turnPath[^1].Turn > _startTurnNumber &&
-                    (options.Role == IlsRole.Conserve || openingFamily == OpeningFamily.Engine && options.Role == IlsRole.Explore))
+                    (options.Role == IlsRole.Conserve ||
+                        openingFamily is OpeningFamily.Engine or OpeningFamily.Cycle && options.Role == IlsRole.Explore))
                 {
                     var start = turnPath[^1];
                     turnPath.RemoveAt(turnPath.Count - 1);
@@ -290,11 +320,12 @@ internal sealed partial class CombatBeamSolver
                     }
                 }
                 // Open with three independent repairs; subsequent moves modify an incumbent.
-                bool mutate = turnPath == null && (localAttempt >= 3 || earliestTurn.HasValue) && current is { Count: > 1 };
+                bool mutate = turnPath == null && (localAttempt >= 3 || earliestTurn.HasValue) && reference is { Count: > 1 };
                 IlsMove? move = null;
-                if (mutate && tree != null)
+                if (mutate && tree != null && alternate == null)
                 {
-                    schedule ??= new IlsMoveSchedule(current!, tree, interleave: useJoint);
+                    schedule ??= new IlsMoveSchedule(current!, tree, interleave: useJoint,
+                        protectNarrowCuts: options.Role == IlsRole.Rescue);
                     move = schedule.Next(random);
                     if (move == null && schedule.Covered)
                     {
@@ -304,17 +335,17 @@ internal sealed partial class CombatBeamSolver
                     }
                     if (move is { } scheduled) style = scheduled.Style;
                 }
-                int cut = move?.Cut ?? (mutate ? ChooseIlsCut(current!, random, localAttempt, options.Role) : 0);
+                int cut = move?.Cut ?? (mutate ? ChooseIlsCut(reference!, random, localAttempt, options.Role) : 0);
                 // First give every playable root one expansion. Resume that exact
                 // ordered prefix on its next visit, before starting other repair styles.
                 List<SearchNode>? prefix = openingProbes != null && openingPass == 1 ? openingProbes[rootSlot] : null;
-                var path = turnPath ?? prefix ?? (mutate ? current!.GetRange(0, cut) : []);
-                SearchNode anchor = turnPath != null || prefix != null ? path[^1] : mutate ? current![cut] : playableRoots[rootSlot];
+                var path = turnPath ?? prefix ?? (mutate ? reference!.GetRange(0, cut) : []);
+                SearchNode anchor = turnPath != null || prefix != null ? path[^1] : mutate ? reference![cut] : playableRoots[rootSlot];
                 if (turnPath == null && anchor.IsTerminal) { attempts++; stalled++; continue; }
                 SearchNode node = anchor;
                 if (turnPath == null && prefix == null) path.Add(node);
                 bool reuseSuffix = mutate && style != 1 && options.Role != IlsRole.Explore;
-                PlanAction? displaced = mutate ? current![cut + 1].Action : null;
+                PlanAction? displaced = mutate ? reference![cut + 1].Action : null;
                 try
                 {
                     while (!node.IsTerminal && path.Count <= options.MaxActions
@@ -329,7 +360,7 @@ internal sealed partial class CombatBeamSolver
                             int step = path.Count - 1;
                             bool atCut = mutate && step == cut;
                             PlanAction? hint = reuseSuffix && step == cut + 1 ? displaced
-                                : reuseSuffix && step + 1 < current!.Count ? current[step + 1].Action : null;
+                                : reuseSuffix && step + 1 < reference!.Count ? reference[step + 1].Action : null;
                             var recommendation = node.ActionCount == 0 ? openingPrior?.Match(children) : null;
                             if (recommendation != null && guidedVisits == 0 && guidedStart == null && !recommendation.IsTerminal)
                             {
@@ -357,6 +388,7 @@ internal sealed partial class CombatBeamSolver
                         openingProbes![rootSlot] = path;
                     else if (path.Count > 1 && (node.IsTerminal || !ShouldStop()))
                     {
+                        RememberFailure(path);
                         SearchNode? previous = current?[^1];
                         bool improve = previous == null || CompareIlsPaths(node, previous) < 0;
                         bool replace = improve;
@@ -499,7 +531,12 @@ internal sealed partial class CombatBeamSolver
         string stopReason = _exhaustiveNoVictory ? "proved_loss" : policyOptimal ? "policy_optimal_reached" : lossTargetReached ? "proven_fastest_floor" : certified ? "certified" : hitTarget ? "target"
             : interrupted ? "interrupted" : timedOut ? "time" : _ilsActionBudgetReached ? "action_budget"
             : _run.Expanded >= EffectiveIlsNodeLimit ? "nodes" : exhausted ? "neighborhood" : "stall";
-        string summary = $"{joint.Summary} protected_setups={protectedSetups} {macros?.Summary} {IlsTurnCacheSummary}{prior?.Summary} spend_repairs={suffixRepairs}";
+        string summary = $"{joint.Summary} protected_setups={protectedSetups} {macros?.Summary} {IlsTurnCacheSummary}{prior?.Summary} spend_repairs={suffixRepairs} {polish?.Summary} {failures?.Summary}";
+        if (_lossFirstBest is { } bestWin && policy.LocalLane != null)
+        {
+            var cost = LossWinCost(bestWin);
+            summary += $" lane_loss={cost.Loss} lane_price={cost.Resources?.PotionPrice} lane_kill={cost.KillTurn}";
+        }
         policy.LocalLane?.ReportStop(stopReason, attempts, restarts, accepted, summary);
         policy.Diagnostics.Info($"[CombatSolver/Test] ILS_RUN seed={options.Seed} attempts={attempts} " +
             $"zero_track={protectedVisits} step_down={stepDownVisits} step_down_cross_turn_wins={crossTurnStepDownWins} guided={guidedVisits} after_optimum={(optimalAtExpansion.HasValue ? _run.Expanded - optimalAtExpansion : null)} accepted={accepted} anneal={anneal} uphill={acceptedUphill} plateau={acceptedPlateau} first_win_ms={firstWinMs} first_win_transitions={firstWinTransitions} " +
@@ -533,6 +570,21 @@ internal sealed partial class CombatBeamSolver
             return true;
         }
 
+        void RememberFailure(List<SearchNode> path)
+        {
+            if (failures == null || _lossFirstBest != null || path.Count < 3 ||
+                !ReferenceEquals(path[0], playableRoots[0])) return;
+            var last = path[^1];
+            var state = last.Snapshot;
+            if (!state.PlayerDead || last.HasPredictionRisk || last.BoundaryReason != SearchBoundaryReason.None) return;
+            // Measure engine maturity at the last decision. Death cleanup may
+            // have removed every friendly power. Use no post-death simulator.
+            var live = path[^2].Snapshot;
+            int maturity = IlsDamageWindow.SetupValue(live) + live.DamageWindow.Pending + live.FutureResourceValue;
+            failures.Offer(new(state.DeathTurn ?? last.Turn,
+                Math.Max(0, state.EnemyHp - state.DamageWindow.Pending), maturity, last.PotionStrategicCost), path);
+        }
+
         bool TryRestart()
         {
             if (!options.RestartAfterDeath || !hasAlternative || ShouldStop()) return false;
@@ -564,6 +616,7 @@ internal sealed partial class CombatBeamSolver
             }
             attemptsBeforeStart = attempts;
             joint.ResetReference();
+            failures?.Reset();
             fairOpeningVisits = 0;
             stalled = 0;
             sawDeath = exhausted = false;
@@ -698,6 +751,7 @@ internal sealed partial class CombatBeamSolver
             }
             node.Snapshot.ReleaseSimulator();
             if (sawCrossTurnWin) crossTurnStepDownWins++;
+            RememberFailure(path);
             return path.Count > 1 ? path : null;
         }
 

@@ -402,6 +402,7 @@ internal sealed record SolverProgress(
     int RequestBudgetMilliseconds = 0)
 {
     internal CancellationToken Generation { get; init; }
+    internal int TransitionCount { get; init; }
 
     internal bool ImprovesHopperEvidence(SolverResult? previous) =>
         SolverResult.ImprovesHopperLoss(SpeculativeRoutePreview?.HopperRecoveryLoss, previous?.HopperRecoveryLoss)

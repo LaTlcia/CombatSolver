@@ -411,8 +411,13 @@ internal sealed partial class TeamNativePotionBranch
 
     private bool ReadyRequestedPlayers()
     {
-        if (Combat.RequestedTeamTurnEnds is not { Count: > 0 } requested) return false;
-        _ready = _ready.Concat(requested).ToHashSet();
+        if (!Combat.PlayerTurnEndRequested) return false;
+        // A single-seat fork records the request only on the phase flag.
+        // Consume it before forking the round transition, exactly as for a party.
+        if (Combat.Players.Count == 1) _ready = new HashSet<ulong> { Combat.Players[0].NetId };
+        else if (Combat.RequestedTeamTurnEnds is { Count: > 0 } requested)
+            _ready = _ready.Concat(requested).ToHashSet();
+        else throw new InvalidOperationException("Team end-turn request has no owner.");
         Combat.ConsumePlayerTurnEndRequest();
         return true;
     }
