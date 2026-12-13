@@ -15,30 +15,42 @@ internal sealed partial class CombatBeamSolver
             return null;
         var shared = policy.LocalLane?.OpeningPool;
         if (shared != null && options.Role == IlsRole.Primary) return null;
-        return new(this, seed, options, clock, shared ?? new IlsOpeningPool(0), policy.LocalLane?.Index ?? 0);
+        var pool = shared ?? new IlsOpeningPool(0);
+        // Workers receive a receipt, not the producer's live pressure flag.
+        if (options.TacticalPreference.HasValue && seed.Snapshot.HasSimulator &&
+            OpeningTactics.RequiresPressureProbe(seed.Snapshot)) pool.MarkPressure();
+        return new(this, seed, options, clock, pool, policy.LocalLane?.Index ?? 0);
     }
 
     // Publish one settled layer at a time. The producer owns released local
     // paths; the pool owns only receipts.
-    private sealed class OpeningMacros(CombatBeamSolver solver, SearchNode entry, IlsOptions options,
+    private sealed partial class OpeningMacros(CombatBeamSolver solver, SearchNode entry, IlsOptions options,
         Stopwatch clock, IlsOpeningPool pool, int index)
     {
         private int _visits, _verified, _expanded, _nextTurn = 2, _horizon = 2;
         private long _work, _elapsed, _relayWork;
         private OpeningTactics _tactics;
+        private SearchNode? _imported;
         private List<OpeningLine> _starts = [];
         internal OpeningFamily? LastFamily { get; private set; }
-        internal string Summary => $"{pool.Summary},verified={_verified},relay_work={_relayWork}";
+        internal string Summary => $"{pool.Summary},verified={_verified},relay_work={_relayWork},pressure={_pressureTurns},pressure_work={_pressureWork}";
+        internal IlsOpeningPool Pool => pool;
         internal long ProductionWork => _work;
         private bool ShortPipeline => index != 0 && _tactics.Extended &&
             solver._profile.SoftTimeBudgetMilliseconds <= 3000;
+        internal bool ProtectShortRollouts => (index != 0 || options.TacticalPreference.HasValue) &&
+            solver._profile.SoftTimeBudgetMilliseconds < 2500 && !pool.Pressure;
+        private bool LethalFrontier => _nextTurn > 2 && _starts.Count != 0 &&
+            _starts.TrueForAll(static l => l.Node.Snapshot.ProjectedPlayerHp <= 0);
 
-        internal List<SearchNode>? Take(Func<SearchNode, List<SearchNode>?> expand, Func<bool> stop)
+        internal List<SearchNode>? Take(Func<SearchNode, List<SearchNode>?> expand, Func<bool> stop,
+            Func<SearchNode, bool, List<SearchNode>?>? pressureExpand = null)
         {
             LastFamily = null;
             int visit = _visits++;
             if (visit == 0 && options.TacticalSeed is { } external)
                 return Import(external, stop, external: true);
+            if (options.TacticalSeed != null && ProtectShortRollouts) return null;
 
             bool firstHelperVisit = visit == 0 && index != 0;
             if (!firstHelperVisit && (visit % 4 != 2 || index == 0 && visit < 6)) return null;
@@ -50,16 +62,18 @@ internal sealed partial class CombatBeamSolver
                 _starts = [new(entry, Asleep: _tactics.Asleep)];
                 _horizon = Math.Min(options.MaxTurns, _tactics.Extended ? IlsOpeningPool.LastTurn : 3);
                 pool.SetHorizon(_horizon);
-                ProduceLayer(expand, stop);
-                // On short clocks a single full suffix walk can consume the
-                // remaining setup window. Publish each layer immediately so
-                // the other lanes can already convert it into a victory.
-                while (ShortPipeline && _nextTurn <= _horizon && _starts.Count != 0 && !stop())
-                    ProduceLayer(expand, stop);
+                if (AdvanceLayer()) return null;
+                // On a tight ordinary clock yield after T2. Later layers
+                // can still be built between walks. Never delay a lethal pivot.
+                while (_nextTurn <= _horizon && _starts.Count != 0 &&
+                    (ProtectShortRollouts ? pressureExpand != null && LethalFrontier : ShortPipeline) && !stop())
+                    if (AdvanceLayer()) return null;
             }
             else if (index == pool.Producer && _nextTurn <= _horizon && _starts.Count != 0 &&
                 visit >= (_tactics.Extended || entry.Snapshot.AliveEnemyCount > 1 ? 2 : 10))
-                ProduceLayer(expand, stop);
+            {
+                if (AdvanceLayer()) return null;
+            }
             if (stop()) return null;
             // A survival incumbent gets one independent repair cycle before
             // taking a later layer. Deep engine handoffs still enter immediately.
@@ -75,10 +89,42 @@ internal sealed partial class CombatBeamSolver
                 _ => (OpeningFamily)(_verified % 4),
             });
             return pool.Take(preference, index, latest) is { } seed ? Import(seed, stop, external: false) : null;
+
+            bool AdvanceLayer()
+            {
+                // A wind-up can first expose a lethal attack after turn one.
+                // Keep the receipts already sent and switch at the next boundary.
+                if (pressureExpand != null && (_tactics.Pressure || LethalFrontier))
+                {
+                    _horizon = Math.Min(options.MaxTurns, IlsOpeningPool.LastTurn);
+                    pool.SetHorizon(_horizon);
+                    pool.MarkPressure();
+                    _nextTurn = _horizon + 1;
+                    ProbePressure(pressureExpand, stop);
+                    return true;
+                }
+                ProduceLayer(expand, stop, pressureExpand);
+                return false;
+            }
         }
 
         private readonly record struct RelayShape(int EnemyHp, int Hp, int Block, int Pending,
             int Hand, int Energy, int Shuffles);
+
+        // The conserving worker gets one second look at its verified prefix,
+        // after the ordinary resource walk has finished and released the node.
+        internal void RelayImported(Func<SearchNode, List<SearchNode>?> expand, Func<bool> stop)
+        {
+            if (_imported is not { } start) return;
+            _imported = null;
+            if (!ProtectShortRollouts || stop()) return;
+            long now = clock.ElapsedMilliseconds;
+            long remaining = solver._profile.SoftTimeBudgetMilliseconds - now;
+            if (remaining < 250) return;
+            long deadline = now + Math.Min(250, remaining / 5);
+            RunRelay(start, expand, () => stop() || clock.ElapsedMilliseconds >= deadline,
+                focus: start.Snapshot.AliveEnemyCount > 1, width: 2, limit: (int)remaining / 2, imported: true);
+        }
 
         // Once a long setup has actually settled, use a small, bounded
         // rollout to bridge the next reshuffle. The ordinary expansion callback
@@ -86,7 +132,8 @@ internal sealed partial class CombatBeamSolver
         // No sampled position or approximate rank is evidence for pruning.
         internal void Relay(SearchNode start, Func<SearchNode, List<SearchNode>?> expand, Func<bool> stop)
         {
-            if (index == 0 || _relayWork != 0 || start.HasPredictionRisk || stop()) return;
+            if (index == 0 || ProtectShortRollouts || _pressureTurns > 0 || _relayWork != 0 ||
+                start.HasPredictionRisk || stop()) return;
             int budget = solver._profile.SoftTimeBudgetMilliseconds;
             // A short request may run out of opening time before the last
             // draw. Bridge from a settled earlier layer with a narrower rollout.
@@ -95,13 +142,22 @@ internal sealed partial class CombatBeamSolver
             int bridgeFrom = early && index == pool.Producer ? 4 : early || focus ? 3 : IlsOpeningPool.LastTurn;
             if (start.Turn < bridgeFrom ||
                 !focus && start.PotionCount != 0) return;
-            long before = solver._simulatedActionWork!.Total;
             int limit = Math.Clamp(budget / 2, early ? 600 : 1800, 3500);
-            int endTurn = Math.Min(IlsOpeningPool.LastTurn + 5, entry.Turn + options.MaxTurns);
             int width = early ? 3 : focus ? 5 : 7;
-            List<SearchNode> active = [start], next = [], settled = [];
+            RunRelay(start, expand, stop, focus, width, limit, imported: false);
+        }
+
+        private void RunRelay(SearchNode start, Func<SearchNode, List<SearchNode>?> expand, Func<bool> stop,
+            bool focus, int width, int limit, bool imported)
+        {
+            long before = solver._simulatedActionWork!.Total;
+            int endTurn = Math.Min(IlsOpeningPool.LastTurn + 5, entry.Turn + options.MaxTurns);
+            var origin = imported ? solver.RefreshReleasedFallback(start) : start;
+            List<SearchNode> active = [origin], next = [], settled = [];
             try
             {
+                if (imported && (origin.StateKey != start.StateKey || !Ready(origin, start.Turn)))
+                    throw new InvalidOperationException("Tactical relay changed the verified prefix.");
                 for (int turn = start.Turn; turn < endTurn && active.Count > 0; turn++)
                 {
                     for (int depth = 0; depth < 12 && active.Count > 0; depth++)
@@ -113,7 +169,10 @@ internal sealed partial class CombatBeamSolver
                             if (expand(parent) is not { } children) return;
                             foreach (var child in children)
                             {
-                                if (child.IsTerminal || child.HasPredictionRisk || child.PotionCount != start.PotionCount ||
+                                // The imported callback already omits optional uses;
+                                // required potions can still have a playable suffix.
+                                if (child.IsTerminal || child.HasPredictionRisk ||
+                                    !imported && child.PotionCount != start.PotionCount ||
                                     child.BoundaryReason != SearchBoundaryReason.None)
                                     child.Snapshot.ReleaseSimulator();
                                 else if (child.Turn == turn) next.Add(child);
@@ -181,14 +240,21 @@ internal sealed partial class CombatBeamSolver
             }
         }
 
-        private void ProduceLayer(Func<SearchNode, List<SearchNode>?> expand, Func<bool> stop)
+        private void ProduceLayer(Func<SearchNode, List<SearchNode>?> expand, Func<bool> stop,
+            Func<SearchNode, bool, List<SearchNode>?>? pressureExpand)
         {
             int turn = _nextTurn++;
             long start = clock.ElapsedMilliseconds;
             long totalMs = solver._profile.SoftTimeBudgetMilliseconds;
             long available = totalMs / 4 - _elapsed;
-            if (ShortPipeline) available /= _horizon - turn + 1;
-            long deadline = start + Math.Min((totalMs - start) / 6, available);
+            // Publish a three-seat T2 frontier before the first short walk.
+            // Extended setups get half of the opening allowance up front;
+            // later layers divide only what remains of the same quarter.
+            bool protectedOpening = turn == 2 && ProtectShortRollouts && !_tactics.Pressure;
+            if (!protectedOpening && (ShortPipeline || _tactics.Extended && ProtectShortRollouts))
+                available /= _horizon - turn + 1;
+            long layerMs = protectedOpening ? totalMs / (_tactics.Extended ? 8 : 6) : (totalMs - start) / 6;
+            long deadline = start + Math.Min(layerMs, available);
             int allowance = Math.Min(112, solver._profile.MaxExpandedNodes / 6 - _expanded);
             int depthLimit = Math.Min(_tactics.Extended ? 24 : 16, options.MaxActions - 1);
             var work = solver._simulatedActionWork!;
@@ -204,13 +270,17 @@ internal sealed partial class CombatBeamSolver
             // An expansion is atomic. Stop before the next parent, and debit
             // any overshoot from remaining layers rather than admitting a second slice.
             bool Exhausted() => work.Total - initial >= slice || clock.ElapsedMilliseconds >= deadline || stop();
-            // Preserve a cheap, defence-first T2 route in parallel with the
-            // deeper payload race. Even a small first frontier supplies up
-            // to twelve settled alternative prefixes for the next layer.
-            var tactics = turn == 2 && ShortPipeline ? _tactics with { Extended = false } : _tactics;
+            // Keep the first frontier narrow without throwing away the
+            // payload, redraw and delayed-damage signals used to rank it.
+            bool shortOpening = turn == 2 && ShortPipeline;
+            var tactics = shortOpening && (_tactics.Pressure || pool.Pressure)
+                ? _tactics with { Extended = false } : _tactics;
             int representatives = ShortPipeline && turn > 2 ? 6 : IlsOpeningPool.Capacity;
-            int width = turn == 2 && !tactics.Extended ? Math.Clamp((int)((deadline - start) / 100), 3, 8)
+            int width = protectedOpening ? 3
+                : turn == 2 && (!tactics.Extended || shortOpening) ? Math.Clamp((int)((deadline - start) / 100), 3, 8)
                 : Math.Clamp((int)(slice / 200), 6, representatives);
+            bool conserveGuard = protectedOpening && !_tactics.Extended && index != 0 &&
+                options.Role == IlsRole.Explore && options.TacticalPreference == null;
             int expanded = 0, settled = 0;
             bool advanced = false;
             var openings = new List<OpeningLine>();
@@ -235,7 +305,8 @@ internal sealed partial class CombatBeamSolver
                         try
                         {
                             if (live.StateKey != line.Node.StateKey) throw new InvalidOperationException("Tactical prefix changed.");
-                            children = expand(live);
+                            children = conserveGuard && depth > 0 && line.Family == OpeningFamily.Guard &&
+                                pressureExpand != null ? pressureExpand(live, false) : expand(live);
                         }
                         finally { live.Snapshot.ReleaseSimulator(); }
                         if (children == null) break;
@@ -359,6 +430,10 @@ internal sealed partial class CombatBeamSolver
                 _verified++;
                 LastFamily = seed.Family;
                 options.OpeningObserver?.Invoke(options.Role, seed);
+                if (external && index == 0 && options.Role == IlsRole.Conserve &&
+                    options.TacticalPreference == OpeningFamily.Cycle && ProtectShortRollouts &&
+                    !OpeningTactics.RequiresPressureProbe(node.Snapshot))
+                    _imported = node;
                 transferred = true;
                 return path;
             }

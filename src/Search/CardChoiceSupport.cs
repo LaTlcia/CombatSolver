@@ -388,6 +388,7 @@ internal static partial class CardChoiceSupport
 
         // With unique option keys, every combination already has a unique semantic
         // identity. No alternate physical representative can exist for any selection.
+        int semanticCount = retained.Count;
         bool needsOccurrenceRepresentatives = hasRepeatedOptions
             && IsIdentityChangingPersistentChoiceEffect(spec.Effect);
         if (needsOccurrenceRepresentatives)
@@ -398,7 +399,7 @@ internal static partial class CardChoiceSupport
                 effectiveBranchLimit,
                 MaximumIdentityOccurrenceReservedBranches);
         }
-        else if (window is { } sample && retained.Count <= (spec.MaxBranches ?? int.MaxValue))
+        else if (window is { PotionSubset: false } sample && retained.Count <= (spec.MaxBranches ?? int.MaxValue))
         {
             offered = retained.Count;
             if (retained.Count > sample.Width)
@@ -415,12 +416,24 @@ internal static partial class CardChoiceSupport
         // while sharing only the resulting value, never a cache across calls or mutations.
         int takeCount = Math.Clamp(spec.MaxBranches ?? int.MaxValue, 0, retained.Count);
         if (takeCount == 0) return [];
+        var route = window.GetValueOrDefault();
+        int subsetCount = route.PotionSubset ? takeCount : 0;
+        Span<float> subsetScores = subsetCount <= 128 ? stackalloc float[subsetCount] : new float[subsetCount];
+        if (route.PotionSubset)
+        {
+            // Preserve the exact exhaustive order and the same physical-copy
+            // reserve at full width. Postponed choices never allocate tokens.
+            offered = takeCount;
+            var subsets = orderedRetained.Take(takeCount).ToList();
+            AdmitCombinations(route, spec, subsets, subsetScores, semanticCount);
+            orderedRetained = subsets;
+            takeCount = subsets.Count;
+        }
         Dictionary<PredictedCard, PlanCardToken>? tokensByCard = maxTake > 1 && takeCount > 1
             ? new(Math.Min(spec.Options.Count, 16), ReferenceEqualityComparer.Instance) : null;
         Func<CardModel, string> title = displayNames.Card;
         var choices = new List<PlanCardChoice>(takeCount);
-        var route = window.GetValueOrDefault();
-        bool score = route.Routed != null && route.Scorer != null && takeCount > 1;
+        bool score = !route.PotionSubset && route.Routed != null && route.Scorer != null && takeCount > 1;
         int optionCount = score ? spec.Options.Count : 0;
         Span<CombatChoiceFeatures.Option> options = optionCount <= 96
             ? stackalloc CombatChoiceFeatures.Option[optionCount] : new CombatChoiceFeatures.Option[optionCount];
@@ -429,7 +442,9 @@ internal static partial class CardChoiceSupport
         foreach (var selection in orderedRetained)
         {
             var tokens = ToTokensWithReuse(selection, spec.Options, spec.SourceCards, title, tokensByCard);
-            if (score)
+            if (route.PotionSubset && route.Routed != null)
+                route.Routed[tokens] = subsetScores[choices.Count];
+            else if (score)
             {
                 prompt.Read(selection, out _, out _);
                 route.Routed![tokens] = route.Scorer!(row);

@@ -1333,6 +1333,12 @@ internal sealed class SimulationSnapshot(
     public int HandCount { get; } = handCount;
     public int ReachableHandValue { get; } = reachableHandValue;
     public int PlayableAttackCount { get; init; }
+    internal (int Drawn, int Exhausted, int DrawPile) TurnFlow { get; init; }
+    internal bool PotionEnablesFollowUp { get; set; }
+    internal bool IdleTurnPotion { get; set; }
+    internal int TurnPowerValue { get; init; }
+    internal int ExpiringAttributes { get; init; }
+    internal bool SingleTurnMultiplier { get; init; }
     public int ZeroCostPlayableCount { get; } = zeroCostPlayableCount;
     public bool CanTriggerArtOfWarNextTurn { get; } = canTriggerArtOfWarNextTurn;
     public int PocketwatchCardsPlayedThisTurn { get; } = pocketwatchCardsPlayedThisTurn;

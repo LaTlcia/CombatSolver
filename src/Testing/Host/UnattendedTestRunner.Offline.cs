@@ -173,7 +173,10 @@ internal sealed partial class UnattendedTestRunner
                 case "CHOICE-COMBINATION-CONTRACT":
                     _runner._completedChecks.Add(AssertChoiceCombinationContract(combat, combat.Players.Single()));
                     break;
-                case "SOLO-ILS-JOINT": await _runner.AssertIlsJointContractAsync(combat); break;
+                case "SOLO-ILS-JOINT":
+                    await _runner.AssertTurnPowerContractAsync(combat);
+                    await _runner.AssertIlsJointContractAsync(combat);
+                    break;
                 case "SOLO-RUNTIME-DIAGNOSTICS": await _runner.AssertRuntimeDiagnosticsAsync(combat); break;
                 case "SOLO-LANE-QUOTAS":
                     await AssertLaneQuotasAsync();

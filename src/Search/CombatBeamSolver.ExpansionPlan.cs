@@ -321,6 +321,12 @@ internal sealed partial class CombatBeamSolver
         {
             CumulativeEnemyHpLost = AccumulateEnemyHpLost(node, finalSnapshot),
         };
+        if (!forcedTurnEnd && !terminal)
+        {
+            finalSnapshot.PotionEnablesFollowUp = IsIlsPotionLink(node, child);
+            if (finalSnapshot.HasSimulator && !finalSnapshot.PotionEnablesFollowUp)
+                finalSnapshot.IdleTurnPotion = IsIdleTurnPotion(node, child);
+        }
         return AttachCycleSchedulingEvidence(child, projection);
     }
 

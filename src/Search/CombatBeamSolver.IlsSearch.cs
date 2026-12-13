@@ -118,10 +118,14 @@ internal sealed partial class CombatBeamSolver
         auxiliary &= turns == null;
 #endif
         var prior = auxiliary ? PolicyExpansion.For(options) : null;
+        var subroots = auxiliary && macros != null && options.ActionBudget == null &&
+            (policy.LocalLane != null || options.TacticalPreference.HasValue) && _profile.SoftTimeBudgetMilliseconds >= 1000
+            ? new SubRootRestart(this, playableRoots[0], options, clock, macros.Pool, policy) : null;
         _run.Policy = prior;
         BeginIlsTurnCache();
         try
         {
+            if (options.RestartPrefix is { } receipt) CheckRestartPrefix(playableRoots, receipt);
             foreach (SearchNode seed in roots.Where(n => n.IsTerminal))
                 Observe(seed);
 
@@ -148,6 +152,12 @@ internal sealed partial class CombatBeamSolver
             while (!ShouldStop() && playableRoots.Length != 0
                 && (OpeningWarmupPending() || stalled < options.StallLimit || HasPendingTurnWork() || ContinueAfterDeath() || TryRestart()))
             {
+                // The producer may discover lethal pressure after T1.
+                if (subroots != null && !macros!.ProtectShortRollouts)
+                {
+                    subroots.Probe(attempts, restarts, ShouldStop, Observe);
+                    if (ShouldStop()) break;
+                }
                 // Audit each improved incumbent once, outside Observe so replay cannot
                 // recursively audit a sibling or hold the previous batch's simulators.
                 if (polish != null && _lossFirstBest is { } incumbent && polish.NeedsReview(incumbent))
@@ -212,7 +222,8 @@ internal sealed partial class CombatBeamSolver
                 OpeningFamily? openingFamily = null;
                 if (!warmup && macros != null && turnPath == null)
                 {
-                    turnPath = macros.Take(Children, ShouldStop);
+                    turnPath = macros.Take(Children, ShouldStop,
+                        auxiliary && options.TacticalPreference == null ? PressureChildren : null);
                     if (ShouldStop())
                     {
                         turnPath?[^1].Snapshot.ReleaseSimulator();
@@ -312,6 +323,8 @@ internal sealed partial class CombatBeamSolver
                     turnPath.RemoveAt(turnPath.Count - 1);
                     protectedSetups++;
                     turnPath = ResourceWalk(start, 0, turnPath, false, style);
+                    if (auxiliary && policy.LocalLane == null && openingFamily.HasValue && options.TacticalSeed != null)
+                        macros!.RelayImported(n => PressureChildren(n, false), ShouldStop);
                     if (turnPath == null || !turnPath[^1].IsTerminal)
                     {
                         attempts++;
@@ -506,6 +519,11 @@ internal sealed partial class CombatBeamSolver
                 }
             }
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            ReportRun("cancelled");
+            throw;
+        }
         finally
         {
             _run.Policy = null;
@@ -531,23 +549,46 @@ internal sealed partial class CombatBeamSolver
         string stopReason = _exhaustiveNoVictory ? "proved_loss" : policyOptimal ? "policy_optimal_reached" : lossTargetReached ? "proven_fastest_floor" : certified ? "certified" : hitTarget ? "target"
             : interrupted ? "interrupted" : timedOut ? "time" : _ilsActionBudgetReached ? "action_budget"
             : _run.Expanded >= EffectiveIlsNodeLimit ? "nodes" : exhausted ? "neighborhood" : "stall";
-        string summary = $"{joint.Summary} protected_setups={protectedSetups} {macros?.Summary} {IlsTurnCacheSummary}{prior?.Summary} spend_repairs={suffixRepairs} {polish?.Summary} {failures?.Summary}";
-        if (_lossFirstBest is { } bestWin && policy.LocalLane != null)
-        {
-            var cost = LossWinCost(bestWin);
-            summary += $" lane_loss={cost.Loss} lane_price={cost.Resources?.PotionPrice} lane_kill={cost.KillTurn}";
-        }
-        policy.LocalLane?.ReportStop(stopReason, attempts, restarts, accepted, summary);
-        policy.Diagnostics.Info($"[CombatSolver/Test] ILS_RUN seed={options.Seed} attempts={attempts} " +
-            $"zero_track={protectedVisits} step_down={stepDownVisits} step_down_cross_turn_wins={crossTurnStepDownWins} guided={guidedVisits} after_optimum={(optimalAtExpansion.HasValue ? _run.Expanded - optimalAtExpansion : null)} accepted={accepted} anneal={anneal} uphill={acceptedUphill} plateau={acceptedPlateau} first_win_ms={firstWinMs} first_win_transitions={firstWinTransitions} " +
-            $"first_win_loss={firstWinLoss} cached_visits={cacheHits} cached_parents={tree?.Count ?? openingCache?.Count ?? 0} " +
-            $"proof_attempts={proofAttempts} proof_expanded={certificateExpansions} loss_floor={lossFloor} earliest_floor_turn={earliestTurn} " +
-            $"survival_extensions={survivalExtensions} first_extension_attempt={firstExtensionAttempt} base_stall={options.StallLimit} survival_stall={survivalStallLimit} " +
-            $"survival_restarts={restarts} last_seed={activeSeed} stop={stopReason} {summary}");
+        ReportRun(stopReason);
 #if OFFLINE_SEARCH_EXPERIMENTS
         if (turns != null) policy.Diagnostics.Info($"[CombatSolver/Test] TURN_ILS {turns.Summary}");
 #endif
         return timedOut || interrupted;
+
+        void ReportRun(string stopReason)
+        {
+            string summary = $"{joint.Summary} protected_setups={protectedSetups} {macros?.Summary} {_run.TurnCache?.Summary ?? IlsTurnCacheSummary}{prior?.Summary} spend_repairs={suffixRepairs} {polish?.Summary} {failures?.Summary} {subroots?.Summary}";
+            if (_lossFirstBest is { } bestWin && policy.LocalLane != null)
+            {
+                var cost = LossWinCost(bestWin);
+                summary += $" lane_loss={cost.Loss} lane_price={cost.Resources?.PotionPrice} lane_kill={cost.KillTurn}";
+            }
+            policy.LocalLane?.ReportStop(stopReason, attempts, restarts, accepted, summary);
+            policy.Diagnostics.Info($"[CombatSolver/Test] ILS_RUN seed={options.Seed} attempts={attempts} " +
+                $"zero_track={protectedVisits} step_down={stepDownVisits} step_down_cross_turn_wins={crossTurnStepDownWins} guided={guidedVisits} after_optimum={(optimalAtExpansion.HasValue ? _run.Expanded - optimalAtExpansion : null)} accepted={accepted} anneal={anneal} uphill={acceptedUphill} plateau={acceptedPlateau} first_win_ms={firstWinMs} first_win_transitions={firstWinTransitions} " +
+                $"first_win_loss={firstWinLoss} cached_visits={cacheHits} cached_parents={tree?.Count ?? openingCache?.Count ?? 0} " +
+                $"proof_attempts={proofAttempts} proof_expanded={certificateExpansions} loss_floor={lossFloor} earliest_floor_turn={earliestTurn} " +
+                $"survival_extensions={survivalExtensions} first_extension_attempt={firstExtensionAttempt} base_stall={options.StallLimit} survival_stall={survivalStallLimit} " +
+                $"survival_restarts={restarts} last_seed={activeSeed} stop={stopReason} {summary}");
+        }
+
+        // Restricted pressure probes never populate the proof/prefix table.
+        // Generation, accounting, boundary checks and final ordering stay shared.
+        List<SearchNode>? PressureChildren(SearchNode parent, bool optional)
+        {
+            if (ShouldStop()) return null;
+            if (!beforeParent(parent, 1, completed.Count)) { interrupted = true; return null; }
+            var batch = BuildTrajectoryChildren(parent, allowOptionalPotions: optional,
+                prior: optional ? prior : null);
+            try
+            {
+                foreach (var child in batch)
+                    if (child.IsTerminal || child.Turn != parent.Turn) Observe(child);
+                afterParent(parent, 1, completed.Count);
+                return batch;
+            }
+            catch { ReleaseDroppedSnapshots(batch, []); throw; }
+        }
 
         // One short probe, three repair styles and one perturbation per opening
         // before interpreting request-wide stagnation. Hard limits always take priority.
@@ -591,7 +632,7 @@ internal sealed partial class CombatBeamSolver
             // A paid or high-loss win may stall far before the deadline. Reuse
             // the existing seed reservation for one more auxiliary start, with
             // a fully widened action set. Never replace the incumbent on timeout.
-            if (renewed || restarts >= policy.IlsSeedCount - 1) return false;
+            if (renewed || restarts >= policy.IlsSeedCount - 1 - (subroots?.Count ?? 0)) return false;
             renewed = restarts == 0 && auxiliary && _lossFirstBest is { } paid
                 && IlsJointTrack.ExpensiveWin(playableRoots[0], paid, VictoryValue(paid));
             if (renewed) prior?.CompleteWidth();

@@ -29,6 +29,10 @@ internal sealed partial class SimulatedCombatState
     public string GetPredictedMoveId(Creature creature)
         => GetMonsterAiState(creature).Current.Id;
 
+    // Includes the pre-application turn. Read the frozen threshold, never a live monster.
+    internal bool HasPendingBreakThreshold(Creature creature)
+        => GetMonsterAiState(creature).Static.StaticIntValues.TryGetValue("PlowAmount", out int hp) && hp > 0;
+
     public int GetMonsterStaticInt(Creature creature, string name)
     {
         BranchMonsterAiState state = GetMonsterAiState(creature);

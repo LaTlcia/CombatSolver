@@ -8,6 +8,24 @@ internal static partial class WorkerPortfolio
     internal const int MinimumWorkerWindowMs = 3500;
     private const int WarmWindowMs = 600;
 
+    // Rotate only at clean DONE boundaries, never from a partial receipt.
+    internal static int TacticSlice(int remainingMs, bool searching, int round) =>
+        searching && remainingMs >= 16_000 && round < 6
+            ? Math.Clamp(remainingMs / 3, 7_000, 18_000) : remainingMs;
+
+    private sealed class Assignment(IWorkerSession session, Mailbox mailbox, WorkerTrace trace,
+        int quota, bool cycle, int round, bool rotate)
+    {
+        internal readonly IWorkerSession Session = session;
+        internal readonly Mailbox Mailbox = mailbox;
+        internal readonly WorkerTrace Trace = trace;
+        internal readonly int Quota = quota, Round = round;
+        internal readonly bool Cycle = cycle;
+        internal bool Rotate = rotate;
+        internal long Debit => !Rotate && Session.Completion.IsCompleted && Session.ExpandedNodes is { } spent
+            ? Math.Clamp(spent, 0, Quota) : Quota;
+    }
+
     private static bool CanStartWorkers(int remainingMs) => remainingMs > MinimumWorkerWindowMs ||
         remainingMs > WarmWindowMs && WarmWorkerPool.IdleCount > 0;
 
@@ -88,7 +106,7 @@ internal static partial class WorkerPortfolio
         int share = 0, primaryLimit = totalNodes;
         int dispatched = 0;
         long firstDispatchMs = 0;
-        List<(IWorkerSession Session, Mailbox Mailbox, WorkerTrace Trace)> lanes = [];
+        List<Assignment> lanes = [];
         var primaryWork = new SearchRequestWorkTotals();
         bool primaryReturned = false;
         long? childDebit = null;
@@ -112,6 +130,7 @@ internal static partial class WorkerPortfolio
             {
                 token.ThrowIfCancellationRequested();
                 DrainVictories();
+                RotateChildren(work.CompleteVictoryCost.HasValue);
                 if (lanes.All(lane => lane.Session.Completion.IsCompleted))
                 {
                     DrainVictories(); // callbacks publish before Completion
@@ -133,7 +152,7 @@ internal static partial class WorkerPortfolio
                 childExpanded += sample.Nodes;
                 if (!sample.Final)
                 {
-                    outstanding += share - sample.Nodes;
+                    outstanding += lane.Quota - sample.Nodes;
                     pending++;
                 }
                 childTransitions += sample.Transitions;
@@ -166,7 +185,7 @@ internal static partial class WorkerPortfolio
                     : policy.LocalLane?.StopReason ?? "completed";
                 if (activity.FinishPrimary(totals, reason) && policy.LocalLane is { } lane)
                 {
-                    childDebit ??= lanes.Sum(child => child.Session.ExpandedNodes ?? share);
+                    childDebit ??= lanes.Sum(child => child.Session.ExpandedNodes ?? child.Quota);
                     lane.Finish(checked((int)(totals.ExpandedNodes + childDebit.Value)), reason);
                 }
             }
@@ -243,8 +262,9 @@ internal static partial class WorkerPortfolio
                 try
                 {
                     dispatched++;
+                    int slice = TacticSlice(window, pool != null && coordinator.Best == null && !hasVictory, 0);
                     var request = template with { RequestId = Guid.NewGuid(), Seed = seeds.Reserve(), Nodes = share,
-                        TimeMs = window, DeadlineTimestamp = deadline, IlsSeedCount = SearchSeedSequence.BlockSize,
+                        TimeMs = slice, DeadlineTimestamp = deadline, IlsSeedCount = SearchSeedSequence.BlockSize,
                         WarmOnly = window <= MinimumWorkerWindowMs,
                         AvoidProcessId = i == 2 && lanes.Count > 0 ? lanes[0].Trace.ProcessId : 0,
                         Tactic = cycle ? WorkerTactic.EngineCycle : WorkerTactic.TempoRescue,
@@ -255,7 +275,7 @@ internal static partial class WorkerPortfolio
                     cpu = null;
                     if (WorkerProcess.StartReserved(request, reserved, mailbox.Offer, out var session, trace))
                     {
-                        lanes.Add((session!, mailbox, trace));
+                        lanes.Add(new(session!, mailbox, trace, share, cycle, 0, slice < window));
                         coordinator.Children.Add(trace);
                     }
                 }
@@ -271,10 +291,56 @@ internal static partial class WorkerPortfolio
         void OnPrimaryProgress(SolverProgress update)
         {
             AdmitChildren(update.ExpandedNodes, false, update.CompleteVictoryCost.HasValue, WinCost.PolicyOptimal(update.CompleteVictoryCost));
-            if (lanes.Count != 0)
-                primaryLimit = totalNodes - (int)lanes.Sum(l => l.Session.Completion.IsCompleted
-                    && l.Session.ExpandedNodes is { } used ? Math.Clamp(used, 0, share) : share);
             PublishPrimary(update);
+            if (lanes.Count == 0) return;
+            RotateChildren(update.CompleteVictoryCost.HasValue);
+            primaryLimit = totalNodes - (int)lanes.Sum(l => l.Debit);
+        }
+
+        void RotateChildren(bool hasVictory)
+        {
+            if (dispatched < childCount || policy.LocalLane?.OpeningPool is not { } pool ||
+                capture is not { IsCompletedSuccessfully: true, Result: { } template }) return;
+            for (int index = 0, end = lanes.Count; index < end; index++)
+            {
+                var old = lanes[index];
+                if (!old.Rotate || !old.Session.Completion.IsCompleted || auxiliaryToken.IsCancellationRequested) continue;
+                old.Rotate = false;
+                int remaining = Remaining();
+                var observed = old.Trace.Read();
+                if (!observed.Final || observed.Failure != null || remaining <= WarmWindowMs ||
+                    observed.Nodes >= old.Quota || WarmWorkerPool.IdleCount == 0) continue;
+                bool searching = !hasVictory && coordinator.Best == null && bestChild == null;
+                int round = old.Round + 1, quota = old.Quota - (int)observed.Nodes;
+                bool cycle = !old.Cycle;
+                int slice = TacticSlice(remaining, searching, round);
+                var family = (OpeningFamily)((round + (cycle ? 0 : 2)) % 4);
+                var cpu = SearchWorkScheduler.TryAcquire(SearchWorkKind.RefineCurrentCombat, auxiliaryToken);
+                if (cpu == null) continue;
+                try
+                {
+                    // The prior quota remains reserved until this handoff. The
+                    // sum of DONE and the new hard cap is the original grant.
+                    var prefix = pool.TakeRestart(round, family) ?? pool.Peek(family);
+                    var request = template with
+                    {
+                        RequestId = Guid.NewGuid(), Seed = seeds.Reserve(), IlsSeedCount = SearchSeedSequence.BlockSize,
+                        Nodes = quota, TimeMs = slice, DeadlineTimestamp = deadline, WarmOnly = true,
+                        Tactic = cycle ? WorkerTactic.EngineCycle : WorkerTactic.TempoRescue,
+                        TacticalSeed = prefix != null && WorkerRequest.CanTransfer(prefix) ? prefix : null
+                    };
+                    var mailbox = new Mailbox();
+                    var trace = activity.Request();
+                    var reserved = cpu;
+                    cpu = null;
+                    if (!WorkerProcess.StartReserved(request, reserved, mailbox.Offer, out var session, trace)) continue;
+                    lanes.Add(new(session!, mailbox, trace, quota, cycle, round, slice < remaining));
+                    coordinator.Children.Add(trace);
+                    policy.Diagnostics.Info($"[CombatSolver/Workers] rotation={round} all_loss={searching} " +
+                        $"tactic={request.Tactic} prefix={request.PrefixTurn} quota={quota} slice_ms={slice}");
+                }
+                finally { cpu?.Dispose(); }
+            }
         }
 
         void DrainVictories()

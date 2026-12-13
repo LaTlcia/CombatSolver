@@ -174,7 +174,7 @@ dotnet build CombatSolver.csproj -c Release -p:CopyModOnBuild=false
 
 - [CombatAnalysisApi](src/Api/CombatAnalysisApi.cs) 提供单人 `GetLatestAnalysis()`、`TryGetExit(...)` 和团队 `ExportTeamAnalysis()`。同一场战斗可能有多种战后状态，调用方应保留各出口的生命、药槽和完整跑局状态。
 - [PreCombatForecastApi v6](src/Api/PreCombatForecastApi.cs) 面向 Windows 单人局外预测。使用 `ForecastAsync` 预测确定遭遇，`SimulateAsync` 评估假设样本，`SimulatePlanningAsync` 评估规划存档。它使用独立的无头游戏实例，与战斗搜索进程池分开管理。
-- v0.115.0 适配覆盖伤害回调顺序、宠物替伤、旋律再次集齐与多阶段复活。RitsuLib 0.6.19 和 0.6.21 的指定程序集已通过有限回血与并行克隆审核。精确残局证明仍限定于经过独立审核的 0.6.19 组合。主项目面向原版战斗内容，扩展效果需要对应的模拟与核验支持。
+- v0.115.0 适配覆盖伤害回调顺序、宠物替伤、旋律再次集齐与多阶段复活。RitsuLib 0.6.19 和 0.6.21 各自配套的指定程序集已通过有限回血、并行克隆和精确残局审核。精确证明还要核对当前战斗的补丁与监听器。主项目面向原版战斗内容，扩展效果需要对应的模拟与核验支持。
 
 ### 开发文档
 

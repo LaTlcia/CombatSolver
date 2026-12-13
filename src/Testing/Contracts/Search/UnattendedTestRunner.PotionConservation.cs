@@ -126,6 +126,10 @@ internal sealed partial class CombatBeamSolver
                 (kind != PlanActionKind.PlayCard || n.Action.CardId == "STRIKE_IRONCLAD"));
             ReleaseDroppedSnapshots(children, chosen == null ? [] : [chosen]);
             if (chosen == null) throw new InvalidOperationException($"Fixture missing {kind} for {potion}");
+            int forecast = Math.Max(0, chosen.Snapshot.PlayerHp - chosen.Snapshot.ProjectedPlayerHp);
+            if (IlsResidualThreat(node, chosen, false) != forecast ||
+                IlsResidualThreat(node, chosen, true) != (chosen.Turn == node.Turn ? forecast : 0))
+                throw new InvalidOperationException("Potion and pass were priced across different attack windows.");
             if (node.ActionCount == 0)
             {
                 var action = chosen.Action!;

@@ -54,9 +54,7 @@ internal sealed partial class UnattendedTestRunner
                 SetStage($"recorded_plan_action_{index + 1}_{actions[index].Kind}_T{actions[index].Turn}");
                 SimulationSnapshot next = await Task.Run(() =>
                 {
-                    SimulationSnapshot incremental = (SimulationSnapshot)InvokeForcedTerminalMethod(replay, "Replay",
-                        [new[] { actions[index] }, previous, actions[index].Turn, index,
-                            null, null, null, null, null, null, null, null, true, true, null])!;
+                    SimulationSnapshot incremental = replay.ReplayForContract([actions[index]], previous, actions[index].Turn, index);
                     try
                     {
                         SimulationSnapshot full = InvokeForcedTerminalReplay(replay,

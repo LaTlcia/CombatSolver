@@ -14,11 +14,12 @@ internal sealed partial class CombatBeamSolver
         // below the first visit's top-k. Only sampling lanes need a visit map.
         private Dictionary<StateFingerprint, byte>? visits = widen ? new() : null;
         private readonly record struct ChoiceKey(StateFingerprint Parent, StateFingerprint Pending,
-            string Card, int Occurrence, int Target, PlanChoiceEffect Effect, string Context);
+            string Source, int Occurrence, int Target, PlanChoiceEffect Effect, string Context, bool Potion);
         private Dictionary<ChoiceKey, byte>? choiceVisits;
         private Dictionary<IReadOnlyList<PlanCardToken>, float>? routed;
         internal int RoutedScores { get; private set; }
         private int prefixes, offered, held, revisits;
+        private int potionOffered, potionHeld, potionRevisits, potionRouted;
         internal CardChoiceSupport.ChoiceScorer? ChoiceScore { get; init; }
         private int parents, actions, deferred, widened, choices;
         internal bool Partial;
@@ -35,30 +36,46 @@ internal sealed partial class CombatBeamSolver
         internal void CompleteWidth() { visits = null; choiceVisits = null; }
         internal string Summary => $" prior_parents={parents} prior_actions={actions} prior_deferred={deferred}" +
             $" prior_widened={widened} prior_choices={choices} choice_prefixes={prefixes}" +
-            $" choice_offered={offered} choice_deferred={held} choice_widened={revisits} choice_routed={RoutedScores}";
+            $" choice_offered={offered} choice_deferred={held} choice_widened={revisits} choice_routed={RoutedScores}" +
+            $" potion_choice_offered={potionOffered} potion_choice_deferred={potionHeld}" +
+            $" potion_choice_widened={potionRevisits} potion_choice_routed={potionRouted}";
 
         internal bool SampleChoices(SearchNode parent, bool optional) => visits != null && optional
             && parent.Snapshot.ProjectedPlayerHp > 0 && parent.Snapshot.SandpitRemaining <= 0;
 
         internal IReadOnlyList<PlanCardChoice> SelectChoices(CombatBeamSolver solver, SearchNode parent,
             PlanAction action, SimulationSnapshot probe, CardChoiceSpec spec, SolverDisplayNames names,
-            int pileLimit, int handLimit)
+            int pileLimit, int handLimit, bool potion = false)
         {
-            if (CardChoiceSupport.ScoreFullRoute(spec))
+            if (CardChoiceSupport.ScoreFullRoute(spec) || potion && spec.Effect == PlanChoiceEffect.SetFreeThisCombat)
             {
                 routed ??= new(ReferenceEqualityComparer.Instance);
-                return CardChoiceSupport.BuildChoices(spec, names, pileLimit, handLimit,
+                var all = CardChoiceSupport.BuildChoices(spec, names, pileLimit, handLimit,
                     new CardChoiceSupport.ChoiceWindow(probe.Simulator, solver._player, int.MaxValue,
                         ChoiceScore, routed), out _);
+                if (potion) potionOffered += all.Count;
+                return all;
             }
-            var key = new ChoiceKey(parent.StateKey, probe.StateKey, action.CardStateKey,
-                action.CardStateOccurrence, action.TargetIndex, spec.Effect, spec.ContextId);
+            // Even a single exhaustible card can be kept or removed.
+            if (potion && spec is not { Effect: PlanChoiceEffect.Exhaust or PlanChoiceEffect.DiscardAndDraw,
+                    MaxCount: > 0, IsImplicitAllSelection: false, PreserveOrderedRoutingResidues: false })
+                return CardChoiceSupport.BuildChoices(spec, names, pileLimit, handLimit);
+            var key = new ChoiceKey(parent.StateKey, probe.StateKey, potion ? action.PotionId : action.CardStateKey,
+                potion ? action.PotionSlot : action.CardStateOccurrence, action.TargetIndex, spec.Effect, spec.ContextId, potion);
             choiceVisits ??= new();
             if (!choiceVisits.TryGetValue(key, out byte visit) && choiceVisits.Count >= 4096)
                 return CardChoiceSupport.BuildChoices(spec, names, pileLimit, handLimit);
-            int width = visit switch { 0 => 4, 1 => 8, 2 => 16, _ => int.MaxValue };
+            int width = visit switch { 0 => 4, 1 => 8, 2 when !potion => 16, _ => int.MaxValue };
+            if (potion) routed ??= new(ReferenceEqualityComparer.Instance);
             var result = CardChoiceSupport.BuildChoices(spec, names, pileLimit, handLimit,
-                new CardChoiceSupport.ChoiceWindow(probe.Simulator, solver._player, width, ChoiceScore), out int count);
+                new CardChoiceSupport.ChoiceWindow(probe.Simulator, solver._player, width, ChoiceScore,
+                    potion ? routed : null, PotionSubset: potion), out int count);
+            if (potion)
+            {
+                potionOffered += count;
+                potionHeld += count - result.Count;
+                if (visit != 0) potionRevisits++;
+            }
             if (count <= 4) return result;
             prefixes++;
             offered += count;
@@ -137,6 +154,7 @@ internal sealed partial class CombatBeamSolver
                         {
                             score += answer;
                             RoutedScores++;
+                            if (!card) potionRouted++;
                         }
                         bestChoice = Math.Max(bestChoice, score);
                         node.Snapshot.ActionPrior = end - first == 1 ? prior : score;

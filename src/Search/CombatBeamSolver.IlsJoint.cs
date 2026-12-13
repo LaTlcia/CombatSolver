@@ -1,7 +1,72 @@
+using CombatSolver.Engine.InCombat.Simulation;
+
 namespace CombatSolver;
 
 internal sealed partial class CombatBeamSolver
 {
+    // A hand delta loses draws paid for by discards/exhausts. The branch counters
+    // survive a checkpoint or a released prefix, and reset at the turn boundary.
+    private (int Drawn, int Exhausted) IlsActionFlow(SearchNode parent, SearchNode child)
+    {
+        if (child.Turn != parent.Turn) return default;
+        var before = parent.Snapshot.TurnFlow;
+        var after = child.Snapshot.TurnFlow;
+        return (Math.Max(0, after.Drawn - before.Drawn), Math.Max(0, after.Exhausted - before.Exhausted));
+    }
+
+    private bool IsIlsPotionLink(SearchNode parent, SearchNode child)
+    {
+        if (child.Turn != parent.Turn || child.Action is not { Kind: PlanActionKind.UsePotion } move)
+            return false;
+        var before = parent.Snapshot;
+        var after = child.Snapshot;
+        if (after.PotionEnablesFollowUp || after.Energy > before.Energy || after.Stars > before.Stars
+            || after.HandCount > before.HandCount || after.ZeroCostPlayableCount > before.ZeroCostPlayableCount
+            || after.PlayableAttackCount > before.PlayableAttackCount || CountChosenPowers(move) > 0
+            || after.ShufflesCrossed > before.ShufflesCrossed || after.TurnFlow.DrawPile < before.TurnFlow.DrawPile
+            || IlsActionFlow(parent, child) != default || after.RelicCounters.CounterValues != before.RelicCounters.CounterValues)
+            return true;
+
+        // Capture while both simulators are live. The turn cache can return
+        // only the frozen score, so Pick and opening macros also use the flag.
+        if (!before.HasSimulator || !after.HasSimulator) return false;
+        var a = before.Simulator;
+        var b = after.Simulator;
+        var oldCombat = (SimulatedCombatState)a.State.CombatState;
+        var newCombat = (SimulatedCombatState)b.State.CombatState;
+        if (oldCombat.ReadValueEngine(a, _player.Creature).Progress != newCombat.ReadValueEngine(b, _player.Creature).Progress)
+            return true;
+        var relics = oldCombat.RelicsOf(_player);
+        for (int i = 0; i < relics.Count; i++)
+        {
+            var relic = relics[i];
+            if (RelicCounterCatalog.Identify(relic) is { } id && id != RelicCounterId.MeatOnTheBone
+                && oldCombat.ReadRelicCounter(a, relic) != newCombat.ReadRelicCounter(b, relic))
+                return true;
+        }
+
+        // A discount from two to one can unlock a sequence without creating
+        // any zero-cost cards. Match physical cards across the fork.
+        var oldState = a.State.GetPlayerCombatState(_player);
+        var newState = b.State.GetPlayerCombatState(_player);
+        var oldHand = oldState.Hand.Cards;
+        var newHand = newState.Hand.Cards;
+        for (int i = 0; i < newHand.Count; i++)
+        {
+            var card = newHand[i];
+            for (int j = 0; j < oldHand.Count; j++)
+            {
+                var old = oldHand[j];
+                if (!ReferenceEquals(old.Original, card.Original)) continue;
+                if (card.GetEnergyCostWithModifiers(b, newState) < old.GetEnergyCostWithModifiers(a, oldState)
+                    || card.GetStarCostWithModifiers(b, newState) < old.GetStarCostWithModifiers(a, oldState))
+                    return true;
+                break;
+            }
+        }
+        return false;
+    }
+
     private static int CountChosenPowers(PlanAction move)
     {
         int count = Count(move.Choice);
@@ -227,9 +292,7 @@ internal sealed partial class CombatBeamSolver
                 }
                 var after = child.Snapshot;
                 if (potionOnly != (move.Kind == PlanActionKind.UsePotion)) continue;
-                if (potionOnly && after.Energy <= before.Energy && after.Stars <= before.Stars
-                    && after.HandCount <= before.HandCount && after.ZeroCostPlayableCount <= before.ZeroCostPlayableCount
-                    && CountChosenPowers(move) == 0) continue;
+                if (potionOnly && !after.PotionEnablesFollowUp) continue;
                 if (previous == null || !SameIlsDescriptor(move, previous))
                     jitter = random.NextDouble() * (rebuild ? 12 : 24);
                 previous = move;

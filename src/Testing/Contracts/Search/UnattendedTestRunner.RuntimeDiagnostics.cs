@@ -39,10 +39,15 @@ internal sealed partial class UnattendedTestRunner
         {
             SolverSettings.ApplyForTesting(original with { SearchThreads = 2, BackgroundMode = BackgroundSearchMode.Off });
             var settings = SolverSettings.Capture();
+            string? cancelled = null;
             var policy = SolverController.CaptureSearchPolicy(settings, combat, false, null) with
             {
                 Ils = CombatSearchCoordinator.AdaptiveIls, BudgetOverrideMilliseconds = 3000,
                 VerifyIncrementalSearch = false, MeasurePhasePerformance = false, Interaction = null,
+                Diagnostics = new(message =>
+                {
+                    if (message.Contains(" ILS_RUN ", StringComparison.Ordinal)) cancelled = message;
+                }, static _ => { })
             };
             await Task.Run(async () =>
             {
@@ -65,6 +70,9 @@ internal sealed partial class UnattendedTestRunner
                 }
                 catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
                 var report = activity.Snapshot();
+                if (cancelled == null || !cancelled.Contains("stop=cancelled", StringComparison.Ordinal)
+                    || !cancelled.Contains("survival_restarts=", StringComparison.Ordinal))
+                    throw new InvalidOperationException("Cancelled search lost its ILS counters.");
                 if (before == null || report.LaneCount != 2 ||
                     report.Primary is not { Stop: "cancelled", ElapsedMs: > 0 } sample ||
                     sample.Nodes is <= 0 || sample.Nodes > before.ExpandedNodes || sample.Transitions != before.TransitionCount ||
@@ -168,6 +176,11 @@ internal sealed partial class UnattendedTestRunner
 
     private static void AssertTacticalDispatch()
     {
+        if (WorkerPortfolio.TacticSlice(10_000, true, 0) != 10_000 ||
+            WorkerPortfolio.TacticSlice(32_000, false, 0) != 32_000 ||
+            WorkerPortfolio.TacticSlice(600_000, true, 0) != 18_000 ||
+            WorkerPortfolio.TacticSlice(600_000, true, 6) != 600_000)
+            throw new InvalidOperationException("Worker rotation violated the request window.");
         if (!WorkerPortfolio.HasWorkerWindow(1_500, 100, false, true, false, false, true, true, true)
             || WorkerPortfolio.HasWorkerWindow(1_500, 100, false, true, false, false, false, true, true)
             || WorkerPortfolio.HasWorkerWindow(1_500, 100, false, false, true, false, true, true, true))

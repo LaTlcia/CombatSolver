@@ -24,6 +24,7 @@ internal sealed record IlsOptions(int Seed, int StallLimit = 48, int MaxActions 
     internal Action<IlsRole, IlsOpeningPool.Seed>? OpeningObserver { get; init; }
     // Imported prefixes are evidence to replay, never an admission to the proof tree.
     internal IlsOpeningPool.Seed? TacticalSeed { get; init; }
+    internal IlsOpeningPool.Seed? RestartPrefix { get; init; }
     internal OpeningFamily? TacticalPreference { get; init; }
     internal IlsRole Role { get; init; }
     public bool LossFirst { get; init; }

@@ -92,6 +92,8 @@ internal readonly record struct StrategicEffectContext(
     public int DemesneDrawGain { get; init; }
     public int FirstAttackDamage { get; init; }
     public int RecurringEnergyGain { get; init; }
+    public int TemporaryStrength { get; init; }
+    public int TemporaryDexterity { get; init; }
 
     internal StrategicEffectContext WithExhaustDrawTiming(IReadOnlyList<PowerModel> powers,
         IReadOnlyList<PredictedCard> hand, Creature owner)
@@ -437,6 +439,8 @@ internal static class StrategicEffectModel
                 | StrategicEffectRequirements.BestCardValue,
             EnvenomPower => StrategicEffectRequirements.AttackPlays,
             StrengthPower => StrategicEffectRequirements.AttackHits,
+            DoubleDamagePower { Amount: > 1 } => StrategicEffectRequirements.AttackPlays
+                | StrategicEffectRequirements.AverageAttackValue,
             AccuracyPower => StrategicEffectRequirements.ShivPlays,
             SleightOfFleshPower => StrategicEffectRequirements.DebuffApplications,
             LethalityPower or ReaperFormPower => StrategicEffectRequirements.AttackPlays
@@ -496,7 +500,14 @@ internal static class StrategicEffectModel
             EnvenomPower => Damage(amount * context.AttackPlays, enemyHp),
             AccuracyPower => Damage(amount * context.ShivPlays, enemyHp),
             SleightOfFleshPower => Damage(amount * context.DebuffApplications, enemyHp),
-            StrengthPower => Damage(amount * (context.AttackHits ?? context.AttackPlays), enemyHp),
+            // Native temporary stat markers also update the ordinary stat power.
+            // Only the residual lasts across turns. Price this turn's bonuses
+            // together against one hand and one resource budget below.
+            StrengthPower => Damage(Math.Max(0, amount - context.TemporaryStrength)
+                * (context.AttackHits ?? context.AttackPlays), enemyHp),
+            DoubleDamagePower => Damage(context.AverageAttackValue * context.AttackPlays
+                * Math.Min(amount - 1, Math.Max(0, context.RemainingTurns - 1))
+                / Math.Max(1, context.RemainingTurns), enemyHp),
             LethalityPower when context.Act3BossInteractions && context.AttackPlays > 0 => Damage(
                 context.FirstAttackDamage * Math.Min(context.AttackPlays, context.RemainingTurns)
                     * amount / 100, enemyHp),
@@ -509,7 +520,8 @@ internal static class StrategicEffectModel
                 context.AverageAttackValue * context.AttackPlays * amount,
                 enemyHp),
             LethalityPower or ReaperFormPower => StrategicEffectVector.Zero,
-            DexterityPower => Prevention(amount * context.BlockSkillPlays, context),
+            DexterityPower => Prevention(Math.Max(0, amount - context.TemporaryDexterity)
+                * context.BlockSkillPlays, context),
             DemonFormPower when context.AttackPlays > 0 => Damage(
                 amount * Math.Max(1, context.AttackPlays / Math.Max(1, context.RemainingTurns))
                     * context.RemainingTurns * (context.RemainingTurns + 1) / 2,
@@ -542,6 +554,79 @@ internal static class StrategicEffectModel
             LightningRodPower => Scaling(amount * context.RemainingTurns),
             _ => Scaling(amount),
         };
+    }
+
+    internal readonly record struct TurnCard(int Energy, int Stars, int Draws, int Damage, int Block, CardType? Discount = null);
+
+    // One-use choices. The third dimension tracks how many cards on top of the
+    // draw pile this exact subset paid to reach. A projected draw is half credit
+    // until it actually enters the hand, and cannot recursively fund more draws.
+    internal static StrategicEffectVector TurnPayoff(ReadOnlySpan<TurnCard> cards, int handCount,
+        int energy, int stars, int enemyHp, int incoming, int freeAttacks = 0, int freeSkills = 0, int freeAny = 0)
+    {
+        if (handCount == 0) return default;
+        int energyCost = 0, starCost = 0, attacks = 0, skills = 0;
+        foreach (var card in cards)
+        {
+            energyCost += card.Energy;
+            starCost += card.Stars;
+            if (card.Discount == CardType.Attack) attacks++;
+            if (card.Discount == CardType.Skill) skills++;
+        }
+        energy = Math.Clamp(energy, 0, energyCost);
+        stars = Math.Clamp(stars, 0, starCost);
+        int depth = cards.Length - handCount;
+        int width = depth + 1;
+        int stride = checked((stars + 1) * width);
+        // Separate budgets for free attacks, free skills and the first N
+        // cards. With no limited discounts there is a single layer.
+        int skillStep = Math.Clamp(freeAttacks, 0, attacks) + 1;
+        int anyStep = skillStep * (Math.Clamp(freeSkills, 0, skills) + 1);
+        int layers = anyStep * (Math.Clamp(freeAny, 0, attacks + skills) + 1);
+        int layerSize = checked((energy + 1) * stride);
+        int size = checked(layerSize * layers);
+        Span<(int Damage, int Block)> best = size <= 256 ? stackalloc (int, int)[size] : new (int, int)[size];
+        best.Fill((-1, 0));
+        best[size - layerSize] = default;
+        (int Damage, int Block) result = default;
+        for (int index = 0; index < cards.Length; index++)
+        {
+            var card = cards[index];
+            int needed = Math.Max(0, index - handCount + 1);
+            int weight = needed == 0 ? 2 : 1;
+            for (int layer = 0; layer < layers; layer++)
+            {
+                // Spending reaches an already visited layer, so the card
+                // cannot be replayed. Overlapping discounts tick together.
+                if (card.Discount != null)
+                {
+                    bool any = layer >= anyStep;
+                    int used = any ? anyStep : 0;
+                    if (card.Discount == CardType.Attack && layer % skillStep > 0) used++;
+                    if (card.Discount == CardType.Skill && layer % anyStep >= skillStep) used += skillStep;
+                    if (used > 0) Add(best, layer, layer - used, 0, any ? 0 : card.Stars);
+                }
+                Add(best, layer, layer, card.Energy, card.Stars);
+            }
+
+            void Add(Span<(int Damage, int Block)> values, int source, int target, int cost, int starCost)
+            {
+                for (int e = energy; e >= cost; e--)
+                for (int s = stars; s >= starCost; s--)
+                for (int d = depth; d >= needed; d--)
+                {
+                    var from = values[source * layerSize + (e - cost) * stride + (s - starCost) * width + d];
+                    if (from.Damage < 0) continue;
+                    int damage = (int)Math.Min(2L * enemyHp, from.Damage + (long)weight * card.Damage);
+                    int block = (int)Math.Min(2L * incoming, from.Block + (long)weight * card.Block);
+                    ref var to = ref values[target * layerSize + e * stride + s * width + Math.Min(depth, d + card.Draws)];
+                    if (damage + block <= to.Damage + to.Block) continue;
+                    to = (damage, block);
+                    if (damage + block > result.Damage + result.Block) result = to;
+                }
+            }
+        }
+        return new(result.Damage / 2, result.Block / 2, 0, 0, 0);
     }
 
     public static StrategicEffectVector Damage(int value, int enemyHp)

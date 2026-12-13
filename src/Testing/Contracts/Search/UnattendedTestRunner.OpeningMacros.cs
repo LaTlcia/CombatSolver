@@ -36,16 +36,22 @@ internal sealed partial class UnattendedTestRunner
         var solvers = Enumerable.Range(0, 4).Select(i => new CombatBeamSolver(root.ForkForLane(), names,
             damage, policy with { LocalLane = budget[i], Ils = new(73) { Role = (IlsRole)i, LossFirst = true } },
             searchProfile: policy.Profile)).ToArray();
-        await Task.Run(() => CombatBeamSolver.VerifyOpeningMacrosForTesting(solvers));
+        var workerPolicy = policy with
+        {
+            Profile = policy.Profile with { SoftTimeBudgetMilliseconds = 2000 },
+            Ils = new(73) { Role = IlsRole.Conserve, LossFirst = true, TacticalPreference = OpeningFamily.Cycle }
+        };
+        var worker = new CombatBeamSolver(root.ForkForLane(), names, damage, workerPolicy, searchProfile: workerPolicy.Profile);
+        await Task.Run(() => CombatBeamSolver.VerifyOpeningMacrosForTesting(solvers, worker));
         if (ContinuationStamp.CaptureLive(combat) != live)
             throw new InvalidOperationException("Opening generation mutated live state.");
-        _completedChecks.Add("OpeningMacros:T2Draw:T3ToT5:Engine:Guard:Tempo:Cycle:Relay:LocalReplay:ExternalReceipt:Mismatch:Distinct:Budget");
+        _completedChecks.Add("OpeningMacros:T2Draw:T3ToT5:Engine:Guard:Tempo:Cycle:Relay:LocalReplay:ExternalReceipt:Mismatch:Distinct:Budget:PressureBands:Conversion:RestartLedger:ShortCycle:WorkerRelay:ShortGuard");
     }
 }
 
 internal sealed partial class CombatBeamSolver
 {
-    internal static void VerifyOpeningMacrosForTesting(CombatBeamSolver[] solvers)
+    internal static void VerifyOpeningMacrosForTesting(CombatBeamSolver[] solvers, CombatBeamSolver worker)
     {
         using var isolation = SimulationNotificationIsolation.Enter(frozenLane: true);
         var roots = solvers.Select(s => CreateOpeningSearchSeed(s.Replay([]))).ToArray();
@@ -63,6 +69,8 @@ internal sealed partial class CombatBeamSolver
             SearchNode? relay = null;
             int relayLane = 0;
             var pool = solvers[3].TestOpeningPool;
+            OpeningMacros.CheckPressureSeats(roots[0]);
+            OpeningMacros.CheckTightOpening(worker);
             for (int pass = 0; pass < 80; pass++)
                 for (int i = 0; i < 3; i++)
                 {
@@ -80,6 +88,8 @@ internal sealed partial class CombatBeamSolver
                             throw new InvalidOperationException("Seed is duplicate, unsettled or from another lane.");
                         if (pass == 0 && (turn != 2 || pool.Peek(OpeningFamily.Cycle)?.Actions[^1].Turn != 1))
                             throw new InvalidOperationException("T2 publication waited for later rounds.");
+                        if (pass == 0 && i == 0)
+                            worker.CheckWorkerRelay(pool.Peek(OpeningFamily.Cycle)!);
                         perLane[turn, lane]++;
                         perTurn[turn]++;
                         families[turn] |= 1 << (int)tracks[lane]!.LastFamily!.Value;
@@ -152,6 +162,26 @@ internal sealed partial class CombatBeamSolver
             }
             Import(receipt);
             if (!observed) throw new InvalidOperationException("Missing seed acknowledgement.");
+            // Independent claims neither inherit normal ILS visits nor share
+            // mutable nodes. Check each layer against a fresh solver's replay.
+            var claimed = new HashSet<StateFingerprint>();
+            for (int pass = 0; pass < 3; pass++)
+            {
+                var seed = pool.TakeRestart(pass, (OpeningFamily)pass)
+                    ?? throw new InvalidOperationException("A consumed opening was lost to independent restarts.");
+                if (!claimed.Add(seed.State) || seed.Actions[^1].Turn != pass + 1)
+                    throw new InvalidOperationException("Duplicate or misplaced restart.");
+                var fresh = solvers[0];
+                var point = fresh.ApplyFixedPrefix(CreateOpeningSearchSeed(fresh.Replay([])), seed.Actions, true)!;
+                try
+                {
+                    fresh.CheckRestartPrefix([point], seed);
+                    try { fresh.CheckRestartPrefix([point], seed with { Price = seed.Price + 1 }); }
+                    catch (InvalidOperationException) { continue; }
+                    throw new InvalidOperationException("Restart accepted a changed resource ledger.");
+                }
+                finally { point.Snapshot.ReleaseSimulator(); }
+            }
             observed = false;
             foreach (var wrong in new[] { receipt with { Stamp = new("wrong") }, receipt with { State = default },
                 receipt with { Price = receipt.Price + 1 } })
@@ -166,4 +196,92 @@ internal sealed partial class CombatBeamSolver
 
     private IlsOpeningPool TestOpeningPool => policy.LocalLane!.OpeningPool!;
     private IlsOptions OptionsForOpeningTest => policy.Ils!;
+
+    private void CheckWorkerRelay(IlsOpeningPool.Seed seed)
+    {
+        var root = CreateOpeningSearchSeed(Replay([]));
+        try
+        {
+            foreach (var mode in new[] { OpeningFamily.Tempo, OpeningFamily.Cycle })
+            {
+                var options = OptionsForOpeningTest with
+                {
+                    TacticalSeed = seed, TacticalPreference = mode,
+                    Role = mode == OpeningFamily.Cycle ? IlsRole.Conserve : IlsRole.Rescue
+                };
+                var track = CreateOpeningMacros([root], options, Stopwatch.StartNew())!;
+                var endpoint = track.Take(_ => throw new InvalidOperationException("Rebuilt external start."), () => false)![^1];
+                endpoint.Snapshot.ReleaseSimulator();
+                int visited = 0;
+                track.RelayImported(n =>
+                {
+                    if (!n.Snapshot.HasSimulator || visited == 0 && n.StateKey != seed.State)
+                        throw new InvalidOperationException("Imported relay lost its verified anchor.");
+                    visited++;
+                    return BuildTrajectoryChildren(n, allowOptionalPotions: false);
+                }, () => visited >= 2);
+                if (mode == OpeningFamily.Cycle ? visited is < 1 or > 2 : visited != 0)
+                    throw new InvalidOperationException($"Worker relay mismatch: {mode} visited={visited}.");
+                if (endpoint.Snapshot.HasSimulator)
+                    throw new InvalidOperationException("Imported relay retained the endpoint.");
+                track.RelayImported(_ => throw new InvalidOperationException("Repeated the same relay."), () => false);
+            }
+        }
+        finally { root.Snapshot.ReleaseSimulator(); }
+    }
+
+    private sealed partial class OpeningMacros
+    {
+        internal static void CheckTightOpening(CombatBeamSolver solver)
+        {
+            // Freeze the clock and inject an ordinary (no extended horizon)
+            // layer. The guard seat may restrict edges only after the root.
+            var root = CreateOpeningSearchSeed(solver.Replay([]));
+            var options = solver.OptionsForOpeningTest with { Role = IlsRole.Explore, TacticalPreference = null };
+            var track = new OpeningMacros(solver, root, options, new Stopwatch(), new IlsOpeningPool(3), 3)
+                { _starts = [new(root)], _horizon = 3 };
+            int full = 0, guard = 0;
+            bool rootPotion = false;
+            try
+            {
+                track.ProduceLayer(n =>
+                {
+                    var batch = solver.BuildTrajectoryChildren(n);
+                    if (n.ActionCount == 0) rootPotion = batch.Exists(c => c.Action?.Kind == PlanActionKind.UsePotion);
+                    if (n.ActionCount == 1) full++;
+                    return batch;
+                }, () => false, (n, optional) =>
+                {
+                    if (optional || n.ActionCount == 0)
+                        throw new InvalidOperationException("Limited the wrong opening branch.");
+                    if (n.ActionCount == 1) guard++;
+                    return solver.BuildTrajectoryChildren(n, allowOptionalPotions: false);
+                });
+                if (!rootPotion || full != 2 || guard != 1 || track.Pool.Peek(OpeningFamily.Guard) == null)
+                    throw new InvalidOperationException($"Short guard quota failed: {rootPotion}/{full}/{guard}.");
+            }
+            finally { root.Snapshot.ReleaseSimulator(); }
+        }
+
+        internal static void CheckPressureSeats(SearchNode example)
+        {
+            var shortList = SelectOpeningLines(Enumerable.Range(0, 4)
+                .Select(i => new OpeningLine(example with { StateKey = new((ulong)i, 1) }, Cycle: i)).ToList(),
+                width: 3, extended: true);
+            if (!shortList.Select(l => l.Family).SequenceEqual([OpeningFamily.Engine, OpeningFamily.Guard, OpeningFamily.Cycle]))
+                throw new InvalidOperationException("Narrow opening lost the cycle slot.");
+            var layer = new PressureLayer(4);
+            for (int i = 0; i < 20; i++)
+            {
+                var node = example with { StateKey = new((ulong)i, 0) };
+                var band = i < 3 ? (PressureBand)i : PressureBand.Safe;
+                var shape = new PressureShape(20, 50 - i, 0, 0, 0, 9, 3, i == 0 ? 1 : 0, band);
+                layer.Add(new(node, shape, 100 * i));
+            }
+            var selected = layer.Select();
+            if (selected.Count != 4 || selected.Select(p => p.Position.Shape.Band).Distinct().Count() != 3 ||
+                !selected.Any(p => p.Position.Shape.Conversion != 0 && p.Family == OpeningFamily.Cycle))
+                throw new InvalidOperationException("Pressure selection lost a band or the only conversion.");
+        }
+    }
 }

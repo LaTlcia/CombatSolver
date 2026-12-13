@@ -23,9 +23,7 @@ internal sealed partial class UnattendedTestRunner
                 "PrepareCardActions", [before, true])!).Cast<object>().ToArray();
             PlanAction legalShiv = prepared.Select(item => (PlanAction)item.GetType().GetProperty("Action")!.GetValue(item)!)
                 .Single(action => action.CardId == "SHIV" && action.TargetCombatId == 1);
-            afterSnapshot = (SimulationSnapshot)InvokeForcedTerminalMethod(context.Driver, "Replay",
-                [new[] { legalShiv }, before.Snapshot, before.Turn, before.ActionCount,
-                    null, null, null, null, null, null, null, null, true, false, null])!;
+            afterSnapshot = context.Driver.ReplayForContract([legalShiv], before.Snapshot, before.Turn, before.ActionCount, allowExecutionCapture: false);
             SearchNode after = (SearchNode)InvokeForcedTerminalMethod(context.Driver,
                 "CreatePlannedCardChild", [before, legalShiv, afterSnapshot])!;
             if (((SimulatedCombatState)afterSnapshot.Simulator.State.CombatState).Enemies

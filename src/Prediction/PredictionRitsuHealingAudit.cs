@@ -119,7 +119,7 @@ internal static class PredictionRitsuHealingAudit
     internal static string? CaptureHealingRejection(Guid? runtimeMvidOverrideForTest = null, bool exactEndgame = false)
     {
         Guid runtime = runtimeMvidOverrideForTest ?? typeof(HealHook).Module.ModuleVersionId;
-        if (exactEndgame ? runtime != ExactEndgameHost.Runtime : !IsAuditedRuntimeMvid(runtime))
+        if (exactEndgame ? ExactEndgameHost.ReviewedSharedModule(runtime) == null : !IsAuditedRuntimeMvid(runtime))
             return "ritsu-heal-version";
         if (Heal == null || Prefix == null)
             return "ritsu-heal-layout";

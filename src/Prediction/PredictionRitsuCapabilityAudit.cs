@@ -70,7 +70,7 @@ internal static class PredictionRitsuCapabilityAudit
     {
         Guid runtime = runtimeMvidOverrideForTest ?? typeof(ModelCapabilities).Module.ModuleVersionId;
         Guid? expectedShared = exactEndgame
-            ? runtime == ExactEndgameHost.Runtime ? ExactEndgameHost.Shared : null
+            ? ExactEndgameHost.ReviewedSharedModule(runtime)
             : ReviewedSharedModule(runtime);
         if (expectedShared == null)
             return "ritsu-capability-version";

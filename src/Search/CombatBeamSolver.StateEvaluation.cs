@@ -3,6 +3,7 @@ using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Entities.Powers;
 using MegaCrit.Sts2.Core.Extensions;
 using MegaCrit.Sts2.Core.Hooks;
 using MegaCrit.Sts2.Core.Models;
@@ -256,15 +257,27 @@ internal sealed partial class CombatBeamSolver
         // existing context field, so preserve the complete context when that table is used.
         bool needsFirstAttackDamage = !StrategicEffectMirrors.IsEmpty;
         bool hasRecurringEnergy = false;
+        int temporaryStrength = 0, temporaryDexterity = 0;
+        int doubleDamageTurns = 0;
         int danseMacabreEnergyThreshold = 0;
         int demesneAmount = 0;
         for (int powerIndex = 0; powerIndex < effectivePowers.Count; powerIndex++)
         {
             PowerModel power = effectivePowers[powerIndex];
+            // The expiry markers do not contribute on their own. Read them
+            // before filtering ITemporaryPower from the persistent effects.
+            if (power is TemporaryStrengthPower or TemporaryDexterityPower
+                && ReferenceEquals(power.Owner, _player.Creature) && power.Amount > 0
+                && power.TypeForCurrentAmount == PowerType.Buff)
+            {
+                if (power is TemporaryStrengthPower) temporaryStrength += power.Amount;
+                else temporaryDexterity += power.Amount;
+            }
             contributes[powerIndex] = StrategicEffectMirrors.Contributes(power, _player.Creature);
             if (!contributes[powerIndex])
                 continue;
             needsFirstAttackDamage |= power is LethalityPower;
+            if (power is DoubleDamagePower) doubleDamageTurns = power.Amount;
             strategicRequirements |= StrategicEffectModel.Requirements(
                 power,
                 policy.Act3BossStrategy);
@@ -299,6 +312,8 @@ internal sealed partial class CombatBeamSolver
                     liveCards, enemyHp, focus.TotalThreat, focus.IncomingHitCount, strategicRequirements, skillsExhaust) with
                 {
                     Act3BossInteractions = policy.Act3BossStrategy,
+                    TemporaryStrength = temporaryStrength,
+                    TemporaryDexterity = temporaryDexterity,
                     FirstAttackDamage = policy.Act3BossStrategy && needsFirstAttackDamage
                         ? CaptureFirstAttackDamage(simulator, combat, playerState, liveCards) : 0,
                 };
@@ -362,6 +377,11 @@ internal sealed partial class CombatBeamSolver
             offensivePersistentBuffValue += effect.DamagePotential + effect.ScalingPotential;
             persistentSetupTraits |= PersistentPowerSetupTrait(power);
         }
+        (int reachableHandValue, int zeroCostPlayableCount, int playableAttackCount) =
+            CalculateReachableHandPotential(simulator, combat, playerState, temporaryStrength, temporaryDexterity,
+                doubleDamageTurns > 0, dead || won ? 0 : enemyHp, Math.Max(0, player.CurrentHp - projectedHp), out var turnPower);
+        strategicEffects += turnPower;
+        offensivePersistentBuffValue += turnPower.DamagePotential;
         int persistentBuffValue = strategicEffects.RetentionValue;
         if (playerState.OrbQueue.Orbs.Count > 0)
         {
@@ -504,8 +524,6 @@ internal sealed partial class CombatBeamSolver
             if (use.Automatic)
                 automaticPotionUseCount = checked(automaticPotionUseCount + 1);
         }
-        (int reachableHandValue, int zeroCostPlayableCount, int playableAttackCount) =
-            CalculateReachableHandPotential(simulator, combat, playerState);
         StateFingerprint potionInventoryKey = BuildPotionInventoryKey(combat);
         StateFingerprint cycleShapeKey = BuildCycleShapeKey(
             cyclePileShapeKey,
@@ -606,6 +624,11 @@ internal sealed partial class CombatBeamSolver
             DeathSaveUseCount = combat.DeathSaveUseCount,
             ProjectedDeathSaveUseCount = combat.DeathSaveUseCount + threat.DeathSaveUseCount,
             PlayableAttackCount = playableAttackCount,
+            TurnFlow = (combat.GetNonHandDrawsThisTurn(_player), combat.GetCardsExhaustedThisTurn(_player.Creature),
+                playerState.DrawPile.Cards.Count),
+            TurnPowerValue = turnPower.RetentionValue,
+            ExpiringAttributes = temporaryStrength + temporaryDexterity,
+            SingleTurnMultiplier = doubleDamageTurns == 1,
         };
     }
 
@@ -690,10 +713,12 @@ internal sealed partial class CombatBeamSolver
         return key.Finish();
     }
 
-    private static (int Value, int ZeroCostPlayableCount, int PlayableAttackCount) CalculateReachableHandPotential(
+    private (int Value, int ZeroCostPlayableCount, int PlayableAttackCount) CalculateReachableHandPotential(
         CombatPredictionSimulator simulator,
         SimulatedCombatState combat,
-        SimPlayerCombatState playerState)
+        SimPlayerCombatState playerState,
+        int temporaryStrength, int temporaryDexterity, bool doubleDamage, int enemyHp, int incoming,
+        out StrategicEffectVector turnPower)
     {
         int handCount = playerState.Hand.Cards.Count;
         Span<(int Energy, int Stars, int Value)> playable = handCount <= 64
@@ -702,6 +727,35 @@ internal sealed partial class CombatBeamSolver
         int playableCount = 0;
         int zeroCostPlayableCount = 0;
         int playableAttackCount = 0;
+        turnPower = default;
+        bool limited = enemyHp > 0 && handCount > 0
+            && (temporaryStrength > 0 || doubleDamage || temporaryDexterity > 0 && incoming > 0);
+        int drawLimit = limited ? Math.Min(playerState.DrawPile.Cards.Count, simulator.GetMaxHandSize(_player)) : 0;
+        int slots = limited ? handCount + drawLimit : 0;
+        Span<StrategicEffectModel.TurnCard> window = slots <= 64
+            ? stackalloc StrategicEffectModel.TurnCard[slots] : new StrategicEffectModel.TurnCard[slots];
+        int windowCount = 0, draws = 0;
+        int targets = 0;
+        int freeAttacks = 0, freeSkills = 0, freeAny = 0;
+        if (limited)
+        {
+            var enemies = simulator.State.Enemies;
+            for (int i = 0; i < enemies.Count; i++)
+                if (simulator.State.IsHittable(enemies[i])) targets++;
+            temporaryStrength = Math.Clamp(temporaryStrength, 0, Math.Max(0, combat.GetAmount<StrengthPower>(_player.Creature)));
+            temporaryDexterity = Math.Clamp(temporaryDexterity, 0, Math.Max(0, combat.GetAmount<DexterityPower>(_player.Creature)));
+            freeAttacks = combat.GetAmount<FreeAttackPower>(_player.Creature);
+            freeSkills = combat.GetAmount<FreeSkillPower>(_player.Creature);
+            freeAny = VoidFormSlots(simulator, combat, _player.Creature);
+            if (freeAny == 0)
+            {
+                var relics = combat.RelicsOf(_player);
+                for (int i = 0; i < relics.Count; i++)
+                    if (relics[i] is BrilliantScarf scarf && simulator.StateStore.Peek(scarf,
+                        () => new CounterPredictionState(scarf._cardsPlayedThisTurn)).Value == scarf.DynamicVars.Cards.IntValue - 1)
+                        freeAny = 1;
+            }
+        }
         foreach (PredictedCard card in playerState.Hand)
         {
             if (!combat.CanPlayCard(simulator, card, out int energyCost, out int starCost))
@@ -712,6 +766,15 @@ internal sealed partial class CombatBeamSolver
                 * (1 + Math.Max(0, card.Preview.GetEnchantedReplayCount()));
             int value = Math.Max(1, (int)Math.Ceiling(cardValue));
             playable[playableCount++] = (energyCost, starCost, value);
+            if (limited)
+            {
+                var option = Describe(card, energyCost, starCost, inHand: true);
+                if (option.Damage > 0 || option.Block > 0 || option.Draws > 0)
+                {
+                    window[windowCount++] = option;
+                    draws = Math.Min(drawLimit, draws + option.Draws);
+                }
+            }
             if (card.Preview.Type == CardType.Attack)
                 playableAttackCount++;
             if (energyCost == 0
@@ -723,9 +786,72 @@ internal sealed partial class CombatBeamSolver
             }
         }
 
+        if (windowCount > 0)
+        {
+            // Only the ordered prefix reachable this turn. Preserve gaps for
+            // unplayable draws and never assume a particular reshuffle.
+            if (draws > 0 && !HookMirrors.ShouldDraw(simulator, _player, false, out _)) draws = 0;
+            for (int i = 0; i < draws; i++)
+            {
+                var card = playerState.DrawPile.Cards[i];
+                window[windowCount + i] = combat.CanPlayCard(simulator, card, out int cost, out int stars)
+                    ? Describe(card, cost, stars, inHand: false) : default;
+            }
+            turnPower = StrategicEffectModel.TurnPayoff(window[..(windowCount + draws)], windowCount,
+                playerState.Energy, playerState.Stars, enemyHp, incoming, freeAttacks, freeSkills, freeAny);
+        }
         return (ReachableHandValue.Calculate(playable[..playableCount], playerState.Energy, playerState.Stars),
             zeroCostPlayableCount, playableAttackCount);
+
+        StrategicEffectModel.TurnCard Describe(PredictedCard predicted, int cost, int stars, bool inHand)
+        {
+            var card = predicted.Preview;
+            int copies = 1 + Math.Max(0, card.GetEnchantedReplayCount());
+            int damage = 0;
+            if (targets > 0 && card.Type == CardType.Attack && !card.Tags.Contains(CardTag.OstyAttack))
+            {
+                int hits = card.EnergyCost.CostsX ? cost : card.HasStarCostX ? stars :
+                    CardMechanismFacts.AttackHits(card.Id.Entry,
+                        card.DynamicVars.TryGetValue("Repeat", out var repeat) ? repeat.IntValue : 0);
+                if (simulator.GetTargetType(predicted) == TargetType.AllEnemies) hits *= targets;
+                int bonus = doubleDamage ? Math.Max(0, CombatValueFeatures.Strike(card, playerState)
+                    + combat.GetAmount<StrengthPower>(_player.Creature)) : 0;
+                damage = (int)Math.Min(enemyHp, (long)hits * copies * (temporaryStrength + bonus));
+            }
+            int block = temporaryDexterity > 0 && (card.DynamicVars.TryGetValue("Block", out _)
+                || card.DynamicVars.TryGetValue("CalculatedBlock", out _))
+                ? Math.Min(incoming, temporaryDexterity * copies) : 0;
+            int draw = inHand && drawLimit > 0 && card.Type is CardType.Skill or CardType.Attack
+                ? Math.Min(drawLimit, CombatValueFeatures.Draw(card, handCount) * copies) : 0;
+            // The hook quotes the next play's price for every card in hand.
+            // Restore local prices and let the subset spend each waiver once.
+            CardType? discount = null;
+            if (inHand && !card.EnergyCost.CostsX && !card.HasStarCostX
+                && (freeAny > 0 || (card.Type == CardType.Attack ? freeAttacks : freeSkills) > 0))
+            {
+                int normal = cost == 0 ? Math.Max(0, card.EnergyCost.GetWithModifiers(CostModifiers.Local)) : cost;
+                int normalStars = freeAny > 0 ? Math.Max(stars, card.CurrentStarCost) : stars;
+                if (normal > cost || normalStars > stars)
+                {
+                    discount = card.Type;
+                    cost = normal;
+                    stars = normalStars;
+                }
+            }
+            // CanPlayCard returns pre-conversion costs when stars cover missing energy.
+            if (cost > playerState.Energy && discount == null)
+            {
+                stars += 2 * (cost - playerState.Energy);
+                cost = playerState.Energy;
+            }
+            return new(cost, stars, draw, damage, block, discount);
+        }
     }
+
+    private static int VoidFormSlots(CombatPredictionSimulator simulator, SimulatedCombatState combat, Creature owner)
+        => combat.GetPower<VoidFormPower>(owner) is { } power
+            ? Math.Max(0, power.Amount - simulator.StateStore.Peek(power,
+                () => new VoidFormPredictionState(power)).CardsPlayedThisTurn) : 0;
 
     /// <summary>
     /// Void Form waives the cost of the first N cards played each turn. Unlike the free-attack powers it is not
@@ -748,11 +874,8 @@ internal sealed partial class CombatBeamSolver
         SimPlayerCombatState playerState,
         Creature owner)
     {
-        if (combat.GetPower<VoidFormPower>(owner) is not { } power)
-            return 0;
         // Peek so that merely scoring a state does not make every later fork copy the counter.
-        int freeUses = power.Amount
-            - simulator.StateStore.Peek(power, () => new VoidFormPredictionState(power)).CardsPlayedThisTurn;
+        int freeUses = VoidFormSlots(simulator, combat, owner);
         if (freeUses <= 0)
             return 0;
 

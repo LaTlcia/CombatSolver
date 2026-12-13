@@ -189,6 +189,28 @@ internal sealed partial class CombatBeamSolver
     private static readonly Lazy<HashSet<string>> PowerCardIds = new(() => ModelDb.AllCards
         .Where(card => card.Type == CardType.Power).Select(card => card.Id.Entry).ToHashSet(StringComparer.Ordinal));
 
+    // An idle one-turn buff postpones the same hit that EndTurn already paid.
+    // Keep it legal for explicit policy, perturbation and later combinations.
+    private bool IsIdleTurnPotion(SearchNode parent, SearchNode child)
+    {
+        var before = parent.Snapshot;
+        var after = child.Snapshot;
+        if (after.ExpiringAttributes <= before.ExpiringAttributes &&
+            (!after.SingleTurnMultiplier || before.SingleTurnMultiplier)) return false;
+        if (_potionPolicy != SolverPotionPolicy.Smart || _minimumPotionUses > 0
+            || child.Action is not { Kind: PlanActionKind.UsePotion } move
+            || _potionStrategy.Resolve(move.PotionSlot, move.PotionId) != SolverPotionDirective.Smart
+            || !before.HasSimulator || !after.HasSimulator || after.PotionEnablesFollowUp || after.TurnPowerValue > before.TurnPowerValue
+            || after.StrategicEffects != before.StrategicEffects || after.FutureResourceValue != before.FutureResourceValue
+            || after.PlayerHp != before.PlayerHp || after.PlayerMaxHp != before.PlayerMaxHp
+            || after.ProjectedPlayerHp != before.ProjectedPlayerHp || after.PlayerBlock != before.PlayerBlock
+            || after.EnemyHp != before.EnemyHp || after.EnemyBlock != before.EnemyBlock
+            || after.EnemyWeakTurns != before.EnemyWeakTurns || after.EnemyVulnerableTurns != before.EnemyVulnerableTurns
+            || after.OstyHp != before.OstyHp || after.DamageWindow.Pending != before.DamageWindow.Pending)
+            return false;
+        return true;
+    }
+
     private static double IlsRepairScore(SearchNode parent, SearchNode child, int style, bool valueLongSetup)
     {
         SimulationSnapshot before = parent.Snapshot;
@@ -196,13 +218,18 @@ internal sealed partial class CombatBeamSolver
         // All terms are marginal, and the block term is capped by the next projected loss.
         int covered = Math.Min(Math.Max(0, after.PlayerBlock - before.PlayerBlock),
             Math.Max(0, before.PlayerHp - before.ProjectedPlayerHp));
+        // Temporary bonuses are payable only until the next boundary. A hit
+        // or block consumes some of that opportunity and records the actual
+        // result directly. Do not charge its disappearance as lost growth.
+        int turnGain = after.TurnPowerValue - before.TurnPowerValue;
         double result = IlsDamageWindow.Gain(before, after) * (style == 1 ? 2.0 : 1.0)
             + (after.EnemyVulnerableTurns - before.EnemyVulnerableTurns) * 6.0
             + covered * (style == 0 ? 2.0 : 1.0)
             - (after.CumulativePlayerHpLost - before.CumulativePlayerHpLost) * 3.0
             - (child.PotionStrategicCost - parent.PotionStrategicCost)
             + Math.Min(0, after.TacticalChoicePrior)
-            + (IlsDamageWindow.SetupValue(after) - IlsDamageWindow.SetupValue(before)
+            + Math.Max(0, turnGain)
+            + (IlsDamageWindow.SetupValue(after) - IlsDamageWindow.SetupValue(before) - turnGain
                 + after.LatentSetupValue - before.LatentSetupValue) * (style == 2 ? 2.0 : 0.3);
         // End-turn resolution can unlock energy, draw and enemy intents. Score its
         // realized effects but do not treat next turn's new hand as a free setup gain.
@@ -247,6 +274,13 @@ internal sealed partial class CombatBeamSolver
         }
     }
 
+    // At a potion/pass decision the pass has already paid this attack in
+    // CumulativePlayerHpLost. Charging the next intent only on that edge
+    // makes spending a bottle look like protection against two enemy turns.
+    private static int IlsResidualThreat(SearchNode parent, SearchNode child, bool potionWindow)
+        => potionWindow && child.Turn != parent.Turn ? 0
+            : Math.Max(0, child.Snapshot.PlayerHp - child.Snapshot.ProjectedPlayerHp);
+
     private static SearchNode ChooseIlsChild(List<SearchNode> children, SearchNode parent,
         Random random, int style, bool perturb, PlanAction? oldMove, PlanAction? hint, bool valueLongSetup, SearchNode? preferred = null,
         IlsRole role = IlsRole.Primary, bool resourceWalk = false)
@@ -258,6 +292,8 @@ internal sealed partial class CombatBeamSolver
         if (hint != null && children.Find(n => SameIlsMove(n.Action, hint)) is { } replay)
             return replay;
         if (children.Count == 1) return children[0];
+        bool potionWindow = role == IlsRole.Rescue &&
+            !children.Exists(c => c.Action?.Kind == PlanActionKind.PlayCard);
         using var pressure = children.Count >= 16 ? PressureBatch.Rent(children.Count) : null;
         if (pressure != null)
         {
@@ -266,7 +302,7 @@ internal sealed partial class CombatBeamSolver
                 var s = child.Snapshot;
                 // Projected HP already includes block, pets and direct-death mechanics.
                 // Stress the residual threat without giving block credit a second time.
-                pressure.Add(s.PlayerHp, 0, Math.Max(0, s.PlayerHp - s.ProjectedPlayerHp), IlsDamageWindow.Gain(parent.Snapshot, s));
+                pressure.Add(s.PlayerHp, 0, IlsResidualThreat(parent, child, potionWindow), IlsDamageWindow.Gain(parent.Snapshot, s));
             }
             CandidatePressure.Evaluate(pressure);
         }
@@ -276,20 +312,21 @@ internal sealed partial class CombatBeamSolver
         if (explore) RankExploration(children, random, prior);
         else if (guided > 0) CombatValueGuidance.RankSolo(children, prior, role);
         int bestIndex = 0;
-        (bool Safe, double Score, bool Preferred, double Tail) best = default;
+        (bool Safe, bool Useful, double Score, bool Preferred, double Tail) best = default;
         for (int i = 0; i < children.Count; i++)
         {
             var child = children[i];
+            int incoming = IlsResidualThreat(parent, child, potionWindow);
             double bias = role switch
             {
-                IlsRole.Rescue => -2d * Math.Max(0, child.Snapshot.PlayerHp - child.Snapshot.ProjectedPlayerHp),
+                IlsRole.Rescue => -2d * incoming,
                 IlsRole.Conserve => -2d * (child.PotionStrategicCost - parent.PotionStrategicCost),
                 _ => 0
             };
-            var rank = (!(child.Snapshot.PlayerDead || child.HasPredictionRisk),
+            var rank = (!(child.Snapshot.PlayerDead || child.HasPredictionRisk), !child.Snapshot.IdleTurnPotion,
                 IlsRepairScore(parent, child, style, valueLongSetup) + bias + child.Snapshot.ActionPrior + (guided > 0 ? prior[i] : 0) + (pressure?.Scores[i] ??
                     CandidatePressure.Scalar(Math.Clamp(child.Snapshot.PlayerHp, 0, 2048), 0,
-                        Math.Clamp(child.Snapshot.PlayerHp - child.Snapshot.ProjectedPlayerHp, 0, 2048),
+                        Math.Min(incoming, 2048),
                         IlsDamageWindow.Gain(parent.Snapshot, child.Snapshot))),
                 ReferenceEquals(child, preferred), child.Score);
             if (i == 0 || rank.CompareTo(best) > 0) { best = rank; bestIndex = i; }

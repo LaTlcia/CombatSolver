@@ -42,6 +42,19 @@ internal sealed partial class UnattendedTestRunner
             .VerifyPolicyExpansionForTesting());
         if (ContinuationStamp.CaptureLive(combat) != root.ContinuationStamp)
             throw new InvalidOperationException("Policy probes changed the captured root.");
+        foreach (var item in player.Potions.ToArray()) item.Discard();
+        await PreparePotionContinuationCardsAsync(combat, player);
+        foreach (var id in new[] { "STRIKE_SILENT", "DEADLY_POISON", "WOUND" })
+            await InjectCardAsync(combat, player, new() { CardId = id, Pile = "Hand" });
+        foreach (var id in new[] { "ASHWATER", "GAMBLERS_BREW", "ATTACK_POTION" })
+            InjectPotionForTest(player, id);
+        SetEnergy(player, 0); // Isolate selection admission from the action quota.
+        var potionRoot = CombatRootSnapshot.Capture(combat);
+        var potionNames = SolverDisplayNames.Capture(combat);
+        _completedChecks.Add(await Task.Run(() => new CombatBeamSolver(potionRoot, potionNames, damage, policy,
+            CancellationToken.None).VerifyPotionSubsetsForTesting()));
+        if (ContinuationStamp.CaptureLive(combat) != potionRoot.ContinuationStamp)
+            throw new InvalidOperationException("Potion selection probes changed the captured root.");
         await ClearOrderedEffectFixtureAsync(combat, player);
         foreach (var item in player.Potions.ToArray()) item.Discard();
         await CreatureCmd.SetCurrentHp(combat.Enemies.Single(), 1000);
@@ -142,6 +155,105 @@ internal sealed partial class UnattendedTestRunner
 
 internal sealed partial class CombatBeamSolver
 {
+    internal string VerifyPotionSubsetsForTesting()
+    {
+        var seed = CreateOpeningSearchSeed(Replay([]));
+        var reference = BuildTrajectoryChildren(seed);
+        int rows = 0;
+        float Inspect(ReadOnlySpan<float> row)
+        {
+            foreach (float x in row)
+                if (!float.IsFinite(x)) throw new InvalidOperationException("Non-finite potion selection feature.");
+            rows++;
+            return CombatChoiceGuidance.Bias(row);
+        }
+        try
+        {
+            var all = reference.Where(n => n.Action!.Kind == PlanActionKind.UsePotion).ToArray();
+            if (all.Select(n => n.Action!.PotionSlot).Distinct().Count() != 3 ||
+                !all.Any(n => n.Action!.Choice is { Effect: PlanChoiceEffect.Exhaust } choice &&
+                    choice.Cards.Count == 1 && choice.Cards[0].OptionOccurrence > 0))
+                throw new InvalidOperationException("Missing full potion set or duplicate physical copy.");
+            var prior = new PolicyExpansion(true) { ChoiceScore = Inspect };
+            List<PlanAction> previous = [];
+            int firstForks = 0, fullForks = 0, saved = 0;
+            foreach (int width in new[] { 4, 8, int.MaxValue })
+            {
+                int before = _run.ForkCount, beforeRows = rows, routed = prior.RoutedScores;
+                var batch = BuildTrajectoryChildren(seed, prior: prior);
+                int forks = _run.ForkCount - before;
+                try
+                {
+                    var actions = batch.Where(n => n.Action!.Kind == PlanActionKind.UsePotion).ToList();
+                    if (prior.Partial != (width != int.MaxValue) || rows - beforeRows != all.Length ||
+                        prior.RoutedScores - routed != actions.Count || previous.Any(move =>
+                            !actions.Any(n => SameIlsMove(n.Action, move))))
+                        throw new InvalidOperationException($"Potion width={width}, rows={rows - beforeRows}/{all.Length}, " +
+                            $"routed={prior.RoutedScores - routed}/{actions.Count}, partial={prior.Partial}, {prior.Summary}.");
+                    foreach (var group in all.GroupBy(n => n.Action!.PotionSlot))
+                    {
+                        int count = group.Count();
+                        bool reveal = group.First().Action!.Choice!.Effect == PlanChoiceEffect.GenerateToHand;
+                        var chosen = actions.Where(n => n.Action!.PotionSlot == group.Key).ToArray();
+                        if (chosen.Length != (reveal ? count : Math.Min(count, width)) || !reveal && count <= 8 ||
+                            !chosen.Any(n => n.Action!.Choice!.Cards.Count == 0) ||
+                            !reveal && !chosen.Any(n => n.Action!.Choice!.Cards.Count > 0 &&
+                                n.Action.Choice.Cards.All(c => c.CardId != "DEADLY_POISON")))
+                            throw new InvalidOperationException($"Potion slot={group.Key} width={width} chosen={chosen.Length}/{count}.");
+                    }
+                    foreach (var child in actions)
+                    {
+                        var action = child.Action!;
+                        if (!all.Any(n => SameIlsMove(n.Action, action)) || !float.IsFinite(child.Snapshot.ActionPrior))
+                            throw new InvalidOperationException("Unknown potion subset or non-finite prior.");
+                        if (previous.Any(move => SameIlsMove(action, move))) continue;
+                        var replay = Replay([action], validateSelections: true);
+                        try { AssertIncrementalEquivalent(action, [action], child.Snapshot, replay); }
+                        finally { replay.ReleaseSimulator(); }
+                    }
+                    previous = actions.Select(n => n.Action!).ToList();
+                    if (width == 4)
+                    {
+                        (firstForks, saved) = (forks, reference.Count - batch.Count);
+                        var deferred = all.First(n => !previous.Any(move => SameIlsMove(n.Action, move)));
+                        var directed = ReplayOmissionStep(seed, deferred.Action!)
+                            ?? throw new InvalidOperationException("Deferred potion answer was lost during directed replay.");
+                        try
+                        {
+                            if (directed.StateKey != deferred.StateKey || !SameIlsMove(directed.Action, deferred.Action))
+                                throw new InvalidOperationException("Directed replay changed the deferred potion answer.");
+                        }
+                        finally { directed.Snapshot.ReleaseSimulator(); }
+                    }
+                    if (width == int.MaxValue)
+                    {
+                        fullForks = forks;
+                        CheckFull(batch);
+                    }
+                }
+                finally { ReleaseDroppedSnapshots(batch, []); }
+            }
+            if (saved <= 0 || fullForks - firstForks != saved)
+                throw new InvalidOperationException($"Postponed {saved} choices, fork delta={fullForks - firstForks}.");
+            var conserve = BuildTrajectoryChildren(seed, prior: new PolicyExpansion(false));
+            try { CheckFull(conserve); }
+            finally { ReleaseDroppedSnapshots(conserve, []); }
+            return $"PotionSubsets:4/8/full:rows={rows}:forks={firstForks}/{fullForks}:strict:copies:reveal";
+        }
+        finally
+        {
+            ReleaseDroppedSnapshots(reference, []);
+            seed.Snapshot.ReleaseSimulator();
+        }
+
+        void CheckFull(List<SearchNode> batch)
+        {
+            if (batch.Count != reference.Count || batch.Where((child, i) => child.StateKey != reference[i].StateKey
+                || !SameIlsMove(child.Action, reference[i].Action)).Any())
+                throw new InvalidOperationException("Full potion expansion changed the unsampled action order.");
+        }
+    }
+
     private void VerifyStratifiedSampling(List<SearchNode> children, SearchNode seed)
     {
         var random = new Random(91);

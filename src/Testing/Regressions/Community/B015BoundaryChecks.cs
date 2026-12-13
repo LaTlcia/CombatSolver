@@ -70,8 +70,7 @@ internal sealed partial class UnattendedTestRunner
                     throw new InvalidOperationException("Fork lost the Stock replacement target identity.");
                 AssertSnapshotEqual(afterKill, CaptureSimulated(fork, forkState, player, original), "B015T016", "ReplacementFork");
                 PlanAction hit = new(PlanActionKind.PlayCard, turn, CardId: "SHIV", TargetCombatId: replacementId);
-                incremental = (SimulationSnapshot)InvokeForcedTerminalMethod(driver, "Replay",
-                    [new PlanAction[] { hit }, first, turn, 1, null, null, null, null, null, null, null, null, true, false, null])!;
+                incremental = driver.ReplayForContract([hit], first, turn, 1, allowExecutionCapture: false);
                 direct = InvokeForcedTerminalReplay(driver, [kill, hit], null, turn, null);
                 _ = InvokeForcedTerminalMethod(driver, "AssertIncrementalEquivalent", [hit, new PlanAction[] { kill, hit }, incremental, direct]);
                 SimulatedCombatState hitState = (SimulatedCombatState)incremental.Simulator.State.CombatState;

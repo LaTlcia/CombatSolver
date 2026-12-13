@@ -221,9 +221,7 @@ internal sealed partial class UnattendedTestRunner
         IReadOnlyList<PlanAction> actions, SimulationSnapshot? parent, int startingTurn,
         int priorActionCount, List<SimulationSnapshot> owned)
     {
-        SimulationSnapshot snapshot = (SimulationSnapshot)InvokeKnownCustomMethod(driver, "Replay",
-            [actions, parent, startingTurn, priorActionCount, null, null, null,
-                null, null, null, null, null, true, true, null])!;
+        SimulationSnapshot snapshot = driver.ReplayForContract(actions, parent, startingTurn, priorActionCount);
         owned.Add(snapshot);
         return snapshot;
     }

@@ -14,7 +14,7 @@
 
 [CombatAnalysisApi](../../src/Api/CombatAnalysisApi.cs) 的 `GetLatestAnalysis()` 只读取当前单人分析，局面失效后可能返回 `null`。同一局面可有多个已复核的[战后出口](../../src/Api/CombatAnalysisContracts.cs)。用 `TryGetExit(rootToken, exitId, out exit)` 取回指定出口，分别读取击杀时的 `KillHp` 和战后效果结算完、选择奖励前的 `SettledHp`。团队分析通过 `ExportTeamAnalysis()` 导出 UTF-8 JSON。
 
-游戏版本、补丁和监听器会影响证明范围。[精确残局审核](../../src/Prediction/ExactEndgameHost.cs) 针对游戏 v0.115.0 和 RitsuLib 0.6.19 的指定程序集。0.6.21 的[关键词查询补丁](../../src/Engine/Common/MirroredHookListenerFilter.cs)已确认只读，适用于回放根核对。0.6.21 的配套 Runtime 与 Shared 另通过了通用有限回血审核。其他模组改变模型表或战斗状态时，按[原生复核排查](../troubleshooting.md)区分不支持和证据冲突。
+游戏版本、补丁和监听器会影响证明范围。[精确残局审核](../../src/Prediction/ExactEndgameHost.cs) 针对游戏 v0.115.0 和 RitsuLib 0.6.19 或 0.6.21 的指定配对程序集。0.6.21 的[关键词查询补丁](../../src/Engine/Common/MirroredHookListenerFilter.cs)已确认只读，适用于回放根核对。0.6.21 的配套 Runtime 与 Shared 另通过了通用有限回血审核。其他模组改变模型表或战斗状态时，按[原生复核排查](../troubleshooting.md)区分不支持和证据冲突。
 
 ### 读档与边界验证记录
 
@@ -49,7 +49,7 @@
 
 同一离线合同入口也支持 `HP-MODIFIER-COLLECTIONS`、`TURN-POWER-ORDERING`（铁甲战士）、`AUTOMATION-CAPTURED-ROOT`（故障机器人）、`MELANCHOLY-OSTY-DEATH`（亡灵契约师），遭遇均为 `FUZZY_WURM_CRAWLER_WEAK`。亡灵契约师的 `CONSTRUCT-OSTY-RISK` 使用 `CONSTRUCT_MENAGERIE_NORMAL`，逐字段核对护卫后的下回合和奥斯蒂替伤能力的回合初层数。
 
-单人合同使用独立进程运行 `--milestone M1`。默认铁甲战士搭配 `OFFLINE_HARNESS_DAMAGE_CHECKS=1` 检查荆棘反伤、溢出和两种宠物的替伤顺序。`--character FOOL` 分别搭配 `OFFLINE_HARNESS_STAMP_CHECKS=1`、`OFFLINE_HARNESS_FOOL_CHECKS=1` 检查逐字段变异、旋律和预览时机。精确残局的 `OFFLINE_HARNESS_EXACT_NATIVE_WIN=1`、`OFFLINE_HARNESS_EXACT_NATIVE_DEATH=1` 使用 M2，先断言未知生命回调或程序集版本撤销证明，再按求解结果执行原生出牌或唯一结束回合动作。审核范围为游戏 v0.115.0 和 RitsuLib 0.6.19 的封闭域。
+单人合同使用独立进程运行 `--milestone M1`。默认铁甲战士搭配 `OFFLINE_HARNESS_DAMAGE_CHECKS=1` 检查荆棘反伤、溢出和两种宠物的替伤顺序。`--character FOOL` 分别搭配 `OFFLINE_HARNESS_STAMP_CHECKS=1`、`OFFLINE_HARNESS_FOOL_CHECKS=1` 检查逐字段变异、旋律和预览时机。精确残局的 `OFFLINE_HARNESS_EXACT_NATIVE_WIN=1`、`OFFLINE_HARNESS_EXACT_NATIVE_DEATH=1` 使用 M2，先断言未知生命回调或程序集版本撤销证明，再按求解结果执行原生出牌或唯一结束回合动作。在 v0.115.0 中，0.6.19 和 0.6.21 各自配套的 Runtime 与 Shared 可进入审核。混装或附加未知补丁时，这项证明必须保持关闭。
 
 无人测试请求使用下表的 `scenarioId` 和 `encounterId`，角色选 `IRONCLAD`。团队场景自动建三席，实验体自动设为第三幕 A10。单人入口直接走正式求解器的结束回合回放。
 

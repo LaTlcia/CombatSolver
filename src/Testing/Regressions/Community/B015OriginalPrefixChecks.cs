@@ -336,11 +336,9 @@ internal sealed partial class UnattendedTestRunner
                     MoveStateSnapshot predicted;
                     using (SimulationNotificationIsolation.Enter())
                     {
-                        next = (SimulationSnapshot)InvokeForcedTerminalMethod(context.Driver, "Replay",
-                            [new[] { action }, parent, action.Turn, index, null, null, null, null, null, null, null, null, true, false, null])!;
+                        next = context.Driver.ReplayForContract([action], parent, action.Turn, index, allowExecutionCapture: false);
                         PlanAction[] full = context.Actions.Take(index + 1).ToArray();
-                        direct = (SimulationSnapshot)InvokeForcedTerminalMethod(context.Driver, "Replay",
-                            [full, context.Setup, action.Turn, 0, null, null, null, null, null, null, null, null, true, false, null])!;
+                        direct = context.Driver.ReplayForContract(full, context.Setup, action.Turn, 0, allowExecutionCapture: false);
                         _ = InvokeForcedTerminalMethod(context.Driver, "AssertIncrementalEquivalent", [action, full, next, direct]);
                         if (next.HasRisk || direct.HasRisk) throw new InvalidOperationException("B015 exact prefix encountered a prediction risk.");
                         predicted = CaptureSimulated(next.Simulator, (SimulatedCombatState)next.Simulator.State.CombatState, player, context.Enemy);

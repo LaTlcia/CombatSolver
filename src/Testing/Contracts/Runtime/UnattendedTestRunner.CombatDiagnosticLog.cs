@@ -42,9 +42,7 @@ internal sealed partial class UnattendedTestRunner
         SearchNode node = ForcedTerminalAnnotationNode(selected, parent, action);
         SearchReplayEvidence evidence = new(node);
         ActionRelicTriggerRecorder recorder = new();
-        SimulationSnapshot replay = (SimulationSnapshot)InvokeForcedTerminalMethod(driver, "Replay",
-            [new PlanAction[] { action }, null, root.StartTurnNumber, 0, recorder, null, evidence,
-                null, null, null, null, null, true, true, null])!;
+        SimulationSnapshot replay = driver.ReplayForContract([action], null, root.StartTurnNumber, 0, recorder, evidence: evidence);
         try
         {
             if (selected.StateKey != replay.StateKey || evidence.FirstScalarDifference != null)

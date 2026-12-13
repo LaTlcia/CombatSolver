@@ -219,8 +219,7 @@ internal sealed partial class UnattendedTestRunner
     private static SimulationSnapshot InvokeForcedTerminalReplay(CombatBeamSolver driver,
         IReadOnlyList<PlanAction> actions, SimulationSnapshot? parent, int turn,
         ActionRelicTriggerRecorder? triggers)
-        => (SimulationSnapshot)InvokeForcedTerminalMethod(driver, "Replay",
-            [actions, parent, turn, 0, triggers, null, null, null, null, null, null, null, true, true, null])!;
+        => driver.ReplayForContract(actions, parent, turn, 0, triggers);
 
     private static object? InvokeForcedTerminalMethod(CombatBeamSolver driver, string name, object?[] arguments)
     {
@@ -247,4 +246,14 @@ internal sealed partial class UnattendedTestRunner
             Score: snapshot.Score, StateKey: snapshot.StateKey, HasPredictionRisk: snapshot.HasRisk,
             BoundaryReason: snapshot.BoundaryReason, IsTerminal: snapshot.AllEnemiesDead || snapshot.PlayerDead,
             Parent: parent, Snapshot: snapshot, CombatProgress: CombatProgressState.Capture(snapshot));
+}
+
+internal sealed partial class CombatBeamSolver
+{
+    // Keep harness calls type-checked when the internal replay protocol grows.
+    internal SimulationSnapshot ReplayForContract(IReadOnlyList<PlanAction> actions,
+        SimulationSnapshot? parent, int turn, int priorActionCount = 0, ActionRelicTriggerRecorder? triggers = null,
+        SearchReplayEvidence? evidence = null, bool allowExecutionCapture = true)
+        => Replay(actions, parent, turn, priorActionCount, triggers, replayEvidence: evidence,
+            allowExecutionCapture: allowExecutionCapture);
 }

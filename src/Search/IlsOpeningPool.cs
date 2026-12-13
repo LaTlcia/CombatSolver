@@ -13,13 +13,19 @@ internal sealed class IlsOpeningPool(int producer)
     internal const int LastTurn = 5;
     internal int Producer { get; } = producer;
     internal sealed record Seed(OpeningFamily Family, ImmutableArray<PlanAction> Actions,
-        StateFingerprint State, ContinuationStamp Stamp, int HpLost, int Potions, int Price);
+        StateFingerprint State, ContinuationStamp Stamp, int HpLost, int Potions, int Price)
+    {
+        public bool Conversion { get; init; }
+        internal int Variety { get; } = Actions.IsDefault ? 0 : Actions
+            .Where(a => a is { Kind: PlanActionKind.PlayCard }).Select(a => a.CardId).Distinct().Count();
+    }
 
     private sealed class Layer(Seed[] seeds, string summary)
     {
         internal readonly Seed[] Seeds = seeds;
         internal readonly string Summary = summary;
         internal int Claimed;
+        internal int Restarted;
     }
 
     private readonly Layer?[] _layers = new Layer?[LastTurn - 1];
@@ -28,6 +34,9 @@ internal sealed class IlsOpeningPool(int producer)
     private int _expectNext;
     private volatile bool _extended;
     internal bool Extended => _extended;
+    private volatile bool _pressure;
+    internal bool Pressure => _pressure;
+    internal void MarkPressure() => _pressure = true;
     internal void SetHorizon(int turn) => _extended = turn > 3;
     internal bool CanPublishDeeper => Volatile.Read(ref _expectNext) != 0;
     internal void ExpectNext(bool pending) => Volatile.Write(ref _expectNext, pending ? 1 : 0);
@@ -40,7 +49,8 @@ internal sealed class IlsOpeningPool(int producer)
             $"engine={seeds.Count(s => s.Family == OpeningFamily.Engine)}," +
             $"guard={seeds.Count(s => s.Family == OpeningFamily.Guard)}," +
             $"tempo={seeds.Count(s => s.Family == OpeningFamily.Tempo)}," +
-            $"cycle={seeds.Count(s => s.Family == OpeningFamily.Cycle)},expanded={expansions},work={work},ms={ms}");
+            $"cycle={seeds.Count(s => s.Family == OpeningFamily.Cycle)},conversions={seeds.Count(s => s.Conversion)}," +
+            $"expanded={expansions},work={work},ms={ms}");
         if (Interlocked.CompareExchange(ref _layers[turn - 2], layer, null) != null)
             throw new InvalidOperationException("Duplicate tactical layer.");
     }
@@ -51,9 +61,39 @@ internal sealed class IlsOpeningPool(int producer)
         {
             List<string> levels = [];
             for (int i = 0; i < _layers.Length && Volatile.Read(ref _layers[i]) is { } layer; i++)
-                levels.Add($"{layer.Summary},dispatched={BitOperations.PopCount((uint)Volatile.Read(ref layer.Claimed))}");
+                levels.Add($"{layer.Summary},dispatched={BitOperations.PopCount((uint)Volatile.Read(ref layer.Claimed))}," +
+                    $"restarted={BitOperations.PopCount((uint)Volatile.Read(ref layer.Restarted))}");
             return levels.Count == 0 ? "pending" : string.Join(';', levels);
         }
+    }
+
+    // Independent probes must not consume the normal, striped repair seats.
+    // Select one distinct prefix atomically; no search runs under a pool lock.
+    internal Seed? TakeRestart(int round, OpeningFamily preferred)
+    {
+        for (int step = 0; step < 3; step++)
+        {
+            int depth = (round + step) % 3;
+            if (Volatile.Read(ref _layers[depth]) is not { } layer) continue;
+            while (true)
+            {
+                int taken = Volatile.Read(ref layer.Restarted);
+                int best = -1;
+                (bool, bool, bool, int, int, int) priority = default;
+                for (int i = 0; i < layer.Seeds.Length; i++)
+                {
+                    if ((taken & (1 << i)) != 0) continue;
+                    var s = layer.Seeds[i];
+                    var rank = (depth != 0 && s.Conversion, s.Potions == 0,
+                        round != 0 && s.Family == preferred, s.Variety, -s.HpLost, -s.Price);
+                    if (best < 0 || rank.CompareTo(priority) > 0) (best, priority) = (i, rank);
+                }
+                if (best < 0) break;
+                int bit = 1 << best;
+                if ((Interlocked.Or(ref layer.Restarted, bit) & bit) == 0) return layer.Seeds[best];
+            }
+        }
+        return null;
     }
 
     // A process can borrow an immutable receipt without consuming a local

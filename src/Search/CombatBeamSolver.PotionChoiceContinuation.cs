@@ -86,9 +86,21 @@ internal sealed partial class CombatBeamSolver
                 source = (CombatPredictionSimulator)probe.Simulator;
             }
             spec = PotionChoiceSupport.GetSpec(source, potion);
-            choices = CardChoiceSupport.BuildChoices(spec, displayNames,
-                    _profile.MaxPileChoiceBranchesPerAction, _profile.MaxHandChoiceBranchesPerAction)
-                .Select(choice => choice with { SourceId = potion.Id.Entry }).Cast<PlanCardChoice?>().ToList();
+            // Only the two sampling lanes own a choice window. A generated offer
+            // is visible only after its probe. For a hand subset, rank directly
+            // on the parent before capturing (or forking) the potion prefix.
+            var visible = probe ?? parent.Snapshot;
+            var answers = _choiceExpansion != null && !parent.Snapshot.HasRisk && !visible.HasRisk
+                && action is { ReplayCount: 0, Choice: null, NestedChoices: not { Count: > 0 } }
+                && PotionChoiceContinuation.Supports(potion) && !IsRequiredPotion(parent, action)
+                ? _choiceExpansion.SelectChoices(this, parent, action, visible, spec, displayNames,
+                    _profile.MaxPileChoiceBranchesPerAction, _profile.MaxHandChoiceBranchesPerAction, potion: true)
+                : CardChoiceSupport.BuildChoices(spec, displayNames,
+                    _profile.MaxPileChoiceBranchesPerAction, _profile.MaxHandChoiceBranchesPerAction);
+            var sourced = new PlanCardChoice?[answers.Count];
+            for (int i = 0; i < answers.Count; i++)
+                sourced[i] = answers[i] with { SourceId = potion.Id.Entry };
+            choices = sourced;
             probe?.ReleaseSimulator(); probe = null;
             if (!generates && choices.Count >= 2)
                 checkpoint = PreparePotionChoiceCheckpoint(parent, action, potion);

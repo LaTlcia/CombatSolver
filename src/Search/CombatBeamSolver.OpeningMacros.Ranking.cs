@@ -7,7 +7,7 @@ internal sealed partial class CombatBeamSolver
 {
     // This is a lane-local hint, never a routing key. Pick a scarce recurring
     // payoff from the three live piles once, not from the permanent deck.
-    private readonly record struct OpeningTactics(string? Payload, int Asleep, bool Extended)
+    private readonly record struct OpeningTactics(string? Payload, int Asleep, bool Extended, bool Pressure)
     {
         internal static OpeningTactics Capture(CombatBeamSolver solver, SimulationSnapshot root)
         {
@@ -40,7 +40,20 @@ internal sealed partial class CombatBeamSolver
             int asleep = Sleep(root);
             bool extended = delayed || asleep > 0 || root.RevivingEnemyCount != 0 || root.EnemyHp > root.RawEnemyHp
                 || root.SandpitRemaining > 0 || flow >= Math.Max(5, root.LiveDeckSize / 2);
-            return new(payload, asleep, extended);
+            bool pressure = RequiresPressureProbe(root);
+            return new(payload, asleep, extended || pressure, pressure);
+        }
+
+        // A conversion engine alone says nothing about the incoming attack.
+        // Use the captured threshold even if its Power is applied next turn.
+        internal static bool RequiresPressureProbe(SimulationSnapshot root)
+        {
+            if (root.ProjectedPlayerHp <= 0) return true;
+            var combat = (SimulatedCombatState)root.Simulator.State.CombatState;
+            foreach (var enemy in combat.Enemies)
+                if (combat.HasPendingBreakThreshold(enemy) || combat.GetAmount<PlowPower>(enemy) > 0 ||
+                    combat.GetAmount<ShriekPower>(enemy) > 0) return true;
+            return false;
         }
 
         internal static int Sleep(SimulationSnapshot snapshot)
@@ -121,7 +134,7 @@ internal sealed partial class CombatBeamSolver
             bool early = EngineFirst || power && Node.ActionCount == 0;
             bool boost = ResourceBoost || move.Kind == PlanActionKind.UsePotion &&
                 (now.Energy > before.Energy || now.Stars > before.Stars || now.HandCount - before.HandCount > 1);
-            bool fueled = Fueled || move.Kind == PlanActionKind.UsePotion &&
+            bool fueled = Fueled || now.PotionEnablesFollowUp || move.Kind == PlanActionKind.UsePotion &&
                 (chosen != 0 || now.Energy > before.Energy || now.Stars > before.Stars ||
                  now.HandCount > before.HandCount || now.ZeroCostPlayableCount > before.ZeroCostPlayableCount);
             float top = Math.Max(Topdeck, now.TacticalChoicePrior);
@@ -288,9 +301,10 @@ internal sealed partial class CombatBeamSolver
         Span<ulong> firstMoves = stackalloc ulong[width];
         for (int slot = 0; slot < width && slot < candidates.Count; slot++)
         {
-            // Keep the first short-horizon combat probes in their original order.
-            // Reserve a complete cycle tranche for every settled layer.
-            var family = extended ? (OpeningFamily)(slot % 4)
+            // Three seats leave room for only one of Tempo and Cycle.
+            // Carry the Cycle preference along with its usual payload guard.
+            int seat = extended && width == 3 && slot == 2 ? 3 : slot;
+            var family = extended ? (OpeningFamily)(seat % 4)
                 : width == IlsOpeningPool.Capacity && slot >= 3 && slot == Math.Min(width, candidates.Count) - 1
                     ? OpeningFamily.Cycle : (OpeningFamily)(slot % 3);
             int best = -1, admitted = -1;
@@ -300,7 +314,7 @@ internal sealed partial class CombatBeamSolver
                 var line = candidates[i];
                 if (states[..slot].Contains(line.Node.StateKey)) continue;
                 int priority = shapes[..slot].Contains(line.Shape) ? 0 : 1;
-                bool preserve = extended ? slot switch
+                bool preserve = extended ? seat switch
                 {
                     0 => line.Efficient || line.EngineFirst && line.Node.PotionCount <= 1,
                     1 => line.Asleep > 0,

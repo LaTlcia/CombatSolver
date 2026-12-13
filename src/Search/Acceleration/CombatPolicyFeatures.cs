@@ -4,13 +4,14 @@ using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Cards;
 using MegaCrit.Sts2.Core.Models.Potions;
 using MegaCrit.Sts2.Core.Models.Powers;
 using MegaCrit.Sts2.Core.Models.Relics;
 
 namespace CombatSolver;
 
-// Training and inference share this exact parent-only representation. No trial
+// Policy v3. Training and inference share this parent-only representation. No trial
 // plays, cost hooks, RNG draws or reads from a player's live combat state.
 internal static class CombatPolicyFeatures
 {
@@ -25,10 +26,10 @@ internal static class CombatPolicyFeatures
         // persistent, draw-cycle and inventory signals even at T1.
         ReadOnlySpan<byte> map =
         [
-            0, 1, 2, 3, 4, 5, 10, 11, 12, 14,     // health and actor resources
-            17, 18, 19, 20, 22, 23, 24, 25, 26,   // enemy phase and pressure
+            0, 6, 2, 3, 4, 5, 10, 11, 12, 14,     // health, threshold distance and resources
+            17, 13, 19, 20, 22, 38, 24, 41, 58,   // coverage, avoided lethal and exhaust counter
             27, 28, 31, 32, 33, 34,               // delayed damage
-            35, 36, 37, 39, 40, 41, 43,           // circulation
+            35, 36, 37, 39, 40, 60, 43,           // circulation and activated block
             47, 48, 50, 51, 53, 63,               // growth
             57, 59,                               // remaining and spent price
         ];
@@ -76,7 +77,12 @@ internal static class CombatPolicyFeatures
         }
         var variables = card?.DynamicVars ?? potion!.DynamicVars;
         int Read(string key) => variables.TryGetValue(key, out var v) ? v.IntValue : 0;
-        int gain = Math.Max(0, Read("Energy")), stars = Math.Max(0, Read("Stars"));
+        var seat = player.Creature;
+        var effect = card == null ? null : CardChoiceSupport.NativeEffect(card);
+        var exhaust = CombatValueFeatures.ExhaustWindow.Read(simulator, combat, player);
+        int gain = card is ChargeBattery or Delay or Hegemony or Relax || card is ForgottenRitual && !exhaust.Active
+            ? 0 : Math.Max(0, Read("Energy"));
+        int stars = Math.Max(0, Read("Stars"));
         int energyAfter = Math.Max(0, pc.Energy - energyCost) + gain;
         int starsAfter = Math.Max(0, pc.Stars - starCost) + stars;
         action[0] = energyCost / 3f;
@@ -86,41 +92,106 @@ internal static class CombatPolicyFeatures
 
         // Local prices are an affordability hint. Exact playability and payment
         // still go through the normal legality and replay paths.
-        int unlocked = 0, powers = 0, remaining = 0;
+        int unlocked = 0, powers = 0, nonAttacks = 0, bonusBlock = 0;
+        int blockEnergy = energyAfter;
         for (int i = 0; i < hand.Count; i++)
         {
             var other = hand[i].Preview;
-            if (ReferenceEquals(other, card) || other.Type is CardType.Status or CardType.Curse) continue;
+            if (ReferenceEquals(other, card)) continue;
+            if (other.Type != CardType.Attack) nonAttacks++;
+            if (other.Type is CardType.Status or CardType.Curse) continue;
             int energy = other.EnergyCost.CostsX ? 0 : other.EnergyCost.GetWithModifiers(CostModifiers.Local);
             int price = other.HasStarCostX ? 0 : Math.Max(0, other.CurrentStarCost);
             if (energy < 0 || energy > energyAfter || price > starsAfter) continue;
-            remaining++;
+            if (!exhaust.Active && other is EvilEye && card is not (FiendFire or SecondWind)
+                && blockEnergy >= energy && !Selected(pc, choice, i))
+            {
+                bonusBlock += CombatValueFeatures.BlockPerGain(combat, seat, other);
+                blockEnergy -= energy;
+            }
             if (energy <= pc.Energy && price <= pc.Stars) continue;
             unlocked++;
             if (other.Type == CardType.Power) powers++;
         }
-        action[4] = unlocked / 4f;
-        action[5] = remaining / 6f;
+        int temporaryStrength = potion is FlexPotion || card is SetupStrike or Coordinate ? Read(nameof(StrengthPower)) : 0;
+        int temporaryDexterity = potion is SpeedPotion || card is Anticipate or Fade ? Read(nameof(DexterityPower)) : 0;
+        if (temporaryStrength > 0 || temporaryDexterity > 0)
+        {
+            int hp = 0;
+            float threat = 0;
+            var enemies = combat.Enemies;
+            for (int i = 0; i < enemies.Count; i++)
+            {
+                var enemy = enemies[i];
+                if (!simulator.State.IsHittable(enemy)) continue;
+                var state = simulator.State.GetCreature(enemy);
+                hp += state.CurrentHp + state.Block;
+                threat += CombatValueFeatures.Threat(combat, enemy);
+            }
+            if (combat.GetAmount<VulnerablePower>(seat) > 0) threat *= 1.5f;
+            int cap = temporaryStrength > 0 ? hp : (int)threat - simulator.State.GetCreature(seat).Block;
+            action[4] = CombatValueFeatures.Window(simulator, player, energyAfter, starsAfter, cap,
+                combat.ReadValueEngine(simulator, seat).BoundSpent, source: card,
+                strengthBonus: temporaryStrength, dexterityBonus: temporaryDexterity) / 20f;
+            action[22] = temporaryStrength > 0 ? 1 : -1;
+        }
+
+        // The parent descriptor sees an opportunity to trigger the first draw.
+        // Once a subset is supplied its exact count (including zero) takes over.
+        int otherCards = Math.Max(0, hand.Count - (card == null ? 0 : 1));
+        int removed = choice?.Effect == PlanChoiceEffect.Exhaust ? choice.Cards.Count :
+            potion is Ashwater ? (exhaust.Left > 0 && exhaust.Left <= otherCards ? exhaust.Left : Math.Min(1, otherCards)) :
+            card is FiendFire ? otherCards : card is SecondWind ? nonAttacks :
+            card is TrueGrit || effect == PlanChoiceEffect.Exhaust ? Math.Min(1, card is Cleanse ? pc.DrawPile.Cards.Count : otherCards) : 0;
+        bool self = card is { IsDupe: false } && card.Type != CardType.Power && (card.ExhaustOnNextPlay ||
+            card.LocalKeywords.Contains(CardKeyword.Exhaust) || card.Type == CardType.Skill && combat.GetAmount<CorruptionPower>(seat) > 0);
+        int exhausted = removed + (self ? 1 : 0);
+        action[5] = exhausted / 5f;
+        action[17] = exhaust.Progress(exhausted);
+        if (exhausted > 0 && (card is Cleanse || removed < otherCards)) action[13] = bonusBlock / 20f;
 
         int damage = card == null ? Math.Max(0, Read("Damage")) : CombatValueFeatures.Strike(card, pc);
-        int hits = card == null ? 1 : Math.Max(1, CardMechanismFacts.AttackHits(card.Id.Entry, Read("Repeat")));
+        int hits = card == null ? 1 : card is FiendFire ? removed : CombatValueFeatures.Hits(card, pc.Energy, pc.Stars);
         float strike = damage == 0 ? 0 : Math.Max(0, damage +
             (card?.Type == CardType.Attack ? combat.GetAmount<StrengthPower>(player.Creature) : 0));
-        float attack = hits * strike;
-        var effect = card == null ? null : CardChoiceSupport.NativeEffect(card);
+        if (card?.Type == CardType.Attack)
+        {
+            if (combat.GetAmount<DoubleDamagePower>(seat) > 0) strike *= 2f;
+            if (combat.GetAmount<WeakPower>(seat) > 0) strike *= .75f;
+            if (target != null && combat.GetAmount<VulnerablePower>(target) > 0) strike *= 1.5f;
+        }
+        float attack = hits * MathF.Floor(strike);
         bool generates = effect == PlanChoiceEffect.GenerateToHand || choice?.Effect == PlanChoiceEffect.GenerateToHand
             || potion != null && (PotionChoiceSupport.GeneratesCardChoice(potion) ||
-                potion is CosmicConcoction or OrobicAcid or CunningPotion);
+                potion is CosmicConcoction or OrobicAcid or CunningPotion or PotOfGhouls);
         int cards = Math.Max(0, Read("Cards"));
         int shivs = card == null ? 0 : CardMechanismFacts.ImmediateShivSupply(card.Id.Entry, cards, Read("Shivs"));
-        int draw = generates || shivs > 0 || combat.GetAmount<NoDrawPower>(player.Creature) > 0 ? 0
-            : card == null ? cards : CombatValueFeatures.Draw(card, hand.Count);
+        int discarded = choice?.Effect is PlanChoiceEffect.Discard or PlanChoiceEffect.DiscardAndDraw ? choice.Cards.Count : 0;
+        int draw = generates || shivs > 0 ? 0 : card != null ? CombatValueFeatures.Draw(card, hand.Count) :
+            potion is GamblersBrew ? discarded : cards;
+        int fromDraw = card is Cleanse ? removed : 0;
+        int room = Math.Max(0, combat.GetMaxHandSize(player) - otherCards + removed - fromDraw + discarded);
+        int stock = pc.DrawPile.Cards.Count - fromDraw + pc.DiscardPile.Cards.Count + discarded;
+        draw = combat.GetAmount<NoDrawPower>(seat) > 0 ? 0 :
+            Math.Clamp(draw + exhaust.Draws(exhausted), 0, Math.Min(room, stock));
+        int block = card == null ? Read("Block") : CombatValueFeatures.BlockPerGain(combat, seat, card);
+        if (card is EvilEye && exhaust.Active) block *= 2;
+        if (card is SecondWind) block *= removed;
+        if (potion is Fortifier) block = 2 * simulator.State.GetCreature(seat).Block;
         action[6] = attack / 30f;
-        action[7] = Read("Block") / 20f;
+        action[7] = (block + exhausted * exhaust.Block) / 20f;
         action[8] = draw / 4f;
         action[11] = card?.Type == CardType.Power ? 1 : 0;
-        action[12] = (Read("Forge") + Read("Summon") + Read("Charge")) / 10f;
-        action[13] = generates ? 1 : shivs / 3f;
+        int strength = temporaryStrength > 0 || potion is ShacklingPotion ? 0 : Read(nameof(StrengthPower));
+        int dexterity = temporaryDexterity > 0 ? 0 : Read(nameof(DexterityPower));
+        int focus = card is FocusedStrike or Hyperbeam ? 0 : Read(nameof(FocusPower));
+        action[12] = (Read("Forge") + Read("Summon") + Read("Charge")) / 10f +
+            (strength + dexterity + focus + Read(nameof(RitualPower))) / 4f;
+        int vulnerable = card is Expose ? Read("Power") : Read(nameof(VulnerablePower));
+        int weak = Read(nameof(WeakPower));
+        if (potion is PotionOfBinding) (weak, vulnerable) = (vulnerable, weak);
+        action[14] = vulnerable / 3f;
+        action[16] = weak / 3f;
 
         int poison = Math.Max(0, Read(nameof(PoisonPower)));
         int doom = Math.Max(0, Read(nameof(DoomPower)));
@@ -154,13 +225,7 @@ internal static class CombatPolicyFeatures
             var victim = simulator.State.GetCreature(target);
             float durability = Math.Max(1f, victim.CurrentHp + (float)victim.Block);
             float fraction = attack / durability;
-            // Current plating has already granted this turn's block. Never
-            // charge it twice. The parent separately records future income.
-            action[14] = attack > 0 ? Math.Min(1, victim.Block / attack) : 0;
             action[15] = fraction >= 1 ? 1 : 0;
-            action[16] = Math.Min(1, fraction) * CombatValueFeatures.Threat(combat, target) / 30f;
-            if (combat.GetAmount<AsleepPower>(target) > 0 || combat.GetAmount<SlumberPower>(target) > 0)
-                action[17] = attack > victim.Block ? 1 : attack > 0 ? -1 : 0;
         }
         if (potion != null)
         {
@@ -171,18 +236,26 @@ internal static class CombatPolicyFeatures
         // Charge bottle price only against the speculative follow-up yield.
         action[19] = powers + (potion is PowerPotion ? 1 : 0)
             + .25f * (unlocked + draw) / (1 + action[18]);
-        if (draw > 0)
-        {
-            int taken = Math.Min(draw, pc.DrawPile.Cards.Count);
-            float reach = draw > taken ? 1 : taken / (1f + pc.DrawPile.Cards.Count);
-            for (int i = 0; i < taken; i++)
-                if (CombatValueFeatures.Core(pc.DrawPile.Cards[i].Preview)) reach++;
-            action[20] = reach;
-        }
+        action[20] = draw > pc.DrawPile.Cards.Count - fromDraw ? 1 : 0;
         float quality = ChoiceQuality(choice, Revealed(after, player, choice));
         action[21] = choice?.Effect == PlanChoiceEffect.MoveToDrawTop || effect == PlanChoiceEffect.MoveToDrawTop
-            ? .25f + quality : quality;
-        action[22] = card?.Type == CardType.Attack ? 1 : card?.Type == CardType.Skill ? -1 : 0;
+            ? .25f + quality : quality + (generates ? 1 : shivs / 3f);
+    }
+
+    private static bool Selected(SimPlayerCombatState pc, PlanCardChoice? choice, int index)
+    {
+        if (choice is not { Effect: PlanChoiceEffect.Exhaust, SourcePile: PileType.Hand }) return false;
+        var hand = pc.Hand.Cards;
+        for (int i = 0; i < choice.Cards.Count; i++)
+        {
+            var token = choice.Cards[i];
+            if (!CardChoiceSupport.MatchesToken(hand[index], token)) continue;
+            int occurrence = token.SourceOccurrence;
+            for (int j = 0; j < index; j++)
+                if (CardChoiceSupport.MatchesToken(hand[j], token)) occurrence--;
+            if (occurrence == 0) return true;
+        }
+        return false;
     }
 
     // A reveal is scored only after the normal simulator has made the choice.

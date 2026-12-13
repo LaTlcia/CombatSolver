@@ -8,7 +8,7 @@
 | --- | --- |
 | 伤害、替伤与死亡 | [伤害结算](../src/Engine/InCombat/Simulation/CombatPredictionSimulator.Damage.cs)先处理伤前回调，再按更新后的分支生命结算。对照[扣血修正的四个时点](../src/Engine/InCombat/Mirrors/Hooks/Damage/ModifyHpLostMirrors.cs)，核对 `DamagePreviewTiming`、格挡前的 Wuppy 转移和格挡后的奥斯蒂替伤。 |
 | 复活和直接致死 | 用[首领与逐席账本用例](testing/combat-verdict.md#多人首领与直接致死)检查实验体复活、瀑布巨兽后续行动、幻象复活与无厌沙虫吞杀。逐席比较普通掉血、直接致死和治疗。 |
-| 有限回血与精确残局 | 通用治疗支持已审核的 RitsuLib 0.6.19 和 0.6.21，Runtime 与 Shared 必须按版本配对。精确残局仍限定于 0.6.19。[通用治疗剪枝](../src/Prediction/PredictionRitsuCapabilityAudit.cs)和[精确残局](../src/Prediction/ExactEndgameHost.cs)分别检查准入条件。无法限定未来治疗量时，搜索保留回血余量。 |
+| 有限回血与精确残局 | 通用治疗与封闭残局分别审核了 RitsuLib 0.6.19 和 0.6.21。Runtime、Shared 必须与同一组已审核的模块标识一致。混装、额外的生命回调或未认可的结算补丁会撤销对应证明。[通用治疗剪枝](../src/Prediction/PredictionRitsuCapabilityAudit.cs)和[精确残局](../src/Prediction/ExactEndgameHost.cs)分别检查准入条件。无法限定未来治疗量时，搜索保留回血余量。 |
 | 读档与原生回放 | 在 v0.115.0 下，RitsuLib 0.6.21 仅有已审核的[关键词查询范围补丁](../src/Engine/Common/MirroredHookListenerFilter.cs)可单独免写回放指纹。附加补丁仍参与核对。治疗剪枝和残局证明另行审核。见[读档实例与徽章判定](testing/combat-verdict.md#胜负徽章与读档)。 |
 
 ## 如何读取覆盖报告

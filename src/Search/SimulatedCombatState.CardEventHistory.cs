@@ -423,20 +423,21 @@ internal sealed partial class SimulatedCombatState
     {
         if (_nonHandDrawsThisTurn?.TryGetValue(player, out int value) == true)
             return value;
-        value = _rootHistory.CardsDrawn.Count(entry =>
-            entry.HappenedThisTurn(this)
-            && entry.Actor.Player == player
-            && !entry.FromHandDraw);
+        value = 0;
+        foreach (var entry in _rootHistory.CardsDrawn)
+            if (!entry.FromHandDraw && entry.Actor.Player == player && entry.HappenedThisTurn(this))
+                value++;
         (_nonHandDrawsThisTurn ??= [])[player] = value;
         return value;
     }
 
-    private int GetCardsExhaustedThisTurn(Creature actor)
+    internal int GetCardsExhaustedThisTurn(Creature actor)
     {
         if (_cardsExhaustedThisTurn?.TryGetValue(actor, out int value) == true)
             return value;
-        value = _rootHistory.CardsExhausted.Count(entry =>
-            entry.HappenedThisTurn(this) && entry.Actor == actor);
+        value = 0;
+        foreach (var entry in _rootHistory.CardsExhausted)
+            if (entry.Actor == actor && entry.HappenedThisTurn(this)) value++;
         (_cardsExhaustedThisTurn ??= [])[actor] = value;
         return value;
     }

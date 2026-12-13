@@ -3,28 +3,34 @@ using CombatSolver.Engine.InCombat.Simulation;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Cards;
 using MegaCrit.Sts2.Core.Models.Powers;
 
 namespace CombatSolver;
 
-// One suspended, immutable prompt. Project options once, then subtract or add
+// Choice v2. One suspended, immutable prompt. Project once, then subtract or add
 // the selected cards without replaying actions, peeking at RNG or cloning models.
 internal readonly ref struct CombatChoiceFeatures
 {
     internal const int Width = 32;
     internal readonly record struct Option(float Value, float Trigger, float Damage, float Block, int Draw,
-        float Delayed, int Energy, bool Affordable, bool Unique, bool Basic, bool Unwanted, bool Power, bool Retained);
+        float Delayed, int Energy, bool Affordable, bool Unique, bool Basic, bool Unwanted, bool Power, bool Retained)
+    {
+        internal int ConditionalBlock { get; init; }
+        internal bool Core { get; init; }
+    }
 
     private readonly CardChoiceSpec spec;
     private readonly ReadOnlySpan<Option> options;
     private readonly Span<float> row;
-    private readonly int hand, draw, energy;
+    private readonly int hand, draw, energy, maxHand, discarded;
     private readonly bool canDraw, discard, remove, take, fromHand;
     private readonly HandSummary initial;
+    private readonly CombatValueFeatures.ExhaustWindow exhaust;
 
     private struct HandSummary
     {
-        internal int Count, Draw, Redraws, Cost;
+        internal int Count, Draw, Redraws, Cost, Conditional, ConditionalCost;
         internal float Value, Block;
         internal void Add(Option option, int delta, int untilShuffle)
         {
@@ -33,6 +39,8 @@ internal readonly ref struct CombatChoiceFeatures
             Cost += delta * option.Energy;
             Value += delta * option.Value;
             Block += delta * option.Block;
+            Conditional += delta * option.ConditionalBlock;
+            if (option.ConditionalBlock > 0) ConditionalCost += delta * option.Energy;
             Draw += delta * option.Draw;
             if (option.Draw > untilShuffle) Redraws += delta;
         }
@@ -81,6 +89,9 @@ internal readonly ref struct CombatChoiceFeatures
         row = features;
         hand = owner.Hand.Cards.Count;
         draw = owner.DrawPile.Cards.Count;
+        discarded = owner.DiscardPile.Cards.Count;
+        maxHand = combat.GetMaxHandSize(player);
+        exhaust = CombatValueFeatures.ExhaustWindow.Read(sim, combat, player);
         energy = owner.Energy;
         canDraw = combat.GetAmount<NoDrawPower>(seat) == 0;
         discard = spec.Effect is PlanChoiceEffect.Discard or PlanChoiceEffect.DiscardAndDraw;
@@ -112,13 +123,13 @@ internal readonly ref struct CombatChoiceFeatures
         row[11] = Math.Max(0, incoming - state.Block) / 30f;
 
         for (int i = 0; i < slots.Length; i++)
-            slots[i] = Describe(owner, spec.Options[i], accelerant, discard, engine.BoundSpent);
+            slots[i] = Describe(owner, spec.Options[i], accelerant, discard, engine.BoundSpent, combat, player);
         HandSummary summary = default;
         for (int i = 0; i < hand; i++)
         {
             var card = owner.Hand.Cards[i];
             int position = Index(spec, card);
-            var option = position >= 0 ? slots[position] : Describe(owner, card, accelerant, false, engine.BoundSpent);
+            var option = position >= 0 ? slots[position] : Describe(owner, card, accelerant, false, engine.BoundSpent, combat, player);
             summary.Add(option, 1, draw);
         }
         initial = summary;
@@ -131,7 +142,8 @@ internal readonly ref struct CombatChoiceFeatures
         return -1;
     }
 
-    private static Option Describe(SimPlayerCombatState owner, PredictedCard option, int accelerant, bool discard, bool boundSpent)
+    private static Option Describe(SimPlayerCombatState owner, PredictedCard option, int accelerant, bool discard,
+        bool boundSpent, SimulatedCombatState combat, Player player)
     {
         var card = option.Preview;
         var vars = card.DynamicVars;
@@ -142,8 +154,13 @@ internal readonly ref struct CombatChoiceFeatures
             + (float)Amount(nameof(DoomPower)) + 2f * Amount("Demise");
         int draw = CombatValueFeatures.Draw(card, owner.Hand.Cards.Count);
         int cost = card.EnergyCost.CostsX ? owner.Energy : card.EnergyCost.GetWithModifiers(CostModifiers.Local);
+        int block = CombatValueFeatures.BlockPerGain(combat, player.Creature, card);
         return CardChoiceSupport.DescribeOption(owner, option, accelerant, discard, strike, delayed, cost, draw,
-            Amount("Block"), CombatValueFeatures.Affordable(owner, card, boundSpent));
+            block, CombatValueFeatures.Affordable(owner, card, boundSpent)) with
+        {
+            ConditionalBlock = card is EvilEye ? block : 0,
+            Core = CombatValueFeatures.Core(card),
+        };
     }
 
     internal float Read(IReadOnlyList<PredictedCard> cards, out float filter, out float cycle)
@@ -152,7 +169,7 @@ internal readonly ref struct CombatChoiceFeatures
         row[12..].Clear();
         // 12..23: values of the exact selected cards, including their scarcity.
         row[16] = cards.Count / 5f;
-        float ready = 0, unavailable = 0, trigger = 0;
+        float ready = 0, unavailable = 0, trigger = 0, thinning = 0;
         filter = 0;
         for (int i = 0; i < cards.Count; i++)
         {
@@ -161,7 +178,8 @@ internal readonly ref struct CombatChoiceFeatures
             var option = options[index];
             float value = option.Value / 32;
             row[12] += value;
-            row[13] = Math.Max(row[13], value);
+            thinning += option.Unwanted ? 1 : option.Core || option.Retained
+                ? -Math.Max(.5f, value) * (option.Unique ? 2 : 1) : option.Basic ? .35f : -value;
             row[14] += option.Damage / 24;
             row[15] += option.Block / 16;
             row[17] += option.Draw / 5f;
@@ -184,19 +202,30 @@ internal readonly ref struct CombatChoiceFeatures
 
         // 24..31: estimated post-selection hand, without assuming the shuffle
         // will draw any particular card. Only pay synergy for available cards.
-        int redraw = canDraw && spec.Effect == PlanChoiceEffect.DiscardAndDraw ? cards.Count : 0;
-        bool shuffle = discard && fromHand && canDraw && (post.Redraws > 0 || redraw > draw);
         int delta = fromHand && (remove || spec.Effect == PlanChoiceEffect.MoveToDrawTop) ? -cards.Count
             : take && !fromHand ? cards.Count : 0;
+        int removed = spec.Effect == PlanChoiceEffect.Exhaust ? cards.Count : 0;
+        int drawLeft = draw - (spec.SourcePile == PileType.Draw ? removed : 0);
+        int stock = drawLeft + discarded + (discard && fromHand ? cards.Count : 0);
+        int redraw = canDraw ? Math.Min(Math.Min(stock, Math.Max(0, maxHand - hand - delta)),
+            spec.Effect == PlanChoiceEffect.DiscardAndDraw ? cards.Count : exhaust.Draws(removed)) : 0;
+        bool shuffle = discard && fromHand && canDraw && (post.Redraws > 0 || redraw > draw);
+        row[13] = removed > 0 ? redraw / 4f : 0;
         row[24] = ready * (delta < 0 ? -1 : delta > 0 ? 1 : 0);
         // A potential draw from several mutually exclusive plays is not a
         // guaranteed shuffle. Keep its magnitude separate in feature 27.
         row[25] = !discard || !fromHand ? 0 : shuffle ? unavailable : unavailable / (2f + draw);
-        row[26] = Math.Clamp(10 - hand - delta - redraw, 0, 10) / 10f;
+        float extraBlock = (exhaust.Active || removed > 0) ? post.Conditional *
+            (post.ConditionalCost <= energy ? 1 : energy / (float)post.ConditionalCost) : 0;
+        row[26] = !exhaust.Active && removed > 0 ? extraBlock / 20f : 0;
         row[27] = canDraw ? (post.Draw + redraw) / 6f : 0;
-        row[28] = Math.Min(row[11], post.Block / 30f);
+        row[28] = Math.Min(row[11], (post.Block + extraBlock + removed * exhaust.Block) / 30f);
         row[29] = post.Value / 64;
-        row[30] = post.Count / 6f;
+        // Exhausted cards leave the next cycle. Discards rejoin the pool, so
+        // discount temporary filtering as a redraw approaches.
+        float proximity = 1f / (1 + Math.Max(0, drawLeft - redraw));
+        row[30] = removed > 0 ? thinning * proximity :
+            discard && fromHand ? thinning * (1 - .75f * proximity) : 0;
         row[31] = post.Count * (post.Cost <= energy ? 1 : energy / (float)post.Cost) / 6;
         cycle = shuffle ? unavailable - ready : -row[17];
         if (!remove) { filter = -filter; cycle = -cycle; }
