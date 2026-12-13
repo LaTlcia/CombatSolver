@@ -93,6 +93,8 @@ internal static class ModifyDamageMirrors
     private static Registry CreateMultiplicativeRegistry()
     {
         var registry = new Registry(ModifyDamageMultiplicative);
+        registry.Register<DislikeYouPower>((power, c) => c.Target == power.Owner && c.Props.IsPoweredAttack()
+            && c.Props.HasFlag(ValueProp.FromArrow) ? 1m + power.Amount / 100m : 1m);
         registry.Register<QuietusPower>(QuietusPowerMirrors.ModifyDamageMultiplicative);
         registry.Register<ConductorsBatonPower>((power, c) => c.Target == power.Owner && c.Props.IsPoweredAttack()
             ? power.DynamicVars["DamageDecrease"].BaseValue : 1m);

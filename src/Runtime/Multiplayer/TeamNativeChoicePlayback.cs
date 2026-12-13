@@ -73,6 +73,18 @@ internal sealed class TeamNativeChoicePlayback : IDisposable
         NativeChoiceRuntime.TeamObserver = this;
     }
 
+    // Adopt a selector which is already open. The originating action has
+    // already been enqueued. Never issue it or its hook for a second time.
+    internal bool BindVisible(TeamDecisionRoot expected)
+    {
+        if (BindingStarted || _head.Kind != "Choice" || !TeamPendingDecision.Verify(_combat, expected) ||
+            TeamPendingDecision.Visible(_combat) is not { } prompt || _plans.Count == 0 ||
+            prompt.Player.NetId != _head.ActorId || _plans[0].Chooser != _head.ActorId) return false;
+        BindingStarted = true;
+        foreach (var request in TeamPendingDecision.OpenRequests(_combat)) Enqueue(request);
+        return true;
+    }
+
     private void BeforeAction(GameAction action)
     {
         if (BindingStarted && ReferenceEquals(action, _input)) return;
@@ -202,7 +214,7 @@ internal sealed class TeamNativeChoicePlayback : IDisposable
 
     private static CardModel[] Resolve(NativeChoiceRequest request, PlanCardChoice plan)
     {
-        if (plan.Cards.Count < request.MinSelect || plan.Cards.Count > request.MaxSelect)
+        if (plan.Cards.Count < request.RequiredCount || plan.Cards.Count > request.MaxSelect)
             throw new InvalidOperationException("Unexpected selection size");
         var options = request.ObservedOptions ?? throw new InvalidOperationException("Missing option identities");
         var selected = new List<CardModel>();

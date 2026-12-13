@@ -399,6 +399,8 @@ internal interface IPredictionStateForkable
 
 internal interface IPredictionForkBoundary
 {
+    // Only audited, idle counter states can resume a suspended selection.
+    bool CanContinueManualChoice => false;
     void AssertForkable();
 }
 

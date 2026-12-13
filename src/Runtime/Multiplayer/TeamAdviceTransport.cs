@@ -21,7 +21,8 @@ internal abstract class TeamAdviceTransport : IDisposable
     protected TeamAdviceTransport(ulong self, Func<ulong[]> roomMembers)
         => (Self, _roomMembers) = (self, roomMembers);
 
-    protected sealed record Endpoint(string Instance, int Port = 0);
+    protected sealed record Endpoint(string Instance, int Port = 0, bool Pending = false);
+    internal string? LegacyInstance(ulong peer) => Discover(peer) is { Pending: false } ep ? ep.Instance : null;
     protected abstract Endpoint? Discover(ulong member);
     protected abstract SendResult Send(ulong peer, Endpoint endpoint, byte[] data, long sequence);
     protected abstract IEnumerable<(ulong Peer, byte[] Data)> Drain(ulong[] members);
@@ -60,6 +61,8 @@ internal abstract class TeamAdviceTransport : IDisposable
         if (peer == Self || peer == 0) return new(SendStatus.InvalidRecipient);
         if (!members.Contains(peer)) return new(SendStatus.PeerLeft);
         if (Discover(peer) is not { } endpoint) return new(SendStatus.PeerNotReady);
+        if (advice.Version == TeamAdviceProtocol.PendingVersion && !endpoint.Pending)
+            return new(SendStatus.PeerNotReady);
         byte[]? bytes = TeamAdviceProtocol.Encode(advice, Instance, endpoint.Instance, members, out var reason);
         if (bytes == null)
             return new(reason == "invalid-envelope" ? SendStatus.InvalidRoute : SendStatus.FrameTooLarge, Detail: reason);
@@ -80,6 +83,7 @@ internal abstract class TeamAdviceTransport : IDisposable
                 TeamShareLog.Write($"stage=packet-rejected seat={Array.IndexOf(members, peer) + 1} reason={reason}", true);
                 continue;
             }
+            if (advice.Version == TeamAdviceProtocol.PendingVersion && !endpoint.Pending) continue;
             if (_received.TryGetValue(peer, out var last) && last.Instance == endpoint.Instance &&
                 advice.Sequence <= last.LastSequence) continue;
             _received[peer] = (endpoint.Instance, advice.Sequence);
@@ -120,6 +124,9 @@ internal abstract class TeamAdviceTransport : IDisposable
 
     private sealed class SteamRoom : TeamAdviceTransport
     {
+        // The v4 channel remains discoverable by older peers. Pending
+        // capability is valid only for the exact same room instance.
+        private const string PendingKey = "combatsolver.advice.v5";
         private const string Key = "combatsolver.advice.v4";
         private const int Channel = 0x43534134;
         private readonly CSteamID _lobby;
@@ -132,6 +139,7 @@ internal abstract class TeamAdviceTransport : IDisposable
         {
             _lobby = lobby;
             SteamMatchmaking.SetLobbyMemberData(_lobby, Key, Instance);
+            SteamMatchmaking.SetLobbyMemberData(_lobby, PendingKey, Instance);
             _requests = Callback<SteamNetworkingMessagesSessionRequest_t>.Create(request =>
             {
                 ulong sender = request.m_identityRemote.GetSteamID64();
@@ -167,7 +175,7 @@ internal abstract class TeamAdviceTransport : IDisposable
             {
                 if (SteamMatchmaking.GetLobbyMemberByIndex(_lobby, i) != peer) continue;
                 string value = SteamMatchmaking.GetLobbyMemberData(_lobby, peer, Key);
-                return Guid.TryParseExact(value, "N", out _) ? new(value) : null;
+                return Guid.TryParseExact(value, "N", out _) ? new(value, Pending: SteamMatchmaking.GetLobbyMemberData(_lobby, peer, PendingKey) == value) : null;
             }
             return null;
         }
@@ -217,6 +225,8 @@ internal abstract class TeamAdviceTransport : IDisposable
             Closed = true;
             _requests.Dispose();
             _failures.Dispose();
+            if (SteamMatchmaking.GetLobbyMemberData(_lobby, new CSteamID(Self), PendingKey) == Instance)
+                SteamMatchmaking.SetLobbyMemberData(_lobby, PendingKey, "");
             if (SteamMatchmaking.GetLobbyMemberData(_lobby, new CSteamID(Self), Key) == Instance)
                 SteamMatchmaking.SetLobbyMemberData(_lobby, Key, "");
         }
@@ -239,6 +249,7 @@ internal abstract class TeamAdviceTransport : IDisposable
                 int port = ((IPEndPoint)_socket.Client.LocalEndPoint!).Port;
                 File.WriteAllText(temporary, $"{Instance}:{port}");
                 File.Move(temporary, Registration(self), true);
+                File.WriteAllText(Registration(self) + ".pending", Instance);
             }
             catch { _socket.Dispose(); throw; }
             finally { File.Delete(temporary); }
@@ -247,12 +258,18 @@ internal abstract class TeamAdviceTransport : IDisposable
         protected override Endpoint? Discover(ulong member)
         {
             string line;
-            try { line = File.ReadAllText(Registration(member)); }
+            string? pending;
+            try
+            {
+                line = File.ReadAllText(Registration(member));
+                var path = Registration(member) + ".pending";
+                pending = File.Exists(path) ? File.ReadAllText(path) : null;
+            }
             catch (FileNotFoundException) { return null; }
             catch (DirectoryNotFoundException) { return null; }
             string[] parts = line.Split(':');
             return parts.Length == 2 && Guid.TryParseExact(parts[0], "N", out _) &&
-                int.TryParse(parts[1], out int port) && port is > 0 and <= 65535 ? new(parts[0], port) : null;
+                int.TryParse(parts[1], out int port) && port is > 0 and <= 65535 ? new(parts[0], port, pending == parts[0]) : null;
         }
 
         protected override SendResult Send(ulong peer, Endpoint endpoint, byte[] data, long sequence)
@@ -282,7 +299,11 @@ internal abstract class TeamAdviceTransport : IDisposable
             if (Closed) return;
             Closed = true;
             _socket.Dispose();
-            if (Discover(Self)?.Instance == Instance) File.Delete(Registration(Self));
+            if (Discover(Self)?.Instance == Instance)
+            {
+                File.Delete(Registration(Self) + ".pending");
+                File.Delete(Registration(Self));
+            }
         }
     }
 }

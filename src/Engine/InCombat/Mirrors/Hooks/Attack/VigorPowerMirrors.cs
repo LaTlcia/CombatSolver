@@ -85,6 +85,8 @@ internal static class VigorPowerMirrors
 
         public int AmountWhenAttackStarted { get; set; }
 
+        public bool CanContinueManualChoice => CommandToModify is null && AmountWhenAttackStarted == 0;
+
         public object Fork(PredictionForkContext context)
         {
             AssertForkable();

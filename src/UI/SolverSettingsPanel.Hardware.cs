@@ -31,7 +31,7 @@ internal sealed partial class SolverSettingsPanel
         };
         AddBasicRow(grid, SolverText.Get("设备测试"), _testHardware);
         AddSettingsSection(content, SolverText.Get("硬件加速"),
-            SolverText.Get("比较 512 和 2048 个候选的评分耗时。GPU 计时包含排队、传输和读回。少于 128 个候选时始终用 CPU，自动模式只在合批达到 512 且实测更快时使用 GPU。"), grid);
+            SolverText.Get("GPU 计时包含排队、传输和读回。压力和价值从 512 项起测，动作和选牌从 1024 项起测，另测 2048 项。自动模式只在达到起测规模且显卡更快时派发。强制 GPU 仍保留超时回退。"), grid);
         _hardwareSummary = SolverUiTokens.CreateLabel("", SolverUiTokens.Type.Caption, SolverUiTokens.Palette.TextPrimary);
         _hardwareSummary.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         content.AddChild(_hardwareSummary);
@@ -64,12 +64,16 @@ internal sealed partial class SolverSettingsPanel
         {
             SolverText.Format($"显卡 {name} · {status}"),
             SolverText.Format($"价值网络批次 · GPU {HardwareAcceleration.ValueGpuBatches} / CPU {CombatValueNetwork.CpuBatches} · 合批派发 {HardwareAcceleration.MergedDispatches} 次"),
+            SolverText.Format($"动作网络批次 · GPU {HardwareAcceleration.PolicyGpuBatches} / CPU {CombatPolicyNetwork.CpuBatches}"),
+            SolverText.Format($"选牌网络批次 · GPU {HardwareAcceleration.ChoiceGpuBatches} / CPU {CombatChoiceNetwork.CpuBatches}"),
             SolverText.Format($"生存评分批次 · GPU {HardwareAcceleration.GpuBatches} / CPU {HardwareAcceleration.CpuBatches}"),
         };
         if (testing) lines.Add(SolverText.Get("正在对拍和计时…"));
         if (benchmark is { } test)
         {
-            AddTimings(lines, SolverText.Get("价值网络 64→32→2"), test.ValueSmall, test.ValueLarge);
+            AddTimings(lines, SolverText.Get("价值网络 96→96→48→2"), test.ValueSmall, test.ValueLarge);
+            AddTimings(lines, SolverText.Get("动作网络 96→64→32→1"), test.PolicySmall, test.PolicyLarge);
+            AddTimings(lines, SolverText.Get("选牌网络 48→48→24→1"), test.ChoiceSmall, test.ChoiceLarge);
             AddTimings(lines, SolverText.Get("生存评分"), test.Small, test.Large);
         }
         if (error != null)

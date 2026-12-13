@@ -8,14 +8,16 @@ internal sealed partial class CombatBeamSolver
 {
     private OpeningMacros? CreateOpeningMacros(SearchNode[] playableRoots, IlsOptions options, Stopwatch clock)
     {
-        if (_startTurnNumber != 1 || _includeTurnSetup || _fixedPrefixActions.Count != 0 ||
+        if (_startTurnNumber != 1 || _includeTurnSetup && _focusedSetup == null || _fixedPrefixActions.Count != 0 ||
             playableRoots is not [{ ActionCount: 0, HasPredictionRisk: false } seed] ||
             !options.LossFirst || options.MaxTurns < 2 || options.MaxActions < 3 ||
             options.TacticalSeed == null && (_profile.MaxExpandedNodes < 48 || _profile.SoftTimeBudgetMilliseconds < 100))
             return null;
-        var shared = policy.LocalLane?.OpeningPool;
+        // Only Play roots can exchange bare action prefixes. Two setup choices
+        // can have identical action labels and completely different decks and RNG.
+        var shared = _includeTurnSetup ? null : policy.LocalLane?.OpeningPool;
         if (shared != null && options.Role == IlsRole.Primary) return null;
-        var pool = shared ?? new IlsOpeningPool(0);
+        var pool = shared ?? new IlsOpeningPool(policy.LocalLane?.Index ?? 0, privateSetup: _includeTurnSetup);
         // Workers receive a receipt, not the producer's live pressure flag.
         if (options.TacticalPreference.HasValue && seed.Snapshot.HasSimulator &&
             OpeningTactics.RequiresPressureProbe(seed.Snapshot)) pool.MarkPressure();
@@ -98,9 +100,16 @@ internal sealed partial class CombatBeamSolver
                 {
                     _horizon = Math.Min(options.MaxTurns, IlsOpeningPool.LastTurn);
                     pool.SetHorizon(_horizon);
-                    pool.MarkPressure();
                     _nextTurn = _horizon + 1;
-                    ProbePressure(pressureExpand, stop);
+                    // A projected threat on a fresh hand does not disable the
+                    // later paid-win repair track for this private opening.
+                    if (pool.PrivateSetup && !_tactics.Pressure)
+                        RelayThreatenedOpening(pressureExpand, stop);
+                    else
+                    {
+                        pool.MarkPressure();
+                        ProbePressure(pressureExpand, stop);
+                    }
                     return true;
                 }
                 ProduceLayer(expand, stop, pressureExpand);
@@ -283,12 +292,16 @@ internal sealed partial class CombatBeamSolver
                 options.Role == IlsRole.Explore && options.TacticalPreference == null;
             int expanded = 0, settled = 0;
             bool advanced = false;
-            var openings = new List<OpeningLine>();
+            // All scratch here belongs to this layer. Alternate the candidate
+            // and leader lists so pruning a depth never strands a live handle.
+            var openings = new List<OpeningLine>(32);
+            var spare = new List<OpeningLine>(32);
+            var keep = new List<SearchNode>(32);
             var states = new HashSet<StateFingerprint>();
             var frontier = _starts;
             _starts = [];
-            var next = new List<OpeningLine>();
-            var owned = new List<SearchNode>();
+            var next = new List<OpeningLine>(48);
+            var owned = new List<SearchNode>(96);
             var seeds = new List<IlsOpeningPool.Seed>(IlsOpeningPool.Capacity);
             try
             {
@@ -330,8 +343,8 @@ internal sealed partial class CombatBeamSolver
                     }
                     Trim();
                     foreach (var line in frontier) line.Node.Snapshot.ReleaseSimulator();
-                    frontier = next;
-                    next = [];
+                    frontier.Clear();
+                    (frontier, next) = (next, frontier);
                     if (expanded >= allowance || Exhausted()) break;
                 }
                 // When a slice expires during the first batch, these are
@@ -373,13 +386,15 @@ internal sealed partial class CombatBeamSolver
 
             void Trim()
             {
-                next = SelectOpeningLines(next, width, tactics.Extended);
-                openings = SelectOpeningLines(openings, representatives, tactics.Extended);
-                var keep = new List<SearchNode>(next.Count + openings.Count);
+                SelectOpeningLines(next, width, tactics.Extended, spare);
+                (next, spare) = (spare, next);
+                SelectOpeningLines(openings, representatives, tactics.Extended, spare);
+                (openings, spare) = (spare, openings);
+                keep.Clear();
                 foreach (var item in next) keep.Add(item.Node);
                 foreach (var item in openings) keep.Add(item.Node);
                 ReleaseDroppedSnapshots(owned, keep);
-                owned = keep;
+                (owned, keep) = (keep, owned);
             }
         }
 

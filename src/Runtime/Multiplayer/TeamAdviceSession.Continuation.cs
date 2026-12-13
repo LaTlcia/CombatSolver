@@ -33,8 +33,10 @@ internal static partial class TeamAdviceSession
     private static TeamAdviceEnvelope ToEnvelope(TeamSearchResult result, TeamAdviceEnvelope envelope)
         => envelope with
         {
+            Version = result.Actions is [{ Kind: "Choice" }, ..] ? TeamAdviceProtocol.PendingVersion : TeamAdviceProtocol.Version,
+            Receipt = result.Actions is [{ Kind: "Choice" }, ..] ? envelope.Receipt : null,
             Actions = result.Actions.Select(a => new TeamAdviceAction(a.ActorId, a.Kind switch {
-                "Card" => "PlayCard", "Potion" => "UsePotion", "End" => "EndTurn",
+                "Card" => "PlayCard", "Potion" => "UsePotion", "End" => "EndTurn", "Choice" => "Choice",
                 _ => throw new InvalidOperationException(a.Kind) }, a.ItemId,
                 a.TargetId?.ToString(CultureInfo.InvariantCulture) ?? "", a.Slot, a.Choices)).ToArray(),
             Won = result.Won, Terminal = result.Terminal,
@@ -142,6 +144,7 @@ internal static partial class TeamAdviceSession
                         bool pinned = ReferenceEquals(saved, _pinnedLocal);
                         bool local = ReferenceEquals(saved, _localRoute);
                         if (saved.Peer != null ? !Inbox.Owns(saved) : !pinned && !local) return;
+                        if (origin.Root.Pending != null) SendSettledSuffix(saved, current, result);
                         LastContinuationMode = mode;
                         LastContinuationAttempts = attempts;
                         Entry.Logger.Info($"[CombatSolver/TeamContinuation] source={saved.Peer?.Sender.ToString() ?? "local"} " +

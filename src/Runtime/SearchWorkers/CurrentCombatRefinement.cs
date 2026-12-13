@@ -32,7 +32,7 @@ internal sealed class CurrentCombatRefinement
     private readonly CancellationTokenSource _lifetime = new();
     private readonly CancellationToken _token;
     private readonly long _gcBudgetBytes = SolverSettings.Capture().NoGcRegionBudgetBytes;
-    private readonly long _started = Stopwatch.GetTimestamp();
+    private readonly ThinkingWindow _window;
     private readonly Task<WorkerRequest?> _origin;
     private readonly CombatAnalysisSession? _analysis;
     private readonly SolvedRouteCache _cache;
@@ -49,8 +49,15 @@ internal sealed class CurrentCombatRefinement
     private long _remainingNodes;
     private long _refinementStarted;
     private bool _begun;
+    private bool _workAvailable;
+    private Action? _automatic;
+    private int _displayedSeconds;
     internal SearchPolicySnapshot Policy => _policy;
-    internal static bool IsRunning => Volatile.Read(ref _active) is { _begun: true, _loop.IsCompleted: false };
+    internal static bool IsRunning => Volatile.Read(ref _active) is { _workAvailable: true };
+    internal static bool Waiting => _active?._automatic != null;
+    internal static bool Owns(SolverResult result) => ReferenceEquals(_active?._retained, result);
+    internal static int WaitSeconds => _active is { _automatic: not null } current ? current._displayedSeconds : 0;
+    internal static bool WaitingForWin => _active is { _automatic: not null, _retained.CompleteVictoryCost: null };
 
     internal CurrentCombatRefinement(SolvedRouteCache cache, CombatRootSnapshot root, SolverDisplayNames names,
         BattleDamageSnapshot damage, SearchPolicySnapshot policy, Task<WorkerRequest?> origin)
@@ -61,11 +68,13 @@ internal sealed class CurrentCombatRefinement
         _names = names;
         _damage = damage;
         _origin = origin;
+        _window = new(policy.BudgetOverrideMilliseconds ?? policy.Profile.SoftTimeBudgetMilliseconds, policy.QuickThinking);
         if (_lastSeeds is not { } scope || scope.Scope != cache.VictoryScope)
             _lastSeeds = (cache.VictoryScope, new SearchSeedSequence(policy.Ils!.Seed));
         if (!Entry.IsPreCombatWorker)
             _analysis = new CombatAnalysisSession(cache.VictoryScope, policy, origin, _token);
-        _policy = policy with { IlsSeeds = _lastSeeds.Value.Seeds, VictoryExits = _analysis?.Candidates };
+        _policy = policy with { IlsSeeds = _lastSeeds.Value.Seeds, VictoryExits = _analysis?.Candidates,
+            ForegroundWindow = _window };
         Volatile.Write(ref _active, this);
     }
 
@@ -88,6 +97,7 @@ internal sealed class CurrentCombatRefinement
     internal static void SettingsChanged(SolverSettingsData old, SolverSettingsData current)
     {
         if (Volatile.Read(ref _active) is not { } session) return;
+        session._window.Quick = current.QuickThinking;
         bool semanticChange = old.SolverDisabled != current.SolverDisabled
             || old.PotionPolicy != current.PotionPolicy || old.PredictPotionReward != current.PredictPotionReward
             || !old.PotionDirectives.SequenceEqual(current.PotionDirectives)
@@ -163,13 +173,77 @@ internal sealed class CurrentCombatRefinement
         session._begun = true;
         // A progress seed can hold the entire foreground search tree through its materializer.
         session._policy = session._policy with { Interaction = null, ReplayWork = null, RequestWorkTotals = null,
-            PrimaryIncumbents = null, PrimaryIlsNodeLimit = null };
+            PrimaryIncumbents = null, PrimaryIlsNodeLimit = null, ForegroundWindow = null };
+        var window = session._window;
+        long now = window.ElapsedMs;
+        window.FinishPrimary(now); // cache hit or exact continuation, no primary worker
+        if (result.CompleteVictoryCost.HasValue && window.LastImprovement < 0) window.Improved(now);
+        window.Automatic = SolverController.FullAutoEnabled;
         session._retained = result;
         session._publish = publish;
         session._refinementStarted = Stopwatch.GetTimestamp();
         session._remainingNodes = session._policy.Profile.MaxExpandedNodes -
-            (result.WasRestoredFromCache ? 0 : result.TotalExpandedNodes + result.UnreportedWorkerNodeQuota);
+            (result.WasRestoredFromCache || result.ReusedFromTurn != null
+                ? 0 : result.TotalExpandedNodes + result.UnreportedWorkerNodeQuota);
         session.Schedule();
+    }
+
+    // All automatic dispatch and retirement run on the game thread, after the
+    // dispatcher has consumed the queued publications. Manual takeover bypasses this gate.
+    internal static bool DeferAutomatic(SolverResult result, Action resume)
+    {
+        if (_active is not { _begun: true } session || !ReferenceEquals(session._retained, result)
+            || session._window.Quick || result.ResultScope != SolverResultScope.SearchCompletion) return false;
+        session._window.Automatic = true;
+        if (session.RemainingWait() == 0)
+        {
+            if (result.CompleteVictoryCost.HasValue) return false;
+            SolverController.PauseUnverifiedAutomatic();
+            return true;
+        }
+        session._automatic = resume;
+        session._displayedSeconds = (session.RemainingWait() + 999) / 1000;
+        SolverOverlay.RefreshControls();
+        return true;
+    }
+
+    private int RemainingWait()
+    {
+        long now = _window.ElapsedMs;
+        bool available = _workAvailable && SolverSettings.Current.BackgroundMode != BackgroundSearchMode.Off;
+        bool optimal = _retained is { ReusedFromTurn: null } current && WinCost.PolicyOptimal(current.CompleteVictoryCost);
+        return _window.AutomaticWaitMs(now, available, optimal);
+    }
+
+    internal static void CancelAutomatic()
+    {
+        if (_active is not { } session) return;
+        session._window.Automatic = false;
+        session._automatic = null;
+    }
+
+    internal static void TickAutomatic()
+    {
+        if (_active is not { _automatic: { } resume } session) return;
+        if (!SolverController.FullAutoEnabled)
+        {
+            CancelAutomatic();
+            return;
+        }
+        int seconds = (session.RemainingWait() + 999) / 1000;
+        if (seconds > 0)
+        {
+            if (seconds != session._displayedSeconds)
+            {
+                session._displayedSeconds = seconds;
+                SolverOverlay.RefreshControls();
+            }
+            return;
+        }
+        session._automatic = null; // consume before the callback can submit any input
+        if (!session._window.Quick && session._retained?.CompleteVictoryCost == null)
+            SolverController.PauseUnverifiedAutomatic();
+        else resume();
     }
 
     private void Schedule()
@@ -177,6 +251,7 @@ internal sealed class CurrentCombatRefinement
         var previous = _loop;
         var previousStop = _runStop;
         previousStop?.Cancel();
+        _workAvailable = true;
         _runStop = CancellationTokenSource.CreateLinkedTokenSource(_token);
         var runToken = _runStop.Token;
         // The previous slice may still own a simulator or child process. Never overlap generations.
@@ -186,8 +261,12 @@ internal sealed class CurrentCombatRefinement
             previousStop?.Dispose();
             if (!runToken.IsCancellationRequested) await RunAsync(_retained!, _publish!, runToken).ConfigureAwait(false);
         });
-        _ = _loop.ContinueWith(_ => SolverDispatcher.Post(() =>
-            { if (ReferenceEquals(_active, this)) SolverOverlay.RefreshControls(); }), TaskScheduler.Default);
+        _ = _loop.ContinueWith(completed => SolverDispatcher.Post(() =>
+        {
+            if (!ReferenceEquals(_active, this) || !ReferenceEquals(_loop, completed)) return;
+            _workAvailable = false;
+            SolverOverlay.RefreshControls();
+        }), TaskScheduler.Default);
         SolverOverlay.RefreshControls();
     }
 
@@ -197,6 +276,7 @@ internal sealed class CurrentCombatRefinement
         {
             var mode = SolverSettings.Current.BackgroundMode;
             int requestMs = _policy.BudgetOverrideMilliseconds ?? _policy.Profile.SoftTimeBudgetMilliseconds;
+            if (mode == BackgroundSearchMode.Off && _window.Automatic) return;
             var origin = mode == BackgroundSearchMode.Off ? await _origin.WaitAsync(runToken).ConfigureAwait(false) : null;
             Project(result);
             if (result.ReusedFromTurn == null && WinCost.PolicyOptimal(result.CompleteVictoryCost))
@@ -211,7 +291,7 @@ internal sealed class CurrentCombatRefinement
                 ? SolverSettings.Current.BackgroundTimeLimitSeconds : null;
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(runToken);
             double? totalMs = mode == BackgroundSearchMode.RemainingBudget
-                ? requestMs - Stopwatch.GetElapsedTime(_started).TotalMilliseconds : extraSeconds * 1000 - Stopwatch.GetElapsedTime(_refinementStarted).TotalMilliseconds;
+                ? _window.RemainingBudget(_window.ElapsedMs) : extraSeconds * 1000 - Stopwatch.GetElapsedTime(_refinementStarted).TotalMilliseconds;
             if (totalMs is <= 0) return;
             if (totalMs is { } limit) deadline.CancelAfter(TimeSpan.FromMilliseconds(limit));
             if (mode == BackgroundSearchMode.RemainingBudget && _remainingNodes <= 0) return;
@@ -222,6 +302,8 @@ internal sealed class CurrentCombatRefinement
                     using var verification = await SearchWorkScheduler.AcquireAsync(SearchWorkKind.RefineCurrentCombat, deadline.Token).ConfigureAwait(false);
                     try
                     {
+                        // A suffix is costed from its current root. Already paid HP and bottles
+                        // remain in the displayed totals, never in the bound for future work.
                         result = WorkerPortfolio.ReplayContinuation(_root, _names, _damage, _policy, result, verification.Token);
                         _remainingNodes -= result.TotalExpandedNodes;
                         if (_cache.ReadReusable(_root.Forecast) is { CompleteVictoryCost: not null } cached)
@@ -238,7 +320,13 @@ internal sealed class CurrentCombatRefinement
                     catch (Exception error) when (error is InvalidOperationException or InvalidDataException)
                     {
                         _policy.Diagnostics.Info($"[CombatSolver/Background] continuation_replay_rejected error={error.GetType().Name}");
-                        break;
+                        SolverDispatcher.Post(() =>
+                        {
+                            if (!ReferenceEquals(_active, this) || runToken.IsCancellationRequested) return;
+                            SolverController.RejectRetainedContinuation(_retained);
+                            Retire();
+                        });
+                        return;
                     }
                 }
             }
@@ -256,8 +344,10 @@ internal sealed class CurrentCombatRefinement
                     _policy.Diagnostics.Info($"[CombatSolver/Background] stop=policy_optimal_reached cost={best}");
                     break;
                 }
-                if (mode == BackgroundSearchMode.RemainingBudget && _remainingNodes <= 0) break;
-                int delayMs = backoff.DelayMs(best, first);
+                bool waiting = _window.Automatic && !_window.Quick;
+                if ((waiting || mode == BackgroundSearchMode.RemainingBudget) && _remainingNodes <= 0) break;
+                if (waiting && _window.Remaining(_window.ElapsedMs) == 0) break;
+                int delayMs = waiting ? 0 : backoff.DelayMs(best, first);
                 first = false;
                 if (delayMs > 100)
                     _policy.Diagnostics.Info($"[CombatSolver/Background] idle_ms={delayMs} turn={_root.StartTurnNumber}");
@@ -265,15 +355,16 @@ internal sealed class CurrentCombatRefinement
                 var lease = await SearchWorkScheduler.AcquireAsync(SearchWorkKind.RefineCurrentCombat, deadline.Token).ConfigureAwait(false);
                 try
                 {
-                    long timeLeft = mode == BackgroundSearchMode.RemainingBudget
-                        ? requestMs - (long)Stopwatch.GetElapsedTime(_started).TotalMilliseconds : long.MaxValue;
+                    waiting = _window.Automatic && !_window.Quick;
+                    long timeLeft = waiting ? _window.Remaining(_window.ElapsedMs)
+                        : mode == BackgroundSearchMode.RemainingBudget ? _window.RemainingBudget(_window.ElapsedMs) : long.MaxValue;
                     if (extraSeconds is { } seconds)
                         timeLeft = Math.Min(timeLeft, (long)(seconds * 1000 - Stopwatch.GetElapsedTime(_refinementStarted).TotalMilliseconds));
-                    int nodes = mode == BackgroundSearchMode.RemainingBudget
+                    int nodes = waiting || mode == BackgroundSearchMode.RemainingBudget
                         ? (int)Math.Clamp(_remainingNodes, 0, _policy.Profile.MaxExpandedNodes) : _policy.Profile.MaxExpandedNodes;
                     if (timeLeft <= 0 || nodes <= 0) break;
                     int timeMs = (int)Math.Min(timeLeft, sliceMs);
-                    var policy = _policy with { MemoryPressureSignal = new(),
+                    var policy = _policy with { MemoryPressureSignal = new(), QuickThinking = _window.Quick,
                         Profile = _policy.Profile with { MaxExpandedNodes = nodes }, BudgetOverrideMilliseconds = timeMs };
                     using var gc = (SearchGcScope)SearchGcPolicy.EnterSearchScope(false, _gcBudgetBytes, policy.MemoryPressureSignal, lease.Token);
                     var before = bestResult;
@@ -313,6 +404,7 @@ internal sealed class CurrentCombatRefinement
                 _policy.Diagnostics.Info($"[CombatSolver/Background] offer={(better ? "accepted" : enriched ? "evidence" : "rejected")} " +
                     $"field={(enriched ? "hopper_evidence" : field)} candidate={offered} incumbent={best}");
                 if (ReferenceEquals(candidate, bestResult)) return;
+                _window.Improved(_window.ElapsedMs);
                 bestResult = candidate;
                 best = candidate.CompleteVictoryCost;
                 if (candidate.ResultScope != SolverResultScope.SearchCompletion)

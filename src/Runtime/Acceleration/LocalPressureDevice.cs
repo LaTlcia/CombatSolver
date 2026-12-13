@@ -4,11 +4,11 @@ using Godot;
 
 namespace CombatSolver;
 
-// A single owner thread creates, dispatches and frees both pipelines on one local RD.
-internal sealed class LocalPressureDevice : IPressureDevice, IValueDevice
+// A single owner thread creates, dispatches and frees all pipelines on one local RD.
+internal sealed class LocalPressureDevice : IPressureDevice, INetworkDevice
 {
     private readonly RenderingDevice rd;
-    private readonly Kernel pressure, value;
+    private readonly Kernel pressure, value, policy, choice;
     public string Name => rd.GetDeviceName();
 
     internal LocalPressureDevice()
@@ -24,10 +24,17 @@ internal sealed class LocalPressureDevice : IPressureDevice, IValueDevice
                 throw new NotSupportedException("Unsupported compute limits");
             pressure = new Kernel(rd, "CombatSolver.CandidatePressure.spv", PressureBatch.Planes, 1, []);
             value = new Kernel(rd, "CombatSolver.ValueNetwork.spv", CombatValueNetwork.Inputs,
-                CombatValueNetwork.Outputs, CombatValueNetwork.Parameters);
+                CombatValueNetwork.Outputs, CombatValueNetwork.DeviceParameters);
+            policy = new Kernel(rd, "CombatSolver.PolicyNetwork.spv", CombatPolicyNetwork.Inputs,
+                CombatPolicyNetwork.Outputs, CombatPolicyNetwork.DeviceParameters);
+            choice = new Kernel(rd, "CombatSolver.ChoiceNetwork.spv", CombatChoiceNetwork.Inputs,
+                CombatChoiceNetwork.Outputs, CombatChoiceNetwork.DeviceParameters);
         }
         catch
         {
+            choice?.Dispose();
+            policy?.Dispose();
+            value?.Dispose();
             pressure?.Dispose();
             rd.Free();
             throw;
@@ -38,11 +45,24 @@ internal sealed class LocalPressureDevice : IPressureDevice, IValueDevice
         pressure.Dispatch(b.Features.AsSpan(0, checked(PressureBatch.Planes * b.Stride)),
             b.Scores.AsSpan(0, b.Count), b.Stride, checkGuard);
 
-    public void Infer(ReadOnlySpan<float> rows, Span<float> scores, bool checkGuard = false) =>
-        value.Dispatch(rows, scores, 0, checkGuard);
+    public void Infer(NetworkKind kind, ReadOnlySpan<float> rows, Span<float> scores, bool checkGuard = false,
+        PolicySegments parents = default)
+    {
+        if (parents.Packed && kind != NetworkKind.Policy) throw new ArgumentException("Unexpected policy boundaries.");
+        var kernel = kind switch
+        {
+            NetworkKind.Value => value,
+            NetworkKind.Policy => policy,
+            NetworkKind.Choice => choice,
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
+        kernel.Dispatch(rows, scores, 0, checkGuard, parents);
+    }
 
     public void Dispose()
     {
+        choice.Dispose();
+        policy.Dispose();
         value.Dispose();
         pressure.Dispose();
         rd.Free();
@@ -72,14 +92,16 @@ internal sealed class LocalPressureDevice : IPressureDevice, IValueDevice
                 pipeline = rd.ComputePipelineCreate(shader);
                 if (!pipeline.IsValid || !rd.ComputePipelineIsValid(pipeline))
                     throw new InvalidOperationException($"Invalid compute pipeline: {resource}");
-                if (!parameters.IsEmpty)
-                {
-                    byte[] bytes = MemoryMarshal.AsBytes(parameters).ToArray();
-                    weights = rd.StorageBufferCreate((uint)bytes.Length, bytes);
-                    if (!weights.IsValid) throw new InvalidOperationException("Value network upload failed");
-                }
+                if (!parameters.IsEmpty) weights = Upload(parameters);
             }
             catch { Dispose(); throw; }
+        }
+
+        private Rid Upload(ReadOnlySpan<float> parameters)
+        {
+            byte[] bytes = MemoryMarshal.AsBytes(parameters).ToArray();
+            var buffer = rd.StorageBufferCreate((uint)bytes.Length, bytes);
+            return buffer.IsValid ? buffer : throw new InvalidOperationException("Network upload failed");
         }
 
         private void Reserve(int rows)
@@ -90,6 +112,11 @@ internal sealed class LocalPressureDevice : IPressureDevice, IValueDevice
             input = rd.StorageBufferCreate(checked((uint)(sizeof(float) * inputs * capacity)));
             output = rd.StorageBufferCreate(checked((uint)(sizeof(float) * outputs * capacity)));
             if (!input.IsValid || !output.IsValid) throw new InvalidOperationException("Storage buffer allocation failed");
+            Bind();
+        }
+
+        private void Bind()
+        {
             using var a = Binding(0, input);
             using var b = Binding(1, output);
             using var c = weights.IsValid ? Binding(2, weights) : null;
@@ -107,14 +134,22 @@ internal sealed class LocalPressureDevice : IPressureDevice, IValueDevice
             return uniform;
         }
 
-        internal void Dispatch(ReadOnlySpan<float> features, Span<float> scores, int stride, bool checkGuard)
+        internal void Dispatch(ReadOnlySpan<float> features, Span<float> scores, int stride, bool checkGuard,
+            PolicySegments parents = default)
         {
             int count = scores.Length / outputs;
+            int length = parents.Packed ? parents.InputLength(count) : checked(inputs * Math.Max(count, stride));
+            if (scores.Length % outputs != 0 || stride != 0 && stride < count || features.Length != length)
+                throw new ArgumentException("Compute dimensions do not match the buffers.");
             if (count == 0) return;
-            uint groups = checked(((uint)count + 63) / 64);
+            // One row per pressure invocation or network group. Packed policy
+            // groups own up to four actions. Deliberately overdispatch in self-test.
+            uint groups = !weights.IsValid ? ((uint)count + 63) / 64
+                : parents.Packed ? (uint)parents.GroupCount(count) : (uint)count;
+            if (checkGuard && weights.IsValid) groups = (groups + 7) & ~7u;
             if (groups > rd.LimitGet(RenderingDevice.Limit.MaxComputeWorkgroupCountX))
                 throw new NotSupportedException("Dispatch exceeds device workgroup count");
-            Reserve(Math.Max(count, stride));
+            Reserve(Math.Max(checkGuard ? checked(count + 64) : count, stride));
             var data = MemoryMarshal.AsBytes(features);
             if (rd.BufferUpdate(input, 0, (uint)data.Length, data) != Error.Ok)
                 throw new InvalidOperationException("Compute input upload failed");
@@ -129,7 +164,8 @@ internal sealed class LocalPressureDevice : IPressureDevice, IValueDevice
             long list = rd.ComputeListBegin();
             rd.ComputeListBindComputePipeline(list, pipeline);
             rd.ComputeListBindUniformSet(list, uniforms, 0);
-            Span<uint> dimensions = stackalloc uint[] { (uint)count, (uint)stride, 0, 0 };
+            Span<uint> dimensions = stackalloc uint[] { (uint)count, (uint)(parents.Packed ? parents.End1 : stride),
+                (uint)parents.End2, (uint)parents.End3 };
             rd.ComputeListSetPushConstant(list, MemoryMarshal.AsBytes(dimensions), 16);
             rd.ComputeListDispatch(list, groups, 1, 1);
             rd.ComputeListEnd();

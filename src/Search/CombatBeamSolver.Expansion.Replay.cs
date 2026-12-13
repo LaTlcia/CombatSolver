@@ -20,7 +20,7 @@ namespace CombatSolver;
 internal sealed partial class CombatBeamSolver
 {
     private IReadOnlyList<(IReadOnlyList<PlanCardChoice> Choices, SimulationSnapshot Snapshot)>
-        BuildTurnSetupRoots()
+        BuildTurnSetupRoots(OpeningPriors? priors = null)
     {
         List<(IReadOnlyList<PlanCardChoice>, SimulationSnapshot)> roots = [];
         SimulationSnapshot? initialSnapshot = null;
@@ -51,7 +51,7 @@ internal sealed partial class CombatBeamSolver
                 roots,
                 wholeActionBudget.SemanticSearchBudget,
                 occurrenceCollector,
-                initialSeed?.TurnSetupLayer);
+                initialSeed?.TurnSetupLayer, priors);
 
             IReadOnlyList<IReadOnlyList<PlanCardChoice>> occurrencePrefixes =
                 occurrenceCollector.Seal();
@@ -116,7 +116,7 @@ internal sealed partial class CombatBeamSolver
         List<(IReadOnlyList<PlanCardChoice>, SimulationSnapshot)> roots,
         ChoiceSearchBudget searchBudget,
         ChoiceOccurrenceCollector<IReadOnlyList<PlanCardChoice>> occurrenceCollector,
-        TurnSetupChoiceLayer? preparedLayer = null)
+        TurnSetupChoiceLayer? preparedLayer = null, OpeningPriors? priors = null)
     {
         if (!GrowthCostPolicy.AllowsBrightestFlame(policy.BrightestFlameMaxHpLossLimit,
                 root.InitialBrightestFlameMaxHpSpent, snapshot.BrightestFlameMaxHpSpent))
@@ -160,6 +160,7 @@ internal sealed partial class CombatBeamSolver
             request = layer.Request;
             CardChoiceSpec spec = layer.Spec;
             IReadOnlyList<PlanCardChoice> branches = layer.Branches;
+            priors?.Observe(snapshot.Simulator, _player, request, branches);
             bool identityChangingLayer =
                 CardChoiceSupport.IsIdentityChangingPersistentChoiceEffect(spec.Effect);
             branches = CardChoiceSupport.TakeChoicesWithIdentityOccurrenceReserve(

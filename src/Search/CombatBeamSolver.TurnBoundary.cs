@@ -63,8 +63,18 @@ internal sealed partial class CombatBeamSolver
                     suffix[i] = cursor.Action ?? throw new InvalidOperationException("Missing ILS checkpoint action.");
                 if (!ReferenceEquals(cursor, point))
                     throw new InvalidOperationException("Broken ILS checkpoint prefix.");
-                // Replay takes an ordinary isolated Fork even for a zero-action suffix.
-                var snapshot = solver.Replay(suffix, frozen.Open(), point.Turn, point.ActionCount,
+                // An exact checkpoint already contains all evaluated fields.
+                // Give the caller an isolated simulator without another Snapshot.
+                SimulationSnapshot snapshot;
+                if (count == 0)
+                {
+                    solver._run.WorkPacer.YieldIfNeeded();
+                    solver._run.ForkCount++;
+                    var measurement = solver._run.Performance.Begin();
+                    try { snapshot = frozen.Fork(); }
+                    finally { solver._run.Performance.End(SearchMetricPhase.Fork, measurement); }
+                }
+                else snapshot = solver.Replay(suffix, frozen.Open(), point.Turn, point.ActionCount,
                     allowExecutionCapture: false);
                 if (snapshot.StateKey != target.StateKey || snapshot.Turn != target.Snapshot.Turn
                     || snapshot.BoundaryReason != target.Snapshot.BoundaryReason)

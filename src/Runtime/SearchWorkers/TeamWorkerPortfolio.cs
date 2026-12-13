@@ -12,7 +12,8 @@ namespace CombatSolver;
 internal sealed record TeamWorkerRequest(Guid RequestId, byte[] TeamReplay, ulong Seat, string BattleId, string Root,
     string Encounter, int Round, byte[] Settings, Guid GameModuleId, Guid SolverModuleId,
     int Nodes = 0, int TimeMs = 0, int Seed = 0, long DeadlineTimestamp = 0,
-    TeamSearchOptions? Options = null, TeamAction[]? Incumbent = null, int SeedCount = SearchSeedSequence.BlockSize, TeamAction[]? VerifyActions = null);
+    TeamSearchOptions? Options = null, TeamAction[]? Incumbent = null, int SeedCount = SearchSeedSequence.BlockSize, TeamAction[]? VerifyActions = null,
+    TeamPendingReceipt? Pending = null);
 internal sealed record TeamWorkerCandidate(string BattleId, string Root, TeamSearchResult Result);
 internal sealed record TeamExitReceipt(Guid RequestId, string BattleId, TeamCombatExit Exit);
 
@@ -45,6 +46,7 @@ internal static class TeamWorkerPortfolio
     private static Func<TeamWorkerRequest?>? Freeze(CombatState state, TeamDecisionRoot root)
     {
         if (root.Boundary != null || state.Encounter == null ||
+            root.Pending != null && !TeamPendingDecision.Verify(state, root) ||
             RunManager.Instance.CombatReplayWriter is not { IsRecordingReplay: true } recorder ||
             Replay?.GetValue(recorder) is not CombatReplay live || LocalContext.GetMe(state) is not { } local)
             return null;
@@ -71,7 +73,7 @@ internal static class TeamWorkerPortfolio
         };
         var captured = new TeamWorkerRequest(Guid.NewGuid(), [], local.NetId,
             root.BattleId, root.Fingerprint, state.Encounter.Id.Entry, state.RoundNumber, SolverSettings.CaptureSerializedSettings(),
-            typeof(CombatState).Module.ModuleVersionId, typeof(TeamWorkerRequest).Module.ModuleVersionId);
+            typeof(CombatState).Module.ModuleVersionId, typeof(TeamWorkerRequest).Module.ModuleVersionId, Pending: root.Pending);
         return () =>
         {
             if (!WorkerProcess.Available) return null;
@@ -135,6 +137,8 @@ internal static class TeamWorkerPortfolio
             for (int i = 0; i < lanes; i++)
             {
                 var request = template with { RequestId = Guid.NewGuid(), Nodes = nodes, TimeMs = timeMs,
+                    Options = template.Pending == null ? template.Options :
+                        (template.Options ?? TeamSearchOptions.Default) with { OpeningRole = (IlsRole)(1 + i % 3) },
                     Seed = seeds.Reserve(), SeedCount = SearchSeedSequence.BlockSize, DeadlineTimestamp = deadline };
                 int lane = i;
                 var trace = activity.Request();

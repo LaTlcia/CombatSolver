@@ -114,6 +114,20 @@ internal sealed partial class UnattendedTestRunner
         if (rows[18] <= 0 || rows[19] <= 0 || rows[24] >= 0 || rows[width + 14] <= 0 ||
             rows[width * 2 + 20] != 1 || rows[23] >= rows[width + 23] || rows[23] >= rows[width * 2 + 23])
             throw new InvalidOperationException("Missing scarcity, poison, direct attack, curse or discard-cost signal.");
+        // Keep the other discarded card fixed. Losing the final poison source
+        // must change the projected hand, never the pre-choice context.
+        var pair = spec with { MinCount = 2, MaxCount = 2 };
+        Span<float> drop = stackalloc float[width];
+        Span<float> keep = stackalloc float[width];
+        CombatChoiceFeatures.Write(simulator, player, pair, CardChoiceSupport.BuildRequestedChoice(pair, [ids[0], ids[2]]), drop);
+        CombatChoiceFeatures.Write(simulator, player, pair, CardChoiceSupport.BuildRequestedChoice(pair, [ids[1], ids[2]]), keep);
+        if (!drop[..12].SequenceEqual(keep[..12]) || drop[16] != .4f || keep[16] != .4f ||
+            drop[29] >= keep[29] || drop[18] <= keep[18] || drop[20] != keep[20])
+            throw new InvalidOperationException("Discard projections lost their common prompt or remaining poison source.");
+        var top = spec with { Effect = PlanChoiceEffect.MoveToDrawTop };
+        CombatChoiceFeatures.Write(simulator, player, top, CardChoiceSupport.BuildRequestedChoice(top, [ids[0]]), row);
+        if (row[2] != 1 || row[25] <= 0)
+            throw new InvalidOperationException("A topdeck before an available draw lost its immediate redraw value.");
         for (int i = ids.Length; i < count; i++)
         {
             var target = rows.Slice(i * width, width);
@@ -124,18 +138,12 @@ internal sealed partial class UnattendedTestRunner
         Span<float> scores = stackalloc float[count + 1];
         scores[^1] = 997f;
         var parameters = CombatChoiceNetwork.Parameters;
-        if (parameters.Length != 545) throw new InvalidOperationException("Unexpected choice network size.");
+        if (parameters.Length != 3553) throw new InvalidOperationException("Unexpected choice network size.");
         CombatChoiceNetwork.ScoreBatch(rows, scores[..count]);
         float difference = 0;
         for (int i = 0; i < count; i++)
         {
-            float scalar = parameters[544];
-            for (int h = 0; h < 16; h++)
-            {
-                float hidden = parameters[512 + h];
-                for (int j = 0; j < width; j++) hidden += rows[i * width + j] * parameters[h * width + j];
-                scalar += MathF.Max(hidden, 0) * parameters[528 + h];
-            }
+            float scalar = CombatChoiceNetwork.Scalar(rows.Slice(i * width, width));
             difference = Math.Max(difference, Math.Abs(scalar - scores[i]));
         }
         if (scores[^1] != 997f || !float.IsFinite(difference) || difference > .0001f)
@@ -148,7 +156,7 @@ internal sealed partial class UnattendedTestRunner
         long allocated = GC.GetAllocatedBytesForCurrentThread() - bytes;
         double ns = Stopwatch.GetElapsedTime(start).TotalNanoseconds / (count * repeats);
         if (allocated != 0) throw new InvalidOperationException($"SIMD inference allocated {allocated} bytes.");
-        return $"ChoiceNet:teacher=runtime:n={count}:maxAbs={difference:G3}:bytes={allocated}:ns={ns:F1}:" +
+        return $"ChoiceNet:teacher=runtime:paired-discard:redraw:n={count}:maxAbs={difference:G3}:bytes={allocated}:ns={ns:F1}:" +
             $"discardPoison={scores[0]:F4}:strikePlus={scores[1]:F4}:curse={scores[2]:F4}";
     }
 }

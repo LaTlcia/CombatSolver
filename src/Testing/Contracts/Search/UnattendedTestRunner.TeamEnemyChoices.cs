@@ -296,6 +296,31 @@ internal sealed partial class UnattendedTestRunner
         for (int i = 0; i < members.Count; i++)
             AssertSnapshotEqual(predicted[i], CaptureActual(state, members[i], enemy, false), "TeamAutoEnd", $"P{i + 1}");
         _completedChecks.Add("TeamAutoEnd:twoVoidForms:onlyCasterLocked:noSpuriousEnd:nativeNextRound");
+
+        // P2 answers Tyranny, then Mayhem auto-plays Void Form in the same
+        // resumed setup. P1 must still be allowed to act in the new round.
+        var responder = members[1];
+        await ClearPlayerPilesAsync(responder);
+        // Tyranny draws one additional card. Leave the seventh for Mayhem.
+        foreach (var id in new[] { "STRIKE_IRONCLAD", "DEFEND_IRONCLAD", "BASH", "ANGER", "HEADBUTT", "DEFEND_SILENT", "VOID_FORM" })
+            await InjectCardAsync(state, responder, new() { CardId = id, Pile = "Draw" }, restoreSnapshot: true);
+        foreach (var id in new[] { "TYRANNY_POWER", "MAYHEM_POWER" })
+            await InjectPowerAsync(state, responder, new() { Target = "Player", PowerId = id, Amount = 1 });
+        var opening = TeamNativePotionBranch.Capture(state);
+        var resumed = opening.EndRoundSuccessors(default).First();
+        var replay = opening.EndRoundSuccessors(default, resumed.Choices).Single().Branch;
+        foreach (var settled in new[] { resumed.Branch, replay })
+        {
+            if (settled.LastRoundChoices.Single().SourceId != "TYRANNY_POWER" ||
+                !settled.WasReady(responder.NetId) || !settled.EndingPlayers().SequenceEqual([caster.NetId]) ||
+                !settled.RngPosition().SequenceEqual(resumed.Branch.RngPosition()))
+                throw new InvalidOperationException($"Resumed opening: ready={settled.WasReady(responder.NetId)} " +
+                    $"active={string.Join(',', settled.EndingPlayers())} choices={settled.LastRoundChoices.Single().SourceId} " +
+                    $"draw={string.Join(',', responder.PlayerCombatState!.DrawPile.Cards.Select(c => c.Id.Entry))} " +
+                    $"hand={string.Join(',', settled.Hand(responder.NetId).Select(c => c.Preview.Id.Entry))}.");
+            settled.Simulator.AssertForkable();
+        }
+        _completedChecks.Add("TeamAutoEnd:resumedTyranny:mayhemVoidForm:onlyCasterLocked:replayed");
     }
 
     private async Task AssertTeamEnemyChoicesAsync(CombatState state)

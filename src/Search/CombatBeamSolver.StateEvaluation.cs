@@ -682,7 +682,7 @@ internal sealed partial class CombatBeamSolver
         {
             first = 0;
             second = 0;
-            foreach (PredictedCard card in pile.Cards)
+            foreach (PredictedCard card in pile)
             {
                 CardModel preview = card.Preview;
                 StateFingerprintBuilder cardKeyBuilder = new();
@@ -1927,12 +1927,12 @@ internal sealed partial class CombatBeamSolver
     private static void AppendDynamicVars(
         ref StateFingerprintBuilder key,
         AbstractModel model,
-        IReadOnlyDictionary<string, MegaCrit.Sts2.Core.Localization.DynamicVars.DynamicVar> dynamicVars)
+        MegaCrit.Sts2.Core.Localization.DynamicVars.DynamicVarSet dynamicVars)
     {
         ulong first = 0;
         ulong second = 0;
         int count = 0;
-        foreach ((string name, MegaCrit.Sts2.Core.Localization.DynamicVars.DynamicVar value) in dynamicVars)
+        foreach (var (name, value) in new DynamicVarSetAccess.EntryEnumerable(dynamicVars))
         {
             if (!SemanticStateFieldPolicy.IsSemantic(model, name, value))
                 continue;

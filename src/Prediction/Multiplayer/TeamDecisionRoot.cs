@@ -10,9 +10,12 @@ using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.Multiplayer.Serialization;
 namespace CombatSolver;
 
+internal sealed record TeamPendingReceipt(ulong Actor, uint ChoiceId, string Prompt, string Before, string[] Options,
+    int Min, int Max, string Source, TeamAction? Trigger, string Surface, ulong[] Waiting);
 internal sealed record TeamSeat(ulong Id, uint CreatureId, int Hp, bool Ready);
 internal sealed record TeamDecisionRoot(string BattleId, string Fingerprint, TeamSeat[] Seats, string? Boundary)
 {
+    internal TeamPendingReceipt? Pending { get; init; }
     internal bool UsesNativePotions => Boundary == null;
     internal TeamNativePotionBranch? NativeRoot { get; private init; }
 
@@ -32,7 +35,7 @@ internal sealed record TeamDecisionRoot(string BattleId, string Fingerprint, Tea
         return ids;
     }
 
-    internal static TeamDecisionRoot Capture(CombatState state, bool captureBranch = true)
+    internal static TeamDecisionRoot Capture(CombatState state, bool captureBranch = true, bool allowSetup = false)
     {
         ulong[] extraPlayers = CombatManager.Instance.PlayersTakingExtraTurn.Select(p => p.NetId).Order().ToArray();
         string? boundary = state.Players.Count is < 2 or > 4 || state.CurrentSide != CombatSide.Player
@@ -41,7 +44,7 @@ internal sealed record TeamDecisionRoot(string BattleId, string Fingerprint, Tea
         {
             bool ready = !player.Creature.IsAlive || CombatManager.Instance.IsPlayerReadyToEndTurn(player)
                 || extraPlayers.Length > 0 && !extraPlayers.Contains(player.NetId);
-            if (!ready && player.PlayerCombatState?.Phase != PlayerTurnPhase.Play)
+            if (!ready && !allowSetup && player.PlayerCombatState?.Phase != PlayerTurnPhase.Play)
                 boundary = "成员尚未进入共同出牌阶段";
             return new TeamSeat(player.NetId, player.Creature.CombatId ?? uint.MaxValue,
                 player.Creature.CurrentHp, ready);
@@ -52,7 +55,7 @@ internal sealed record TeamDecisionRoot(string BattleId, string Fingerprint, Tea
             Native = boundary == null ? NativeFingerprint(state) : null,
             Private = boundary == null ? ContinuationStamp.TeamSimulationState(state) : null });
         var decision = new TeamDecisionRoot(battle, fingerprint, seats, boundary);
-        return captureBranch ? decision.Freeze(state) : decision;
+        return captureBranch ? decision.Freeze(state, allowSetup) : decision;
     }
 
     private Dictionary<ulong, (CardModel[] Hand, PotionModel?[] Belt)>? Holdings { get; init; }
@@ -72,11 +75,11 @@ internal sealed record TeamDecisionRoot(string BattleId, string Fingerprint, Tea
     }
 
     // Materialize once on the game thread, from the same stable journal generation.
-    internal TeamDecisionRoot Freeze(CombatState state)
+    internal TeamDecisionRoot Freeze(CombatState state, bool setup = false)
     {
         if (Boundary != null || NativeRoot != null) return this;
         var branch = TeamNativePotionBranch.Capture(state);
-        bool reviewed = branch.CanExhaust && TeamFixedEndgame.IsReviewedRoot(state, Seats);
+        bool reviewed = !setup && branch.CanExhaust && TeamFixedEndgame.IsReviewedRoot(state, Seats);
         return this with
         {
             NativeRoot = branch, ReviewedEndgame = reviewed,
@@ -87,6 +90,14 @@ internal sealed record TeamDecisionRoot(string BattleId, string Fingerprint, Tea
             Roster = state.Creatures.Where(c => c.CombatId.HasValue).ToDictionary(c => c.CombatId!.Value)
         };
     }
+
+    internal TeamDecisionRoot Bind(TeamPendingReceipt prompt) =>
+        NativeRoot == null || prompt.Before != Fingerprint || Pending != null
+            ? throw new InvalidDataException("Pending receipt does not own this frozen team root.")
+            : this with { Pending = prompt, Fingerprint = prompt.Prompt, ReviewedEndgame = false, FixedEndgame = null };
+
+    internal TeamDecisionRoot AfterPrompt(TeamNativePotionBranch branch) =>
+        this with { Pending = null, NativeRoot = branch, ReviewedEndgame = false, FixedEndgame = null };
 
     internal TeamDecisionRoot ForkForVerification()
     {
@@ -107,5 +118,8 @@ internal sealed record TeamDecisionRoot(string BattleId, string Fingerprint, Tea
         return Convert.ToHexString(SHA256.HashData(writer.Buffer.AsSpan(0, writer.BytePosition)));
     }
 
-    private static string Digest<T>(T value) => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value)));
+    internal static string PendingState(CombatState state) => Digest(new { Native = NativeFingerprint(state),
+        Private = ContinuationStamp.TeamSimulationState(state), state.RoundNumber, state.CurrentSide,
+        Seats = state.Players.Select(p => new { p.NetId, p.PlayerCombatState!.Phase, Ready = CombatManager.Instance.IsPlayerReadyToEndTurn(p) }) });
+    internal static string Digest<T>(T value) => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value)));
 }

@@ -78,6 +78,11 @@ internal sealed partial class UnattendedTestRunner
 
     private async Task AssertTeamPotionSearchAsync(CombatState state)
     {
+        if (_request.ScenarioId == "TEAM-POTION-JOINT-TACTICS")
+        {
+            await AssertTeamTacticsAsync(state);
+            return;
+        }
         if (_request.ScenarioId == "TEAM-POTION-JOINT-LANES")
         {
             await AssertTeamLanesAsync(state);

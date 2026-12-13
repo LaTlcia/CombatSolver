@@ -287,7 +287,10 @@ internal sealed partial class CombatBeamSolver
     {
         // One randomly chosen alternative at the cut; then a deterministic repair.
         if (perturb && SampleIlsAlternative(children, oldMove, random) is { } alternative) return alternative;
-        SearchNode? lethal = children.Where(IsSimulatedVictory).MinBy(n => n.PotionStrategicCost);
+        SearchNode? lethal = null;
+        foreach (var candidate in children)
+            if (IsSimulatedVictory(candidate) && (lethal == null || candidate.PotionStrategicCost < lethal.PotionStrategicCost))
+                lethal = candidate;
         if (lethal != null) return lethal;
         if (hint != null && children.Find(n => SameIlsMove(n.Action, hint)) is { } replay)
             return replay;

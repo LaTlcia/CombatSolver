@@ -55,14 +55,7 @@ internal static class AfterDeathMirrors
             if (c.Creature == power.Owner && !c.WasRemovalPrevented)
                 ((SimulatedCombatState)c.CombatState).TryTriggerSteamEruptionDeath(c.Simulator, c.Creature);
         });
-        registry.Register<ShowOffPower>((power, c) =>
-        {
-            var combat = (SimulatedCombatState)c.CombatState;
-            if (c.Creature.Side == power.Owner.Side || combat.EffectivePowers()
-                .Any(effect => effect.Owner == c.Creature && !effect.ShouldOwnerDeathTriggerFatal())) return;
-            combat.GrowShowOff(power);
-            combat.SetPowerAmount(power, 0);
-        });
+        registry.Register<ShowOffPower>(Attack.ShowOffPowerMirrors.AfterDeath);
         registry.Register<ImpaledPower>((power, context) =>
         {
             if (context.Creature != power.Owner || context.State.GetCreature(power.Applier!).IsDead) return;

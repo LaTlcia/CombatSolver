@@ -33,6 +33,7 @@ internal static class ArrowMirrors
             if (predicted is not null && c.State.GetPlayerCombatState(card.Owner).DiscardPile.Cards.Contains(predicted))
                 c.Simulator.AddToPile(predicted, PileType.Hand);
         });
+        Shot.Register<ShowOffPower>(Attack.ShowOffPowerMirrors.AfterShot);
         Shot.Register<CoveringFirePower>((power, c) =>
         {
             if (c.Player.Creature != power.Owner || c.Source is null) return;

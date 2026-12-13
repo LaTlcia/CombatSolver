@@ -61,6 +61,9 @@ internal sealed record NativeChoiceRequest(
 {
     public Task? Completion { get; set; }
     public bool IsPending => Completion?.IsCompleted != true;
+    // ChooseCard reports a generic 0..1. The native screen suppresses the
+    // empty answer independently when the origin disallows skipping.
+    public int RequiredCount => Surface == NativeChoiceSurfaceKind.ChooseCard && !CanSkip ? 1 : MinSelect;
 }
 
 internal sealed record NativeChoiceTrace(
@@ -147,21 +150,22 @@ internal static class NativeChoiceRuntime
         var team = TeamObserver;
         bool observeTeam = team?.Observes(player) == true;
         var session = Sessions.Count > 0 ? Sessions[^1] : null;
-        if (!observeTeam && (session == null || !ReferenceEquals(session.Player, player)
+        bool pendingTeam = !observeTeam && TeamPendingDecision.Observes(player);
+        if (!observeTeam && !pendingTeam && (session == null || !ReferenceEquals(session.Player, player)
             || !ReferenceEquals(session.Combat, CombatManager.Instance.DebugOnlyGetState())))
         {
             return null;
         }
 
         CardModel[] observedOptions = options.ToArray();
-        NativeChoiceObservedOption[]? observedIdentities = requiresSurface && !observeTeam
+        NativeChoiceObservedOption[]? observedIdentities = requiresSurface && !observeTeam && !pendingTeam
             ? null
             : observedOptions
                 .Select(option => new NativeChoiceObservedOption(
                     option.Id.Entry,
                     option.CurrentUpgradeLevel,
                     CardChoiceSupport.ChoiceCardKey(option))
-                { Source = observeTeam ? TeamChoiceLocation.Capture(option) : null })
+                { Source = observeTeam || pendingTeam ? TeamChoiceLocation.Capture(option) : null })
                 .ToArray();
         int optionCount = observedOptions.Length;
         NativeChoiceRequest request = new(
@@ -176,8 +180,9 @@ internal static class NativeChoiceRuntime
             canSkip,
             requireManualConfirmation,
             sourceId);
+        if (pendingTeam) TeamPendingDecision.Observe(request);
         if (observeTeam) team!.Enqueue(request);
-        else session!.Enqueue(request);
+        else if (!pendingTeam) session!.Enqueue(request);
         return request;
     }
 
@@ -487,8 +492,7 @@ internal sealed class NativeChoiceSession : IDisposable
         NativeChoiceRequest request = await _firstVisibleRequest.Task.WaitAsync(token);
         if (confirm)
         {
-            int count = request.Surface == NativeChoiceSurfaceKind.ChooseCard && !request.CanSkip
-                ? 1 : request.MinSelect;
+            int count = request.RequiredCount;
             await SelectVisibleCardsForTesting(host, request.Options.Take(count).ToArray(), token);
         }
         else
@@ -628,10 +632,10 @@ internal sealed class NativeChoiceSession : IDisposable
             selected.Add(card);
         }
 
-        if (selected.Count < request.MinSelect || selected.Count > request.MaxSelect)
+        if (selected.Count < request.RequiredCount || selected.Count > request.MaxSelect)
         {
             throw new NativeChoicePlanMismatchException(
-                $"原生选牌页面要求选择 {request.MinSelect}..{request.MaxSelect} 张，" +
+                $"原生选牌页面要求选择 {request.RequiredCount}..{request.MaxSelect} 张，" +
                 $"当前计划选择 {selected.Count} 张。");
         }
         return selected;

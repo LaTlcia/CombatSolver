@@ -18,9 +18,9 @@
 
 ## 自检通过，GPU 批次仍为零
 
-在「设置 → 性能 → 硬件加速」点击「测试加速 / 自检跑分」。搜索 `[CombatSolver/Compute]`，核对设备 `adapter` 与自检状态 `selftest`。显示 `Ready` 表示结果对拍通过。分别比较 `pressure512`、`pressure2048` 和 `value512`、`value2048` 中的 `CpuMs` 与 `GpuMs`，GPU 耗时包括排队、传输和读回。
+在「设置 → 性能 → 硬件加速」点击「测试加速 / 自检跑分」。搜索 `[CombatSolver/Compute]`，核对设备 `adapter` 与自检状态 `selftest`。显示 `Ready` 表示结果对拍通过。分别比较 `pressure512`、`pressure2048` 以及 `value512`、`value2048`、`policy1024`、`policy2048`、`choice1024`、`choice2048` 中的 `CpuMs` 与 `GpuMs`，GPU 耗时包括排队、传输和读回。
 
-自动模式只在批次或合批达到 512 且对应档位 GPU 实测更快时派发。少于 128 项的请求即使强制 GPU 也走 CPU。若显示「自检失败，使用 CPU」，查看面板错误详情与同一时间的渲染日志。无头运行和 OpenGL 兼容渲染模式下没有计算设备，可直接使用「仅 CPU SIMD」。详见[硬件加速](../README.md#硬件加速)。
+自动模式下，压力和价值至少需要 512 项，动作和选牌至少需要 1,024 项，且对应档位 GPU 实测更快。常见的小手牌仍用 CPU。强制 GPU 也会将少于 128 项的压力评分留给 CPU。若显示「自检失败，使用 CPU」，查看面板错误详情与同一时间的渲染日志。无头运行和 OpenGL 兼容渲染模式下没有计算设备，可直接使用「仅 CPU SIMD」。详见[硬件加速](../README.md#硬件加速)。
 
 ## 提高搜索线程数后，转移数没有增加
 
@@ -34,7 +34,7 @@
 
 在游戏的 `logs/godot.log` 中搜索 `[CombatSolver/TeamShare]`，也可在 `logs/CombatSolver/` 下查看求解器日志。对照一次发送的序号、阶段与结果。Steam 接受发送后仍需接收端在相同战斗局面解码并重放，接收端的 `phase=receive_verified` 与面板上的「采纳」表示建议已可用。若双方已出牌，原建议可能已过期。与队友实测时，在同一玩家阶段保持局面不变，双向各分享一次，记录发送端提示与接收端是否出现建议。
 
-开发机曾用 Steam SDK 复现错误接入的返回码 8，并验证游戏监听器返回 1。若接收端日志报 `version-mismatch`，先让双方更新至路线协议 v4。若报 `battle-changed` 或 `root-changed`，请在同一场战斗、同一稳定局面重新分享。
+开发机曾用 Steam SDK 复现错误接入的返回码 8，并验证游戏监听器返回 1。若接收端日志报 `version-mismatch`，先检查双方是否支持相同的路线协议，待答选牌要求双方都支持 v5。若报 `battle-changed` 或 `root-changed`，请在同一场战斗、同一稳定局面重新分享。
 
 ## 为何路线会在打完牌后喝智能药水
 
@@ -73,7 +73,7 @@
 
 ## 多人用药建议无法分享或因死亡撤回
 
-多人战斗建议使用[协议 v4](../src/Runtime/Multiplayer/TeamAdviceProtocol.cs)，步骤中带有行动者、药槽、目标和选牌身份，逐席代价还记录直接致死损失。分享双方需要使用同一协议版本。死亡会使旧战斗快照失效。在新局面重新计算后，只有存活者能主动用药或成为玩家药水的目标。瓶中精灵阻止致死伤害时，药水会自动消耗并计入持有者。
+多人战斗建议使用[协议 v4](../src/Runtime/Multiplayer/TeamAdviceProtocol.cs)，步骤中带有行动者、药槽、目标和选牌身份，逐席代价还记录直接致死损失。待答选牌使用 v5 收据。对方只支持 v4 时，等选牌结算后再发送通过核验的剩余路线。死亡会使旧战斗快照失效。在新局面重新计算后，只有存活者能主动用药或成为玩家药水的目标。瓶中精灵阻止致死伤害时，药水会自动消耗并计入持有者。
 
 旧模拟在读取改造牌收益容量与格挡倍率时使用单人假设，双人药水模拟可能报告 `Sequence contains more than one element` 或 `CombatSolver only supports single-player combat`。收益容量已按玩家计算，格挡倍率按原生目标和伤害属性判断。可用 `TEAM-POTION-CATALOG`、`TEAM-POTION-EFFECT-BLOCK_POTION` 和双人原生房间测试复核。
 

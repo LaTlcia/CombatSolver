@@ -120,6 +120,7 @@ internal static partial class SolverOverlay
     private static bool _layoutQueued;
     private static SolverButtonStyle? _renderedExecuteButtonStyle;
     private static SolverButtonStyle? _renderedAdoptRouteButtonStyle;
+    private static bool _showingThinkingStatus;
     private static SolverTheftPolicy? _renderedTheftPolicy;
     private static SolverOverlaySnapshot? _lastSnapshot;
     private static SolverOverlaySnapshot? _searchBestSnapshot;
@@ -1426,6 +1427,9 @@ internal static partial class SolverOverlay
         RefreshControls();
     }
 
+    public static void ShowNoVerifiedVictory()
+        => SetStatus(SolverText.Get("已暂停执行"), Warning, SolverText.Get("尚未找到已核验的胜路"));
+
     public static void ShowFullAutoStoppedAtCombatEnd(int turn)
     {
         SetStatus(SolverText.Get("方案就绪"), Success, SolverText.Format($"第 {turn} 回合    全自动已暂停"));
@@ -1551,6 +1555,16 @@ internal static partial class SolverOverlay
             _solverEnabledButton.Text = SolverText.Get(solverDisabled ? "求解器：关" : "求解器：开");
         bool searching = SolverController.IsSearching;
         bool refining = SolverController.IsRefiningCurrentCombat;
+        bool waiting = CurrentCombatRefinement.Waiting;
+        if (waiting)
+        {
+            SetStatus(SolverText.Get(CurrentCombatRefinement.WaitingForWin ? "正在寻找胜路" : "已有胜路，继续降损"),
+                Accent, SolverText.Format($"最多再等 {CurrentCombatRefinement.WaitSeconds} 秒"));
+            _showingThinkingStatus = true;
+        }
+        else if (_showingThinkingStatus && _lastSnapshot is { } ready)
+            SetStatus(ready.StatusText, ready.StatusTone == SolverOverlayTone.Success ? Success :
+                ready.StatusTone == SolverOverlayTone.Danger ? Danger : Accent);
         bool adoptingRoute = SolverController.IsAdoptingCurrentRoute;
         bool canAdoptRoute = SolverController.CanAdoptCurrentRoute;
         bool canApplyCurrentTurn = SolverController.CanApplyCurrentTurn;
@@ -1599,6 +1613,8 @@ internal static partial class SolverOverlay
             _executeButton.Text = SolverText.Get("正在应用…");
         else if (searching)
             _executeButton.Text = SolverText.Get(showingWin ? "执行胜路本回合" : "应用当前回合");
+        else if (waiting)
+            _executeButton.Text = SolverText.Get("立即执行");
         else if (_deployQueued)
             _executeButton.Text = SolverText.Get("已排队执行");
         else if (_presentation == SolverOverlayPresentation.ExecutedHistory
@@ -1613,7 +1629,8 @@ internal static partial class SolverOverlay
             _renderedExecuteButtonStyle = executeStyle;
         }
 
-        _fullAutoButton.Text = SolverText.Get(SolverController.FullAutoEnabled ? "全自动：开" : "全自动：关");
+        _fullAutoButton.Text = SolverText.Get(SolverController.FullAutoEnabled ? "全自动：开" : "全自动：关")
+            + " · " + SolverText.Get(SolverSettings.Current.QuickThinking ? "快速思考" : "深度思考");
         SolverUiTokens.ApplyButtonStyle(_fullAutoButton, SolverController.FullAutoEnabled ? SolverButtonStyle.Positive : SolverButtonStyle.Secondary);
         _fullAutoButton.Disabled = solverDisabled || adoptingRoute;
         if (_autoEnableFullAutoSwitch != null)
@@ -1829,7 +1846,7 @@ internal static partial class SolverOverlay
     private static void Create(Node host)
     {
         _teamShareButtons = null;
-        _teamAutoButton = _teamUseLocal = null;
+        _teamAutoButton = _teamUseLocal = _teamExecuteNow = null;
         if (_inputBridge == null || !GodotObject.IsInstanceValid(_inputBridge))
         {
             _inputBridge = new SolverOverlayInputBridge { Name = "CombatSolverOverlayInput" };
@@ -2579,6 +2596,7 @@ internal static partial class SolverOverlay
 
     private static void SetStatus(string text, Color color, string context = "")
     {
+        _showingThinkingStatus = false;
         if (_summaryStateLabel == null)
             return;
         _summaryStateLabel.Text = text;

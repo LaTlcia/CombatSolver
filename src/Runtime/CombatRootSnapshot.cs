@@ -58,6 +58,17 @@ internal sealed class CombatRootSnapshot
     public ulong InitialAliveEnemyMask { get; }
     public CombatSide CurrentSide { get; }
     public PlayerTurnPhase PlayerPhase { get; }
+    // Only a settled Play root can provide authoritative first-action filters.
+    // Start has a different hand and energy, and later prefixes own all legality.
+    private (CardModel Card, Creature? Target)[]? PlayableAtCapture { get; init; }
+
+    internal bool AllowsFirstTarget(CardModel original, Creature? target)
+    {
+        if (PlayableAtCapture == null) return true;
+        foreach (var pair in PlayableAtCapture)
+            if (ReferenceEquals(pair.Card, original) && ReferenceEquals(pair.Target, target)) return true;
+        return false;
+    }
     public RoomType? EncounterRoomType { get; }
     public BossHpRelief BossHpRelief { get; }
     public bool IsActEndingBoss => BossHpRelief != BossHpRelief.None;
@@ -290,6 +301,18 @@ internal sealed class CombatRootSnapshot
                 continuationBefore.DescribeFirstDifference(projected));
         }
 
+        List<(CardModel Card, Creature? Target)>? playable = null;
+        if (state.Players.Count == 1 && state.CurrentSide == CombatSide.Player && playerState.Phase == PlayerTurnPhase.Play)
+        {
+            playable = [];
+            var targets = state.Creatures.ToArray();
+            foreach (var card in playerState.Hand.Cards)
+            {
+                if (card.CanPlayTargeting(null)) playable.Add((card, null));
+                foreach (var target in targets)
+                    if (card.CanPlayTargeting(target)) playable.Add((card, target));
+            }
+        }
         ContinuationStamp continuationAfter = ContinuationStamp.CaptureLive(state);
         LiveCombatStamp liveAfter = LiveCombatStamp.FromContinuation(continuationAfter);
         if (!string.Equals(liveBefore.StateText, liveAfter.StateText, StringComparison.Ordinal)
@@ -366,6 +389,7 @@ internal sealed class CombatRootSnapshot
             postCombatRelicHeal,
             potionRewardOutlook)
         {
+            PlayableAtCapture = playable?.ToArray(),
             ExactEndgameCallbacksReviewed = exactEndgameCallbacksReviewed,
             // Feed and Fruit Juice cannot be generated in combat on this native build.
             // Scan every pile, including stolen/returning cards and the permanent deck.

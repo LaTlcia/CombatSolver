@@ -11,13 +11,23 @@ internal sealed record TeamAdvicePlayerCost(ulong Player, int HpLoss, string[] P
     internal static TeamAdvicePlayerCost FromOutcome(TeamMemberOutcome member) =>
         new(member.PlayerId, member.HpLost, member.PotionsUsed, member.HpAfter, member.DirectKillHpLost);
 }
+internal sealed record TeamChoiceReceipt(ulong Actor, uint ChoiceId, string Before, string After);
 internal sealed record TeamAdviceEnvelope(int Version, string BattleId, string Root, long Sequence,
-    ulong Recipient, TeamAdviceAction[] Actions, string Condition, TeamAdvicePlayerCost[] Costs, bool Won = false, bool Terminal = false);
+    ulong Recipient, TeamAdviceAction[] Actions, string Condition, TeamAdvicePlayerCost[] Costs, bool Won = false, bool Terminal = false,
+    TeamChoiceReceipt? Receipt = null);
 internal sealed record ReceivedTeamAdvice(ulong Sender, TeamAdviceEnvelope Advice);
 
 internal static class TeamAdviceProtocol
 {
     internal const int Version = 4;
+    internal const int PendingVersion = 5;
+    internal static bool Accepts(TeamDecisionRoot root, TeamAdviceEnvelope envelope) =>
+        envelope.Root == root.Fingerprint && envelope.BattleId == root.BattleId &&
+        (root.Pending is { } prompt
+            ? envelope.Receipt is { } receipt && receipt.Actor == prompt.Actor && receipt.ChoiceId == prompt.ChoiceId &&
+                receipt.Before == prompt.Before && envelope.Version == PendingVersion && envelope.Actions is [{ Kind: "Choice" } first, ..] &&
+                first.Item == prompt.Prompt && first.Actor == prompt.Actor && envelope.Actions.Skip(1).All(a => a.Kind != "Choice")
+            : envelope.Receipt == null && envelope.Version == Version && envelope.Actions.All(a => a.Kind != "Choice"));
     internal const int MaxBytes = 60 * 1024;
     private const int MaxDecodedBytes = 1024 * 1024;
     private static readonly JsonSerializerOptions Json = new() { MaxDepth = 10 };
@@ -66,7 +76,7 @@ internal static class TeamAdviceProtocol
             reason = "invalid-recipient";
             if (packet.Advice is not { } advice || advice.Recipient != self) return null;
             reason = "version-mismatch";
-            if (advice.Version != Version) return null;
+            if (advice.Version is not (Version or PendingVersion)) return null;
             reason = "battle-changed";
             if (advice.BattleId != battle) return null;
             reason = "root-changed";
@@ -83,14 +93,21 @@ internal static class TeamAdviceProtocol
         => value != null && (empty || value.Length > 0) && value.Length <= max
            && !value.Any(ch => char.IsControl(ch));
 
+    private static bool Digest(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigit);
+
     private static bool Valid(TeamAdviceEnvelope advice, ulong[] members)
-        => advice.Version == Version && advice.Sequence > 0 && members.Contains(advice.Recipient)
+        => advice.Version is Version or PendingVersion && advice.Sequence > 0 && members.Contains(advice.Recipient)
            && Text(advice.BattleId, 256) && Text(advice.Root, 256) && Text(advice.Condition, 512, true)
            && advice.Actions is { Length: <= 2048 } && advice.Actions.All(action => action != null
                && members.Contains(action.Actor) && action.Kind is ("PlayCard" or "UsePotion" or "EndTurn" or "Choice")
                && Text(action.Item, 128, true) && Text(action.Target, 128, true)
                && (action.Slot == null || action.Slot is >= 0 and < 128)
                && (action.Choices == null || (action.Choices.Length <= 64 && action.Choices.All(c => Text(c, 512)))))
+           && (advice.Version == Version
+                ? advice.Receipt == null && advice.Actions.All(a => a.Kind != "Choice")
+                : advice.Receipt is { } r && Digest(r.Before) && Digest(r.After) && Digest(advice.Root) &&
+                    advice.Actions is [{ Kind: "Choice", Target.Length: 0, Slot: null, Choices.Length: > 0 } head, ..] &&
+                    head.Item == advice.Root && r.Actor == head.Actor && advice.Actions.Skip(1).All(a => a.Kind != "Choice"))
            && advice.Costs is { Length: >= 2 and <= 4 } && advice.Costs.Length == members.Length
            && advice.Costs.All(cost => cost != null && cost.DirectKillHpLost >= 0 && cost.HpLoss >= cost.DirectKillHpLost && cost.HpAfter >= 0 && members.Contains(cost.Player)
                && cost.Potions is { Length: <= 256 } && cost.Potions.All(potion => Text(potion, 128)))

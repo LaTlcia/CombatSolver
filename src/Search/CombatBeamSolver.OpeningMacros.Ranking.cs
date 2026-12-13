@@ -238,7 +238,7 @@ internal sealed partial class CombatBeamSolver
                 FirstMove: first, PayloadFirst: lead);
         }
 
-        private static double HandSetup(CombatBeamSolver solver, SimulationSnapshot now, bool settled, int chosen)
+        internal static double HandSetup(CombatBeamSolver solver, SimulationSnapshot now, bool settled, int chosen)
         {
             // Include generated and drawn cards even when they were not picked
             // through a choice. Only value a draft while it is actually in hand.
@@ -268,7 +268,7 @@ internal sealed partial class CombatBeamSolver
 
         // Compare damage as a fraction of each victim's initial durability.
         // The same hit matters more on the smaller threat in a multi-target fight.
-        private static double FocusGain(SimulationSnapshot root, SimulationSnapshot now)
+        internal static double FocusGain(SimulationSnapshot root, SimulationSnapshot now)
         {
             if (root.AliveEnemyCount < 2) return 0;
             var initial = root.EnemyDurabilityByCombatId;
@@ -289,12 +289,14 @@ internal sealed partial class CombatBeamSolver
         }
     }
 
-    private static List<OpeningLine> SelectOpeningLines(List<OpeningLine> candidates, int width, bool extended)
+    private static List<OpeningLine> SelectOpeningLines(List<OpeningLine> candidates, int width, bool extended,
+        List<OpeningLine>? buffer = null)
     {
         // Reserve a representative of each family before adding cheaper,
         // potion-enabled and alternative tactical orders. Relax the diversity
         // preference when a small hand cannot supply twelve distinct shapes.
-        var leaders = new List<OpeningLine>(width);
+        var leaders = buffer ?? new List<OpeningLine>(width);
+        leaders.Clear();
         Span<StateFingerprint> states = stackalloc StateFingerprint[width];
         Span<ulong> shapes = stackalloc ulong[width];
         Span<ulong> origins = stackalloc ulong[width];

@@ -22,6 +22,8 @@ internal sealed partial class CombatBeamSolver
         private int potionOffered, potionHeld, potionRevisits, potionRouted;
         internal CardChoiceSupport.ChoiceScorer? ChoiceScore { get; init; }
         private int parents, actions, deferred, widened, choices;
+        private float[] inputs = [];
+        private Candidate[] descriptors = [];
         internal bool Partial;
         internal static PolicyExpansion? For(IlsOptions options)
         {
@@ -104,16 +106,12 @@ internal sealed partial class CombatBeamSolver
                     foreach (var potion in solver.EnumeratePlannedPotionActions(plan))
                         if (optional || solver.IsRequiredPotion(parent, potion.Action)) potions.Add(potion);
                 int count = cards.Count + potions.Count;
-                Span<Candidate> candidates = count <= 128 ? stackalloc Candidate[count] : new Candidate[count];
+                // Lane-local buffers live only through this non-reentrant expansion.
+                // Release all model handles in finally. Only value rows survive a visit.
+                if (descriptors.Length < count) descriptors = new Candidate[Math.Max(16, count * 2)];
+                var candidates = descriptors.AsSpan(0, count);
                 Span<float> hidden = stackalloc float[CombatPolicyNetwork.Hidden];
-                Prepare(solver, parent, hidden);
-                // EndTurn shares this parent's projection. Keep its descriptor
-                // out of the selection quota and score it before any simulation.
-                Span<float> pass = stackalloc float[CombatPolicyFeatures.ActionWidth];
-                CombatPolicyFeatures.WriteAction(parent.Snapshot.Simulator, solver._player,
-                    null, null, null, 0, 0, null, pass);
-                float endTurn = CombatPolicyGuidance.Bias(CombatPolicyNetwork.Score(hidden, pass));
-                Rank(solver, parent, candidates, hidden, optional);
+                float endTurn = Rank(solver, parent, candidates, hidden, optional);
                 bool limitedActions = Partial;
                 // Execute selected descriptors in native order. This keeps tie-breaking
                 // and the engine's per-action choice budgets independent of sort order.
@@ -144,7 +142,7 @@ internal sealed partial class CombatBeamSolver
                         float score = candidates[i].Score;
                         if (end - first > 1 && choice is { Cards.Count: > 0 } && !node.HasPredictionRisk)
                         {
-                            score = Score(solver, parent, i, hidden, choice, node, out _);
+                            score = ScoreChoice(solver, parent, i, hidden, choice, node);
                             choices++;
                         }
                         // A replay can copy the record with a new timing but retains
@@ -177,25 +175,37 @@ internal sealed partial class CombatBeamSolver
             }
         }
 
-        private static void Prepare(CombatBeamSolver solver, SearchNode parent, Span<float> hidden)
-        {
-            Span<float> state = stackalloc float[CombatPolicyFeatures.StateWidth];
-            CombatPolicyFeatures.WriteState(parent.Snapshot.Simulator, solver._player, state);
-            CombatPolicyNetwork.Prepare(state, hidden);
-        }
-
-        private void Rank(CombatBeamSolver solver, SearchNode parent, Span<Candidate> scores,
-            ReadOnlySpan<float> hidden, bool optional)
+        private float Rank(CombatBeamSolver solver, SearchNode parent, Span<Candidate> scores,
+            Span<float> hidden, bool optional)
         {
             parents++;
             actions += scores.Length;
+            // Score the pass in the same batch but keep it outside the selection quota.
+            const int width = CombatPolicyFeatures.ActionWidth;
+            int count = scores.Length + 1;
+            int needed = checked(count * (width + 1));
+            if (inputs.Length < needed) inputs = new float[Math.Max(16 * (width + 1), needed * 2)];
+            var rows = inputs.AsSpan(0, count * width);
+            var output = inputs.AsSpan(rows.Length, count);
+            Span<float> state = stackalloc float[CombatPolicyFeatures.StateWidth];
+            CombatPolicyFeatures.WriteState(parent.Snapshot.Simulator, solver._player, state);
+            for (int i = 0; i < scores.Length; i++)
+                scores[i] = new() { Protected = Write(solver, parent, i, rows.Slice(i * width, width), null, null) };
+            CombatPolicyFeatures.WriteAction(parent.Snapshot.Simulator, solver._player,
+                null, null, null, 0, 0, null, rows[^width..]);
+            CombatPolicyNetwork.Evaluate(state, rows, output, hidden);
             int bestCard = -1;
             for (int i = 0; i < scores.Length; i++)
             {
-                float score = Score(solver, parent, i, hidden, null, null, out bool protect);
-                scores[i] = new() { Score = score, Protected = protect };
-                if (i < cards.Count && (bestCard < 0 || score > scores[bestCard].Score)) bestCard = i;
+                scores[i].Score = output[i];
+                if (i < cards.Count && (bestCard < 0 || output[i] > output[bestCard])) bestCard = i;
             }
+            Select(parent, scores, bestCard, optional);
+            return CombatPolicyGuidance.Bias(output[^1]);
+        }
+
+        private void Select(SearchNode parent, Span<Candidate> scores, int bestCard, bool optional)
+        {
             // The dedicated zero-potion probe and emergency positions stay exhaustive.
             bool allowWidening = scores.Length >= CombatPolicyGuidance.MinimumActions &&
                 optional && parent.Snapshot.ProjectedPlayerHp > 0;
@@ -224,8 +234,16 @@ internal sealed partial class CombatBeamSolver
             }
         }
 
-        private float Score(CombatBeamSolver solver, SearchNode parent, int i, ReadOnlySpan<float> hidden,
-            PlanCardChoice? choice, SearchNode? result, out bool protect)
+        private float ScoreChoice(CombatBeamSolver solver, SearchNode parent, int i, ReadOnlySpan<float> hidden,
+            PlanCardChoice choice, SearchNode result)
+        {
+            Span<float> row = stackalloc float[CombatPolicyFeatures.ActionWidth];
+            Write(solver, parent, i, row, choice, result);
+            return CombatPolicyNetwork.Score(hidden, row);
+        }
+
+        private bool Write(CombatBeamSolver solver, SearchNode parent, int i, Span<float> x,
+            PlanCardChoice? choice, SearchNode? result)
         {
             var sim = parent.Snapshot.Simulator;
             bool isCard = i < cards.Count;
@@ -234,15 +252,13 @@ internal sealed partial class CombatBeamSolver
             var move = isCard ? card.Action : potion.Action;
             var target = move.TargetIndex >= 0 ? sim.State.Enemies[move.TargetIndex] : null;
             var model = isCard ? sim.State.GetPlayerCombatState(solver._player).Hand.Cards[card.HandIndex].Preview : null;
-            Span<float> x = stackalloc float[CombatPolicyFeatures.ActionWidth];
             CombatPolicyFeatures.WriteAction(sim, solver._player, model, potion.Potion, target,
                 card.EnergyCost, card.StarCost, choice, x,
                     result?.Snapshot.HasSimulator == true ? result.Snapshot.Simulator : null);
-            protect = CombatPolicyGuidance.Protected(isCard ? card.CardType : null,
+            return choice == null && CombatPolicyGuidance.Protected(isCard ? card.CardType : null,
                 isCard && card.RequiresUnsupportedExistingChoice,
                 !isCard && solver._potionStrategy.HasForcedDirectives && solver.IsRequiredPotion(parent, move),
                 parent.Snapshot.ProjectedPlayerHp < parent.Snapshot.PlayerHp, x);
-            return CombatPolicyNetwork.Score(hidden, x);
         }
     }
 }

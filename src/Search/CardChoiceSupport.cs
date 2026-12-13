@@ -439,6 +439,8 @@ internal static partial class CardChoiceSupport
             ? stackalloc CombatChoiceFeatures.Option[optionCount] : new CombatChoiceFeatures.Option[optionCount];
         Span<float> row = stackalloc float[score ? ChoiceFeatureCount : 0];
         var prompt = score ? new CombatChoiceFeatures(route.Simulator, route.Player, spec, options, row) : default;
+        using var routedBatch = new CombatChoiceGuidance.Batch(
+            score && route.Scorer == CombatChoiceGuidance.Bias ? takeCount : 0);
         foreach (var selection in orderedRetained)
         {
             var tokens = ToTokensWithReuse(selection, spec.Options, spec.SourceCards, title, tokensByCard);
@@ -447,10 +449,16 @@ internal static partial class CardChoiceSupport
             else if (score)
             {
                 prompt.Read(selection, out _, out _);
-                route.Routed![tokens] = route.Scorer!(row);
+                if (routedBatch.Enabled) routedBatch.Add(choices.Count, row);
+                else route.Routed![tokens] = route.Scorer!(row);
             }
             choices.Add(new PlanCardChoice(spec.Effect, spec.SourcePile, tokens, ContextId: spec.ContextId));
             if (choices.Count == takeCount) break;
+        }
+        if (routedBatch.Enabled)
+        {
+            var predictions = routedBatch.Score(choices.Count);
+            for (int i = 0; i < choices.Count; i++) route.Routed![choices[i].Cards] = predictions[i];
         }
         return choices;
     }
@@ -1040,7 +1048,8 @@ internal static partial class CardChoiceSupport
         if (options.Count == 0)
             return null;
         simulator.History.CardsSelected(options);
-        simulator.History.RecordRisk(PredictionRiskReason.UnresolvedPlayerChoice);
+        // This is the sampled panel, not an unresolved choice. The execution
+        // cursor still suspends until a matching selection is applied.
         string contextId = $"seeker:{simulator.Rng.CombatCardSelection.Counter()}:" +
             string.Join(',', options.Select(card =>
                 $"{card.Preview.Id.Entry}+{card.Preview.CurrentUpgradeLevel}"));

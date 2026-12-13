@@ -35,7 +35,13 @@ internal sealed class TeamActionJournal : IDisposable
     private void LifeChanged(Creature member) => MarkDirty();
     private void Ready(Player player, bool undoable) => MarkDirty();
     private void Unready(Player player) => MarkDirty();
-    private void Choice(Player player, uint id, NetPlayerChoiceResult result) => MarkDirty();
+    private void Choice(Player player, uint id, NetPlayerChoiceResult result)
+    {
+        MarkDirty();
+        if (TeamPendingDecision.Consume(_combat, player, id) is not { } reply) return;
+        _history[Position % _history.Length] = new(reply, null, _combat.RoundNumber);
+        Position++;
+    }
 
     internal void AdvanceTime(double delta)
     {
@@ -63,6 +69,8 @@ internal sealed class TeamActionJournal : IDisposable
 
     internal bool VerifyBeforeSubmit(TeamDecisionRoot expected, long position)
     {
+        if (expected.Pending != null)
+            return position == Position && TeamPendingDecision.Verify(_combat, expected);
         var actual = TeamDecisionRoot.Capture(_combat, captureBranch: false);
         if (position == Position && !HasPending && actual.Boundary == null &&
             actual.BattleId == expected.BattleId && actual.Fingerprint == expected.Fingerprint) return true;
@@ -148,6 +156,8 @@ internal sealed class TeamActionJournal : IDisposable
                 return;
         }
 
+        if (!HasPending) TeamPendingDecision.Before(_combat, input);
+        else TeamPendingDecision.Clear();
         _pending.Add(action, new(input, physicalCard, _combat.RoundNumber, generatedCardKey));
         action.BeforeCancelled += Discard;
         action.AfterFinished += Finished;

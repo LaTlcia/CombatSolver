@@ -77,6 +77,7 @@ internal sealed record SolverSettingsData
     public bool SolverDisabled { get; init; }
     public bool AutomaticCalculationEnabled { get; init; } = true;
     public bool AutoEnableFullAuto { get; init; }
+    public bool QuickThinking { get; init; } = true;
     // Legacy settings may contain true. Local builds always report the effective setting.
     public bool OnlineStatisticsEnabled { get => SolverSettings.OnlineFeaturesEnabled; init { } }
     public bool StopFullAutoOnCombatEnd { get; init; }
@@ -165,6 +166,7 @@ internal sealed record SolverSettingsSnapshot(
     SolverDeploymentFastMode DeploymentFastMode,
     double DeploymentInterActionDelaySeconds)
 {
+    public bool QuickThinking { get; init; } = true;
     public bool StopAtAcceptableBattleHpLoss { get; init; } = true;
     public bool RelicStrategyEnabled { get; init; }
     public RelicCounterRule[] RelicCounterRules { get; init; } = [];
@@ -354,6 +356,7 @@ internal static class SolverSettings
             data.DeploymentFastMode,
             data.DeploymentInterActionDelaySeconds ?? 0d)
         {
+            QuickThinking = data.QuickThinking,
             GrowthBudgets = data.GrowthBudgets,
             HopperRecoveryHpAllowance = data.HopperRecoveryHpAllowance,
             RelicStrategyEnabled = data.RelicStrategyEnabled,

@@ -4,6 +4,13 @@ namespace CombatSolver;
 // A collective End binds to the first actor, with its tokens carried by the final actor.
 internal sealed class TeamChoiceTokens(string fingerprint)
 {
+    internal string? SettledPrompt { get; private set; }
+    internal void RecordPrompt(TeamNativePotionBranch branch)
+    {
+        Record(0, branch, end: false);
+        SettledPrompt = branch.PlayDigest();
+    }
+
     private Dictionary<int, PlanCardChoice[]>? _plans;
     private IReadOnlyList<TeamAction>? _actions;
 

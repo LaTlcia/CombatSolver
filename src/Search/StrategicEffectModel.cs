@@ -162,24 +162,26 @@ internal readonly record struct StrategicEffectContext(
             | StrategicEffectRequirements.DebuffApplications
             | StrategicEffectRequirements.StatusDrawTriggers
             | StrategicEffectRequirements.AttackHits;
-        bool needsRemainingTurns = requirements.HasFlag(StrategicEffectRequirements.RemainingTurns)
+        // Avoid boxing these flags while the short-search JIT is still at tier 0.
+        bool Needs(StrategicEffectRequirements flag) => (requirements & flag) == flag;
+        bool needsRemainingTurns = Needs(StrategicEffectRequirements.RemainingTurns)
             || (requirements & reachablePlayRequirements) != 0;
-        bool needsAllCardValues = requirements.HasFlag(StrategicEffectRequirements.AverageCardValue)
-            || requirements.HasFlag(StrategicEffectRequirements.BestCardValue);
+        bool needsAllCardValues = Needs(StrategicEffectRequirements.AverageCardValue)
+            || Needs(StrategicEffectRequirements.BestCardValue);
         bool needsAttackValues = needsRemainingTurns
-            || requirements.HasFlag(StrategicEffectRequirements.AverageAttackValue);
-        bool needsAttackCount = requirements.HasFlag(StrategicEffectRequirements.AttackPlays)
-            || requirements.HasFlag(StrategicEffectRequirements.AverageAttackValue);
-        bool needsSkillCount = requirements.HasFlag(StrategicEffectRequirements.SkillPlays);
-        bool needsBlockSkillCount = requirements.HasFlag(StrategicEffectRequirements.BlockSkillPlays);
-        bool needsPowerCount = requirements.HasFlag(StrategicEffectRequirements.PowerPlays);
-        bool needsExhaustCount = requirements.HasFlag(StrategicEffectRequirements.ExhaustPlays);
-        bool needsShivCount = requirements.HasFlag(StrategicEffectRequirements.ShivPlays)
-            || requirements.HasFlag(StrategicEffectRequirements.AttackHits);
-        bool needsDebuffCount = requirements.HasFlag(StrategicEffectRequirements.DebuffApplications);
-        bool needsStatusCount = requirements.HasFlag(StrategicEffectRequirements.StatusDrawTriggers);
-        bool needsSkillEnergy = requirements.HasFlag(StrategicEffectRequirements.SkillEnergySpend);
-        bool needsPowerEnergy = requirements.HasFlag(StrategicEffectRequirements.PowerEnergySpend);
+            || Needs(StrategicEffectRequirements.AverageAttackValue);
+        bool needsAttackCount = Needs(StrategicEffectRequirements.AttackPlays)
+            || Needs(StrategicEffectRequirements.AverageAttackValue);
+        bool needsSkillCount = Needs(StrategicEffectRequirements.SkillPlays);
+        bool needsBlockSkillCount = Needs(StrategicEffectRequirements.BlockSkillPlays);
+        bool needsPowerCount = Needs(StrategicEffectRequirements.PowerPlays);
+        bool needsExhaustCount = Needs(StrategicEffectRequirements.ExhaustPlays);
+        bool needsShivCount = Needs(StrategicEffectRequirements.ShivPlays)
+            || Needs(StrategicEffectRequirements.AttackHits);
+        bool needsDebuffCount = Needs(StrategicEffectRequirements.DebuffApplications);
+        bool needsStatusCount = Needs(StrategicEffectRequirements.StatusDrawTriggers);
+        bool needsSkillEnergy = Needs(StrategicEffectRequirements.SkillEnergySpend);
+        bool needsPowerEnergy = Needs(StrategicEffectRequirements.PowerEnergySpend);
 
         int attackCount = 0;
         int attackHitCount = 0;
@@ -243,7 +245,7 @@ internal readonly record struct StrategicEffectContext(
                 case CardType.Attack:
                     if (needsAttackCount)
                         attackCount++;
-                    if (requirements.HasFlag(StrategicEffectRequirements.AttackHits)
+                    if (Needs(StrategicEffectRequirements.AttackHits)
                         && !card.Tags.Contains(CardTag.OstyAttack) && !card.Tags.Contains(CardTag.Shiv))
                         attackHitCount += card.GetType().Assembly == typeof(CardModel).Assembly
                             ? CardMechanismFacts.AttackHits(card.Id.Entry,
@@ -322,26 +324,26 @@ internal readonly record struct StrategicEffectContext(
                 ? 0
                 : Math.Min(deckSize * 2, remainingTurns * cardsPerTurn);
         }
-        int attackPlays = requirements.HasFlag(StrategicEffectRequirements.AttackPlays)
+        int attackPlays = Needs(StrategicEffectRequirements.AttackPlays)
             ? ReachablePlays(attackCount, deckSize, reachableCards)
             : 0;
-        int skillPlays = requirements.HasFlag(StrategicEffectRequirements.SkillPlays)
+        int skillPlays = Needs(StrategicEffectRequirements.SkillPlays)
             ? ReachablePlays(skillCount, deckSize, reachableCards)
             : 0;
-        int blockSkillPlays = requirements.HasFlag(StrategicEffectRequirements.BlockSkillPlays)
+        int blockSkillPlays = Needs(StrategicEffectRequirements.BlockSkillPlays)
             ? ReachablePlays(blockSkillCount, deckSize, reachableCards)
             : 0;
-        int powerPlays = requirements.HasFlag(StrategicEffectRequirements.PowerPlays)
+        int powerPlays = Needs(StrategicEffectRequirements.PowerPlays)
             ? Math.Min(powerCount, reachableCards)
             : 0;
-        int exhaustPlays = requirements.HasFlag(StrategicEffectRequirements.ExhaustPlays)
+        int exhaustPlays = Needs(StrategicEffectRequirements.ExhaustPlays)
             ? Math.Min(exhaustCount, reachableCards)
             : 0;
-        int shivPlays = requirements.HasFlag(StrategicEffectRequirements.ShivPlays)
+        int shivPlays = Needs(StrategicEffectRequirements.ShivPlays)
             ? CardMechanismFacts.EstimatedShivPlays(shivCount, generatedShivCount, shivGeneratorCount, deckSize, reachableCards,
                 reusableShivCount, singleUseGeneratedShivs, singleUseShivGenerators)
             : 0;
-        int debuffApplications = requirements.HasFlag(StrategicEffectRequirements.DebuffApplications)
+        int debuffApplications = Needs(StrategicEffectRequirements.DebuffApplications)
             ? ReachablePlays(debuffCount, deckSize, reachableCards)
             : 0;
         return new StrategicEffectContext(
@@ -359,20 +361,20 @@ internal readonly record struct StrategicEffectContext(
             debuffApplications,
             skillEnergy,
             powerEnergy,
-            requirements.HasFlag(StrategicEffectRequirements.AverageCardValue)
+            Needs(StrategicEffectRequirements.AverageCardValue)
                 ? Math.Max(1, totalCardValue / deckSize)
                 : 1,
-            requirements.HasFlag(StrategicEffectRequirements.BestCardValue)
+            Needs(StrategicEffectRequirements.BestCardValue)
                 ? Math.Max(1, bestCardValue)
                 : 1,
-            requirements.HasFlag(StrategicEffectRequirements.AverageAttackValue) && attackCount > 0
+            Needs(StrategicEffectRequirements.AverageAttackValue) && attackCount > 0
                 ? Math.Max(1, totalAttackValue / attackCount)
                 : 0,
-            requirements.HasFlag(StrategicEffectRequirements.StatusDrawTriggers)
+            Needs(StrategicEffectRequirements.StatusDrawTriggers)
                 ? Math.Min(remainingTurns, ReachablePlays(statusCount, deckSize, reachableCards))
                 : 0)
         {
-            AttackHits = requirements.HasFlag(StrategicEffectRequirements.AttackHits)
+            AttackHits = Needs(StrategicEffectRequirements.AttackHits)
                 ? CardMechanismFacts.EstimatedAttackHits(attackHitCount, shivCount, generatedShivCount,
                     shivGeneratorCount, deckSize, reachableCards, reusableShivCount,
                     singleUseGeneratedShivs, singleUseShivGenerators) : null,

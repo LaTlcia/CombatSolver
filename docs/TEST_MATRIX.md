@@ -1,15 +1,15 @@
 # CombatSolver 测试入口
 
 ## v0.115.0 · 按机制选择用例
-
 - [胜负徽章、关键词补丁和读档](testing/combat-verdict.md#胜负徽章与读档)覆盖模拟胜路与 API 的区别、原生复核失败分类和下一战。RitsuLib 0.6.19 和 0.6.21 的治疗证明与残局证明、0.6.21 的只读查询补丁分别按[适配范围](ADAPTATION_VERIFICATION.md)核对。
-- 单人离线合同使用 `OFFLINE_HARNESS_COMBAT_CONTRACT=1`、`--milestone M1` 和 `FUZZY_WURM_CRAWLER_WEAK`。储君运行 `ORBIT-CAPTURED-ROOT`、`NATIVE-HEALING-CALLBACK-BOUNDARY`、`NATIVE-HEALING-CAPABILITY-BOUNDARY`。铁甲战士加载真实 BaseLib 与 RitsuLib 克隆补丁，运行 `MODEL-CLONE-CONCURRENCY`、`MIRRORED-HOOK-FILTER`、`SOLO-LANE-QUOTAS`、`SMART-POTION-CONSERVATION`、`SOLO-RUNTIME-DIAGNOSTICS`（轮换上限、前缀回执、取消计数、进度、治疗补丁和精修）、`SOLO-POLICY-WIDENING`（先验、分层采样、弃牌、延迟伤害、药水 4/8/全量拓宽、强制使用与禁药重放）、`CHOICE-COMBINATION-CONTRACT`（完整选牌对照）、`SOLO-ILS-JOINT`（限时增益的有效出牌次数、消耗计数过线、条件格挡、击晕阈值的特征方向、联合扰动、失败前沿与省药）、`ILS-OPENING-MACROS`（T2–T5 分层、三席过牌保护、已释放前缀的单次接力、独立续搜和账本拒绝）与 `SOLO-TURN-CACHE`（置换、碰撞与淘汰）。三场留出战斗的夹具名、跑局种子、两个检查点和实战根指纹同时受采集端与训练端拒绝锁保护。六路对照逐档核对转移和分配，每条胜路另跑原生逐回合续用与独立进程终审。
-- [多人选牌与并行](testing/combat-verdict.md#团队建根选牌与降损)检查嵌套选择、共享随机数、独立降损重启、预算分配和双 Worker 复用。[多阶段首领与直接致死](testing/combat-verdict.md#多人首领与直接致死)逐席核对复活时点和战损。
-- [并行与硬件日志](performance/ils-workers.md#怎样读跑分和日志)区分进程内各路和跨进程计数。[设备自检](../src/Runtime/Acceleration/PressureDeviceSession.cs)用 65 项检查尾批越界。[跑分](../src/Runtime/Acceleration/HardwareAcceleration.cs)对 512 与 2,048 项各预热一次，取五次中位数。压力分与标量逐项相等，价值网络 GPU 输出必须有限且绝对误差不超过 `1e-4`。离线宿主 `--check-value-compute` 输出 65、512、2,048 行输入和基准结果，SwiftShader 与物理 Metal 直接绑定、参数缓冲绑定均须检查两套内核和尾部哨兵。
+- 单人离线合同使用 `OFFLINE_HARNESS_COMBAT_CONTRACT=1`、`--milestone M1` 和 `FUZZY_WURM_CRAWLER_WEAK`。储君运行 `ORBIT-CAPTURED-ROOT`、`NATIVE-HEALING-CALLBACK-BOUNDARY`、`NATIVE-HEALING-CAPABILITY-BOUNDARY`。铁甲战士加载真实 BaseLib 与 RitsuLib 克隆补丁，运行 `MODEL-CLONE-CONCURRENCY`、`MIRRORED-HOOK-FILTER`、`SOLO-LANE-QUOTAS`、`SMART-POTION-CONSERVATION`、`SOLO-RUNTIME-DIAGNOSTICS`（轮换上限、前缀回执、取消计数、进度、治疗补丁、精修、快速思考默认值、未来成本、共享时限和迟到统计）、`SOLO-POLICY-WIDENING`（先验、分层采样、弃牌、延迟伤害、药水 4/8/全量拓宽、强制使用与禁药重放）、`CHOICE-COMBINATION-CONTRACT`（完整选牌对照）、`SOLO-ILS-JOINT`（限时增益的有效出牌次数、消耗计数过线、条件格挡、击晕阈值的特征方向、联合扰动、失败前沿与省药）、`ILS-OPENING-MACROS`（T2–T5 分层、三席过牌保护、挂起选牌私有池全量且单次领取、已释放前缀的单次接力、独立续搜和账本拒绝）与 `SOLO-TURN-CACHE`（置换、碰撞与淘汰）。四场留出战斗的夹具名、跑局种子、两个检查点和实战根指纹同时受采集端与训练端拒绝锁保护。六路对照逐档核对转移和分配，每条胜路另跑原生逐回合续用与独立进程终审。
+- [多人选牌与并行](testing/combat-verdict.md#团队建根选牌与降损)检查嵌套选择、共享随机数、独立降损重启、预算分配和双 Worker 复用。[多阶段首领与直接致死](testing/combat-verdict.md#多人首领与直接致死)逐席核对复活时点和战损。 准备阶段选择在原生发牌前和选牌框已打开时分别展开同一冻结输入，对照每张牌的目标和选项。缓存命中仍须逐回合原生核验，错误生命、可打牌集合、缺失或错位事件必须在 Worker 建根前拒绝。
+- [并行与硬件日志](performance/ils-workers.md#怎样读跑分和日志)区分进程内各路和跨进程计数。[设备自检](../src/Runtime/Acceleration/PressureDeviceSession.cs)用 65 项检查尾批越界。[跑分](../src/Runtime/Acceleration/HardwareAcceleration.cs)对压力和价值的 512 项、动作和选牌的 1,024 项及各自的 2,048 项各预热一次，取五次中位数。压力分与标量逐项相等，三套双隐藏层网络的 GPU 输出必须有限且绝对误差不超过 `1e-4`。离线宿主 `--check-value-compute` 输出非整批、起测规模与大批的输入和基准结果，SwiftShader 与物理 Metal 直接绑定、参数缓冲绑定均须检查四种任务、共享父投影、不同父节点合批与尾部哨兵。开局样本按挂起提示验收，所有留出夹具须被采样器与训练器同时拒绝。
+- `SHOW-OFF-GROWTH` 用愚者检查箭的命中、击杀和回合结束。用 `ILS-OPENING-MACROS`、`SOLO-TURN-CACHE` 和 `SOLO-ILS-JOINT` 检查开局、精修、续搜与分支隔离。精修合同覆盖末段切点去重、已用药前缀的增量药价、换时机时的槽位匹配和原后缀重放。`SOLO-POLICY-WIDENING` 比较教师与搜索端的 32 维输入、SIMD 读写边界和唯一毒源排序。离线训练按种子切分，只有同一提示、行动与目标下胜负不同或胜局战略代价不同的回答才参与成对准确率。按战斗根配对抽样估计区间。
+- 多人 `TEAM-POTION-JOINT-TACTICS` 检查少于六项时跳过动作先验、恢复宽手牌排序、目标席临时增益、联合扰动与独立续搜。`TEAM-POTION-JOINT-AUTO-END` 验证恢复选牌后的自动结束只作用于对应席。`TEAM-POTION-JOINT-CHOICE-CACHE` 对照多选 4、8、全量三档与完整重放，核对挂起药水和直接结算、错席、乱序、v4 降级拒绝和 v5 续接。`TEAM-POTION-JOINT-AUTOMATION-INBOX` 检查等待期间的选取与回执。`TEAM-POTION-JOINT-STRENGTH-ORDER` 检查药水与出牌顺序。
 - 联机分享从 `STEAM-HOST-CONNECTION-SCOPE` 及[双端排查](troubleshooting.md#steam-房间能出牌但分享路线失败)开始。0.51.13 双客户端分别执行本机与采纳路线，走完 9 步后均获胜，额外整场搜索 0 次。重复动作行由 `UI-TEAM-ROUTE-LOOPS` 单独覆盖。
 
 ## 0.51.12 · 智能药水与草蜢
-
 [智能药水、草蜢夺牌与局外设置](testing/combat-verdict.md#05112-的验证条件)包含同根放跑与夺回的战损对照。单人智能用药还需比较终局代价、跨回合早停与省药重搜。
 
 ## 0.51.11 · 判定、出口与营火

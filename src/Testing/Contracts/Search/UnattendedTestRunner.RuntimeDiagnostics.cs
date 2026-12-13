@@ -14,6 +14,7 @@ internal sealed partial class UnattendedTestRunner
     // after the live primary has completed at least one simulated transition.
     private async Task AssertRuntimeDiagnosticsAsync(CombatState combat)
     {
+        AssertQuickThinking();
         AssertRefinementDelays();
         AssertHealPatchDescription();
         AssertTacticalDispatch();
@@ -84,7 +85,7 @@ internal sealed partial class UnattendedTestRunner
 
                 // Two real, non-optimal wins from the same root. Advance only
                 // the coordinator clock, never sleep or run a 600 s search.
-                var options = policy with { HopperRecoveryHpAllowance = 3,
+                var options = policy with { HopperRecoveryHpAllowance = 3, QuickThinking = true,
                     Profile = policy.Profile with { MaxExpandedNodes = 1000 }, BudgetOverrideMilliseconds = 600_000 };
                 SolverResult Win(PlanAction[] actions) => new CombatBeamSolver(root, names, damage, options,
                     searchProfile: options.Profile, fixedPrefixActions: actions).Solve();
@@ -114,7 +115,8 @@ internal sealed partial class UnattendedTestRunner
         var progress = new WorkerPortfolio.PortfolioProgress(root, policy, stop, interaction.TakeoverToken,
             updates.Add, Stopwatch.GetTimestamp());
         var lane = new WorkerPortfolio.LocalLane(new SearchLaneBudget(1000, 2, 500, solo: true)[1]) { Expanded = 5 };
-        var trace = new WorkerTrace();
+        var closeRace = new WorkerActivity("receipt-close");
+        var trace = closeRace.Request();
         progress.Local.Add(lane);
         progress.Children.Add(trace);
         trace.Report(7, 23, false);
@@ -136,7 +138,11 @@ internal sealed partial class UnattendedTestRunner
         progress.Tick(101_000);
         var won = updates[^1];
         progress.SealChildren(11);
+        var receipt = trace.CloseAccounting();
         trace.Report(21, 56, true); // after the process receipt was closed
+        if (receipt != trace.CloseAccounting() || closeRace.Snapshot().Children.Single() is not
+                { Nodes: 11, Transitions: 38, Final: false } || !trace.Read().Final)
+            throw new InvalidOperationException("A draining child rewrote the portfolio totals.");
         lane.Expanded = 15;
         progress.Tick(101_100);
         var beat = updates[^1];
@@ -172,6 +178,7 @@ internal sealed partial class UnattendedTestRunner
             throw new InvalidOperationException("A win before primary completion consumed the improvement window.");
         early.Tick(54_500);
         if (!done.IsCancellationRequested) throw new InvalidOperationException("Primary completion did not start patience.");
+        AssertDeepProgress(root, policy, first, better);
     }
 
     private static void AssertTacticalDispatch()

@@ -1,4 +1,5 @@
 using CombatSolver.Engine.InCombat.Mirrors.Hooks.Damage;
+using CombatSolver.Engine.InCombat.Simulation;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models.Powers;
@@ -8,6 +9,16 @@ namespace CombatSolver;
 
 internal static partial class CardChoiceSupport
 {
+    internal static bool HasDamageDraw(CombatPredictionSimulator sim, SimulatedCombatState combat, Player player)
+    {
+        var relics = combat.RelicsOf(player);
+        for (int i = 0; i < relics.Count; i++)
+            if (relics[i] is CentennialPuzzle { IsMelted: false } item &&
+                !sim.StateStore.Peek(item, static relic => new CentennialPuzzlePredictionState(relic)).UsedThisCombat)
+                return true;
+        return false;
+    }
+
     // Use the already simulated pass sibling to discover restrictions at next turn's
     // hand draw. During the enemy side a damage-triggered draw can precede them.
     // Cache the hint while the simulator is still owned by this expansion.
@@ -24,18 +35,9 @@ internal static partial class CardChoiceSupport
 
             restricted ??= NextDrawRestricted();
             var combat = (SimulatedCombatState)simulator.State.CombatState;
-            bool drawBeforeHand = false;
-            if (child.Snapshot.ProjectedPlayerHp < child.Snapshot.PlayerHp && child.Snapshot.ProjectedPlayerHp > 0
-                && combat.GetAmount<NoDrawPower>(player.Creature) <= 0)
-            {
-                foreach (var relic in combat.RelicsOf(player))
-                    if (relic is CentennialPuzzle { IsMelted: false } puzzle && !simulator.StateStore
-                            .Peek(puzzle, static item => new CentennialPuzzlePredictionState(item)).UsedThisCombat)
-                    {
-                        drawBeforeHand = true;
-                        break;
-                    }
-            }
+            bool drawBeforeHand = child.Snapshot.ProjectedPlayerHp < child.Snapshot.PlayerHp &&
+                child.Snapshot.ProjectedPlayerHp > 0 && combat.GetAmount<NoDrawPower>(player.Creature) <= 0 &&
+                HasDamageDraw(simulator, combat, player);
 
             var card = top.Preview;
             double value = CardValue(card) + (card.Type == CardType.Power ? 7 : 0)

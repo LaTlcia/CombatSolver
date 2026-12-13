@@ -28,13 +28,16 @@ internal sealed partial class CombatBeamSolver
                 _lastImprovement = transitions;
             }
             var lane = source.LocalLane;
-            if (lane != null && lane.Index == pool.Producer && lane.LaneCount > 2 && restarts == 0) return;
+            if (!pool.PrivateSetup && lane != null && lane.Index == pool.Producer && lane.LaneCount > 2 && restarts == 0) return;
             bool worker = options.TacticalPreference.HasValue;
             int budget = solver._profile.SoftTimeBudgetMilliseconds;
             bool urgent = pool.Pressure && lane?.Index == 1 && _round == 0;
             int quiet = _best != null ? 24_576 : urgent ? 1024 : worker ? 8192 : 12_288;
             if (transitions - _lastImprovement < quiet || stop()) return;
             _nextCheck = transitions + 1024;
+            // Ordinary wins get their own damage-turn repair. A second solver
+            // is for stalled rescue or a demonstrated phase/pressure window.
+            if (_best != null && !pool.Pressure) return;
             if (_best != null && !IlsJointTrack.ExpensiveWin(entry, _best, solver.VictoryValue(_best))) return;
             int remaining = budget - (int)clock.ElapsedMilliseconds;
             // Once a win exists, keep the bulk of this lane for preserving
@@ -105,8 +108,10 @@ internal sealed partial class CombatBeamSolver
                 ActionBudget = (int)Math.Min(int.MaxValue, _simulatedActionWork!.Total + 30_000)
             }
         };
-        nested = new(root.ForkForLane(), displayNames, battleDamage, childPolicy, cancellationToken,
-            searchProfile: profile, fixedPrefixActions: receipt.Actions, resetFixedPrefixSchedulingBaseline: true);
+        // Synchronous child on this lane: Replay still forks a fresh simulator
+        // from the immutable lane root. A second admission fork buys no isolation.
+        nested = new(root, displayNames, battleDamage, childPolicy, cancellationToken,
+            searchProfile: profile, fixedPrefixActions: receipt.Actions, resetFixedPrefixSchedulingBaseline: true) { RequiredSetup = _focusedSetup };
         try { return nested.Solve(); }
         finally
         {

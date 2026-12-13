@@ -86,6 +86,8 @@ internal static partial class WorkerPortfolio
             interaction.OfferPreviousVictory(forecast, root, policy);
             if (interaction.Progress is { } update) progress?.Invoke(update);
         }
+        if (policy.ForegroundWindow is { Quick: false } clock)
+            policy = policy with { BudgetOverrideMilliseconds = Math.Max(1, clock.RemainingBudget(clock.ElapsedMs)) };
         return SolveAllocated(template, childCount, root, names, damage, policy, lease.Token, progress, gc);
     }
 
@@ -148,7 +150,7 @@ internal static partial class WorkerPortfolio
             int pending = 0;
             foreach (var lane in lanes)
             {
-                var sample = lane.Trace.Read();
+                var sample = lane.Trace.CloseAccounting();
                 childExpanded += sample.Nodes;
                 if (!sample.Final)
                 {
@@ -230,8 +232,12 @@ internal static partial class WorkerPortfolio
             bool warmOnly = remaining <= MinimumWorkerWindowMs;
             if (warmOnly && !CanStartWorkers(remaining)) return;
             var pool = root.StartTurnNumber == 1 && !policy.IncludeTurnSetup ? policy.LocalLane?.OpeningPool : null;
+            // A pending prompt is already a complete worker root. No settled
+            // prefix producer exists to wait for until that choice is made.
+            bool ready = pool?.Peek(OpeningFamily.Cycle) != null ||
+                         policy.IncludeTurnSetup && WarmWorkerPool.IdleCount > 0;
             if (!HasWorkerWindow(remaining, (long)Elapsed().TotalMilliseconds, primaryFinished, hasVictory, provedOptimal,
-                    refining, warmOnly, policy.LocalLane != null, pool?.Peek(OpeningFamily.Cycle) != null)) return;
+                    refining, warmOnly, policy.LocalLane != null, ready)) return;
             if (dispatched == 0)
             {
                 int unspent = totalNodes - consumed;
@@ -373,6 +379,7 @@ internal static partial class WorkerPortfolio
                 // A replay can spend its last millisecond in a non-interruptible model call.
                 token.ThrowIfCancellationRequested();
                 if (ProvenOptimal(bestChild) || Remaining() <= 0 || auxiliaryToken.IsCancellationRequested) return;
+                if (policy.IncludeTurnSetup) policy.VictoryExits?.KeepOpening(checkedRoute);
                 if (bestChild != null)
                 {
                     checkedRoute = SolverResult.SelectVictory(checkedRoute, bestChild);
@@ -429,16 +436,35 @@ internal static partial class WorkerPortfolio
         return ReplayPlan(root, names, damage, policy, previous, suffix, null, true, token);
     }
 
+    internal static SolverResult VerifyBridgedVictory(CombatRootSnapshot root, SolverDisplayNames names,
+        BattleDamageSnapshot damage, SearchPolicySnapshot policy, SolverResult play, CombatBeamSolver.SetupReceipt setup,
+        CancellationToken token)
+    {
+        SolverResult Replay(SolverResult proposal)
+        {
+            if (!policy.IncludeTurnSetup || proposal.StartTurnNumber != root.StartTurnNumber ||
+                proposal.ComparisonRootState != setup.Play.StateText || proposal.TurnSetupChoices.Count != 0 ||
+                proposal.TurnSetupPlayState != null || proposal.CompleteVictoryCost is not { } cost ||
+                proposal.HopperRecoveryHpAllowance != policy.HopperRecoveryHpAllowance ||
+                proposal.BestNode.ActionCount != proposal.BestNode.Actions.Count)
+                throw new InvalidDataException("Cached Play plan has no matching setup receipt.");
+            return ReplayPlan(root, names, damage, policy, proposal, proposal.BestNode.Actions, cost, false, token, setup);
+        }
+        var result = Replay(play);
+        return policy.HopperRecoveryHpAllowance.HasValue && play.HopperAlternative is { } other
+            ? result.MergeHopperEvidence(Replay(other)) : result;
+    }
+
     private static SolverResult ReplayPlan(CombatRootSnapshot root, SolverDisplayNames names, BattleDamageSnapshot damage,
         SearchPolicySnapshot policy, SolverResult proposal, IReadOnlyList<PlanAction> actions, WinCost? claimed, bool continuation,
-        CancellationToken token)
+        CancellationToken token, CombatBeamSolver.SetupReceipt? setup = null)
     {
         // Materialize all annotations, snapshots and continuation stamps locally. The fixed
         // prefix verifier admits only a complete, legal victory; it cannot search for a suffix.
         var replayPolicy = policy with { Interaction = null, ReplayWork = null, RequestWorkTotals = null,
             PrimaryIncumbents = null, PrimaryIlsNodeLimit = null, LocalLane = null, VictoryExits = null, MemoryPressureSignal = new(), RouteAdoptionCancellationToken = token };
         var replay = new CombatBeamSolver(root, names, damage, replayPolicy, token, searchProfile: policy.Profile,
-            fixedPrefixActions: actions) { VerificationRoute = proposal, VerifyPlayableSuffix = continuation }.Solve();
+            fixedPrefixActions: actions) { VerificationRoute = proposal, VerifyPlayableSuffix = continuation, RequiredSetup = setup }.Solve();
         if (replay.CompleteVictoryCost is not { } observed || claimed is { } expected && observed != expected
             || observed.KillTurn != proposal.CombatEndedTurn || replay.Snapshot.PlayerHp != proposal.Snapshot.PlayerHp
             || !continuation && proposal.TerminalKey is { } key && replay.TerminalKey != key

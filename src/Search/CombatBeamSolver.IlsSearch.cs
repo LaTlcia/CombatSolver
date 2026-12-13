@@ -121,6 +121,9 @@ internal sealed partial class CombatBeamSolver
         var subroots = auxiliary && macros != null && options.ActionBudget == null &&
             (policy.LocalLane != null || options.TacticalPreference.HasValue) && _profile.SoftTimeBudgetMilliseconds >= 1000
             ? new SubRootRestart(this, playableRoots[0], options, clock, macros.Pool, policy) : null;
+        var tactics = auxiliary && macros != null && options.ActionBudget == null &&
+            options.RestartPrefix == null && _profile.SoftTimeBudgetMilliseconds >= 1000
+            ? new TacticalWalk(this, options, clock) : null;
         _run.Policy = prior;
         BeginIlsTurnCache();
         try
@@ -149,6 +152,8 @@ internal sealed partial class CombatBeamSolver
                 else FollowFixedTargets(roots[0], fight, targets, ExpandExact, ShouldStop);
                 policy.Diagnostics.Info($"[CombatSolver/Test] EXACT_ALLOCATION outcome={(_exhaustiveNoVictory ? "loss" : firstWinMs.HasValue ? "witness" : "unknown")}");
             }
+            if (tactics != null && !ShouldStop())
+                tactics.Start(playableRoots[0], ShouldStop, AdmitTactical, FinishTactical, Observe);
             while (!ShouldStop() && playableRoots.Length != 0
                 && (OpeningWarmupPending() || stalled < options.StallLimit || HasPendingTurnWork() || ContinueAfterDeath() || TryRestart()))
             {
@@ -156,6 +161,21 @@ internal sealed partial class CombatBeamSolver
                 if (subroots != null && !macros!.ProtectShortRollouts)
                 {
                     subroots.Probe(attempts, restarts, ShouldStop, Observe);
+                    if (ShouldStop()) break;
+                }
+                // Even on a tight clock the first dry witness can afford a single
+                // local cut. Leave root restarts and paid suffixes behind the gate.
+                if (tactics != null && (_zeroPotionWin ??
+                    (macros!.ProtectShortRollouts || macros.Pool.Pressure ? null : _lossFirstBest)) is { } referenceWin)
+                {
+                    tactics.Refine(referenceWin, ShouldStop, AdmitTactical, FinishTactical, Observe);
+                    if (ShouldStop()) break;
+                    // A paid win can be the only witness on a tight clock. Reprice
+                    // a shifted purchase from its own prefix instead of waiting
+                    // for the first dry line, which might never be found.
+                    if (smart && root.SearchablePotionCount > 0 && !macros!.ProtectShortRollouts &&
+                        !macros.Pool.Pressure && (_zeroPotionWin ?? _lossFirstBest) is { } witness)
+                        tactics.Trade(witness, ShouldStop, AdmitTactical, FinishTactical, Observe);
                     if (ShouldStop()) break;
                 }
                 // Audit each improved incumbent once, outside Observe so replay cannot
@@ -220,7 +240,11 @@ internal sealed partial class CombatBeamSolver
                 int visit = resourceVisits[rootSlot]++;
                 bool warmup = openingIncumbents != null && openingPass < 2;
                 OpeningFamily? openingFamily = null;
-                if (!warmup && macros != null && turnPath == null)
+                // The cycle specialist needs an uninterrupted first trajectory and
+                // its repairs. Other setup lanes can produce macro openings immediately.
+                bool protectCycle = _focusedSetup != null && options.Role == IlsRole.Rescue &&
+                    !options.TacticalPreference.HasValue && _lossFirstBest == null && restarts == 0;
+                if (!warmup && !protectCycle && macros != null && turnPath == null)
                 {
                     turnPath = macros.Take(Children, ShouldStop,
                         auxiliary && options.TacticalPreference == null ? PressureChildren : null);
@@ -557,7 +581,9 @@ internal sealed partial class CombatBeamSolver
 
         void ReportRun(string stopReason)
         {
-            string summary = $"{joint.Summary} protected_setups={protectedSetups} {macros?.Summary} {_run.TurnCache?.Summary ?? IlsTurnCacheSummary}{prior?.Summary} spend_repairs={suffixRepairs} {polish?.Summary} {failures?.Summary} {subroots?.Summary}";
+            string summary = $"{joint.Summary} protected_setups={protectedSetups} {macros?.Summary} {_run.TurnCache?.Summary ?? IlsTurnCacheSummary}{prior?.Summary} spend_repairs={suffixRepairs} {polish?.Summary} {failures?.Summary} {subroots?.Summary} {tactics?.Summary}";
+            if (_focusedSetup is { } opening)
+                summary += $" setup_focus={string.Join('+', opening.Choices.SelectMany(p => p.Cards).Select(c => c.CardId))} setup_first_win={firstWinTransitions}";
             if (_lossFirstBest is { } bestWin && policy.LocalLane != null)
             {
                 var cost = LossWinCost(bestWin);
@@ -571,6 +597,15 @@ internal sealed partial class CombatBeamSolver
                 $"survival_extensions={survivalExtensions} first_extension_attempt={firstExtensionAttempt} base_stall={options.StallLimit} survival_stall={survivalStallLimit} " +
                 $"survival_restarts={restarts} last_seed={activeSeed} stop={stopReason} {summary}");
         }
+
+        bool AdmitTactical(SearchNode parent)
+        {
+            if (beforeParent(parent, 1, completed.Count)) return true;
+            interrupted = true;
+            return false;
+        }
+
+        void FinishTactical(SearchNode parent) => afterParent(parent, 1, completed.Count);
 
         // Restricted pressure probes never populate the proof/prefix table.
         // Generation, accounting, boundary checks and final ordering stay shared.

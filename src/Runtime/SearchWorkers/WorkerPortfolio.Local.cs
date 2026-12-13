@@ -242,6 +242,7 @@ internal static partial class WorkerPortfolio
                 cancellation.ThrowIfCancellationRequested();
                 var verified = VerifyVictory(frozen, names, damage, independent, result, cancellation);
                 cancellation.ThrowIfCancellationRequested();
+                if (policy.IncludeTurnSetup) policy.VictoryExits?.KeepOpening(verified);
                 activity.Verified();
                 published = published == null ? verified : SolverResult.SelectVictory(verified, published);
                 lane.Quota.Improved(AdvanceFrontier(cost));

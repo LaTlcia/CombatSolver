@@ -24,11 +24,12 @@ internal static partial class SolverOverlay
     private sealed record TeamHudView(CombatState Combat, string? Boundary, string Status, TeamSearchResult? Result,
         ulong Sender, TeamAdviceEnvelope? Received, bool Ready, bool Searching, bool Disabled, string Language,
         TeamSearchResult? Active, TeamOfferId? Source, IReadOnlyList<TeamOfferView> Offers,
-        bool Auto, string AutoStatus, bool BetterLocal, TeamAdviceSession.ShareNotice? Share);
+        bool Auto, string AutoStatus, bool BetterLocal, TeamAdviceSession.ShareNotice? Share,
+        TeamVerifiedRoute? Displayed, bool CanPin, bool Quick, int WaitSeconds);
     private static TeamHudView? _teamView;
     private static VBoxContainer? _teamRoutes;
     private static HFlowContainer? _teamShareButtons;
-    private static Button? _teamAutoButton, _teamUseLocal;
+    private static Button? _teamAutoButton, _teamUseLocal, _teamExecuteNow;
     private static ulong[] _teamPeers = [];
 
     internal static void ShowTeamAdvice(NGame host, CombatState combat, string? boundary, string status,
@@ -38,7 +39,8 @@ internal static partial class SolverOverlay
             TeamAdviceSession.IsSearching, SolverController.SolverDisabled, LocManager.Instance.Language,
             TeamAdviceSession.ActiveResult, TeamAdviceSession.ActiveOfferId, TeamAdviceSession.PendingOffers,
             TeamAdviceSession.LocalAutoEnabled, TeamAdviceSession.LocalAutoStatus, TeamAdviceSession.BetterLocalAvailable,
-            TeamAdviceSession.LastShareNotice);
+            TeamAdviceSession.LastShareNotice, TeamAdviceSession.DisplayedSource, TeamAdviceSession.CanExecuteDisplayedLocal,
+            SolverSettings.Current.QuickThinking, TeamAdviceSession.LocalWaitSeconds);
         var previous = _teamView;
         bool samePeers = _teamPeers.SequenceEqual(peers);
         bool needsLayer = _layer == null || !GodotObject.IsInstanceValid(_layer);
@@ -95,7 +97,8 @@ internal static partial class SolverOverlay
             AddTeamRoute(routes, view.Combat, heading, active.Won, active.Terminal,
                 active.Actions.Select(a => new TeamAdviceAction(a.ActorId, a.Kind, a.ItemId,
                     a.TargetId?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "", a.Slot, a.Choices)),
-                active.Members.Select(TeamAdvicePlayerCost.FromOutcome), active.NativeExits.Any(e => TeamPotionSearch.SameRoute(active.Actions, e.Actions)));
+                active.Members.Select(TeamAdvicePlayerCost.FromOutcome), view.Displayed,
+                active.NativeExits.Any(e => TeamPotionSearch.SameRoute(active.Actions, e.Actions)));
         }
         foreach (var offer in view.Offers)
         {
@@ -113,7 +116,7 @@ internal static partial class SolverOverlay
             controls.AddChild(accept);
             controls.AddChild(reject);
             routes.AddChild(controls);
-            AddTeamRoute(routes, view.Combat, "", peer.Won, peer.Terminal, peer.Actions, peer.Costs);
+            AddTeamRoute(routes, view.Combat, "", peer.Won, peer.Terminal, peer.Actions, peer.Costs, offer.Verified);
         }
 
         _routeScroll!.Visible = routes.GetChildCount() != 0;
@@ -140,7 +143,7 @@ internal static partial class SolverOverlay
         string caption = SolverText.Get(status.Length == 0 ? "团队战斗建议" : status);
         if (status == "等待队友行动" && view.Active?.Actions.FirstOrDefault() is { } step)
             caption += " · " + SeatName(view.Combat, step.ActorId);
-        SetStatus(caption, Accent);
+        SetStatus(caption, Accent, view.WaitSeconds > 0 ? SolverText.Format($"最多再等 {view.WaitSeconds} 秒") : "");
         var evidence = view.Active ?? (view.Source == null ? view.Result : null);
         string? verdict = evidence?.Verdict switch
         {
@@ -202,6 +205,14 @@ internal static partial class SolverOverlay
             _teamAutoButton.Name = "TeamAutoToggle";
             _teamAutoButton.Pressed += () => TeamAdviceSession.SetLocalAutoPlay(!TeamAdviceSession.LocalAutoEnabled);
             _actionBar.AddTeamSharing(_teamAutoButton);
+            _teamExecuteNow = CreateButton(SolverText.Get("立即执行"), false);
+            _teamExecuteNow.Name = "TeamExecuteNow";
+            _teamExecuteNow.Pressed += () =>
+            {
+                if (_teamView is { CanPin: true, Displayed: { } shown })
+                    TeamAdviceSession.ExecuteDisplayedLocal(shown);
+            };
+            _actionBar.AddTeamSharing(_teamExecuteNow);
             _teamUseLocal = CreateButton("", false);
             _teamUseLocal.Name = "TeamUseLocalRoute";
             _teamUseLocal.Pressed += TeamAdviceSession.UseLocalRoute;
@@ -209,7 +220,11 @@ internal static partial class SolverOverlay
         }
         _teamAutoButton.Visible = true;
         _teamAutoButton.Disabled = view.Disabled || (!view.Auto && !view.Ready);
-        _teamAutoButton.Text = SolverText.Get(view.Auto ? "暂停本席自动" : "自动执行我的步骤");
+        _teamAutoButton.Text = SolverText.Get(view.Auto ? "暂停本席自动" : "自动执行我的步骤")
+            + " · " + SolverText.Get(view.Quick ? "快速思考" : "深度思考");
+        _teamExecuteNow!.Visible = !view.Quick && view.CanPin && view.Displayed?.Result.Actions.Length > 0;
+        _teamExecuteNow.Disabled = view.Disabled || !view.Ready;
+        _teamExecuteNow.Text = SolverText.Get("立即执行");
         bool newerLocal = view.BetterLocal;
         _teamUseLocal!.Text = SolverText.Get(newerLocal ? "采用本机更优路线" : "使用本机路线");
         _teamUseLocal.Visible = view.Source != null || newerLocal;
@@ -255,6 +270,7 @@ internal static partial class SolverOverlay
         foreach (var child in _teamRoutes.GetChildren()) { _teamRoutes.RemoveChild(child); child.QueueFree(); }
         if (_teamShareButtons != null) _teamShareButtons.Visible = false;
         if (_teamAutoButton != null) _teamAutoButton.Visible = false;
+        if (_teamExecuteNow != null) _teamExecuteNow.Visible = false;
         if (_teamUseLocal != null) _teamUseLocal.Visible = false;
         _routeScroll!.Visible = true;
         Hide();
@@ -270,7 +286,7 @@ internal static partial class SolverOverlay
     }
 
     private static void AddTeamRoute(VBoxContainer routes, CombatState combat, string heading, bool won, bool terminal,
-        IEnumerable<TeamAdviceAction> actions, IEnumerable<TeamAdvicePlayerCost> costs, bool nativeWon = false)
+        IEnumerable<TeamAdviceAction> actions, IEnumerable<TeamAdvicePlayerCost> costs, TeamVerifiedRoute? verified, bool nativeWon = false)
     {
         routes.AddChild(CreateTextLabel((heading.Length == 0 ? "" : heading + " · ") + (won ? nativeWon ? SolverText.Get("整场胜利") : SolverText.Get("预测胜路") :
             terminal ? SolverText.Get("此路线落败") : SolverText.Get("已验证的部分路线")), SolverUiTokens.Type.Body, won ? Success : Accent));
@@ -303,14 +319,28 @@ internal static partial class SolverOverlay
         {
             bool end = action.Kind is "End" or "EndTurn";
             if (previousEnd && !end) Flush();
-            group.Add(TeamActionPill(combat, action));
+            var plans = action.Kind == "Choice" && verified != null
+                ? verified.Result.PreparedChoices?.Read(verified.Root, verified.Result.Actions, first - 1 + group.Count) : null;
+            group.Add(TeamActionPill(combat, action, plans));
             previousEnd = end;
         }
         Flush();
     }
 
-    private static SolverOverlayActionSnapshot TeamActionPill(CombatState combat, TeamAdviceAction action)
+    internal static SolverOverlayActionSnapshot TeamActionPill(CombatState combat, TeamAdviceAction action,
+        IReadOnlyList<PlanCardChoice>? plans)
     {
+        if (action.Kind == "Choice")
+        {
+            // Item identifies the prompt in the protocol. Only show seat and physical selections.
+            string heading = SeatName(combat, action.Actor) + " · " + SolverText.Get("选牌");
+            string selected = plans is { Count: > 0 } ? string.Join(" → ", plans.Select(plan =>
+                (plan.Chooser is { } chooser && chooser != action.Actor ? SeatName(combat, chooser) + " " : "") +
+                (plan.Cards.Count == 0 ? SolverText.Get("跳过选牌") : string.Join(", ", plan.Cards.Select(card =>
+                    SolverUiModelNames.Card(card.CardId, card.UpgradeLevel, card.Title)))))) :
+                SolverText.Format($"选择 {action.Choices?.Length ?? 0} 项");
+            return new(heading, "", selected, [], [], heading + " · " + selected, SolverOverlayActionVisualKind.Other, 0);
+        }
         bool potion = action.Kind is "Potion" or "UsePotion";
         bool end = action.Kind is "End" or "EndTurn";
         var card = end || potion ? null : ModelDb.AllCards.FirstOrDefault(c => c.Id.Entry == action.Item);

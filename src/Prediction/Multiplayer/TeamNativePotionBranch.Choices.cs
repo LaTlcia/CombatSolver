@@ -1,14 +1,31 @@
 using CombatSolver.Engine.Common;
+using CombatSolver.Engine.InCombat.Simulation;
 using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Entities.Creatures;
+using MegaCrit.Sts2.Core.Entities.Players;
 
 namespace CombatSolver;
 
+// Only stochastic search supplies a sampler. Expected replay and proof paths
+// always resolve the complete physical choices, regardless of search width.
+internal readonly record struct TeamPlay(Player Actor, Creature? Target, TeamAction Action,
+    int EnergyCost = 0, int StarCost = 0, float Prior = 0, bool Protected = false, int Order = 0);
+
+internal interface ITeamSampling
+{
+    List<TeamPlay> BeginSeat(ulong actor);
+    int Rank(TeamNativePotionBranch branch, List<TeamPlay> plays);
+    IReadOnlyList<PlanCardChoice>? Select(CombatPredictionSimulator simulator, ulong chooser,
+        CardChoiceSpec spec, SolverDisplayNames names, TeamSearchOptions options);
+}
+
 internal sealed partial class TeamNativePotionBranch
 {
-    private IReadOnlyList<PlanCardChoice> BuildChoices(CardChoiceSpec spec, Random? sampling)
+    private IReadOnlyList<PlanCardChoice> BuildChoices(CardChoiceSpec spec, Random? sampling,
+        ITeamSampling? sampler, CombatPredictionSimulator simulator, ulong owner)
     {
-        var choices = CardChoiceSupport.BuildChoices(spec, _names, _options.MaxPileChoices,
-            _options.MaxHandChoices);
+        var choices = sampler?.Select(simulator, owner, spec, _names, _options)
+            ?? CardChoiceSupport.BuildChoices(spec, _names, _options.MaxPileChoices, _options.MaxHandChoices);
         int limit = spec.SourcePile == PileType.Hand ? _options.MaxHandChoices : _options.MaxPileChoices;
         int previousLimit = spec.SourcePile == PileType.Hand ? DefaultOptions.MaxHandChoices : DefaultOptions.MaxPileChoices;
         if (!spec.IsImplicitAllSelection && limit != previousLimit && choices.Count > limit)
@@ -51,9 +68,10 @@ internal sealed partial class TeamNativePotionBranch
     // A received route may have been found with wider local candidate pools. Reconstruct
     // this group directly against the live legal options of the current frozen branch.
     private IReadOnlyList<PlanCardChoice> ChoicesFor(CardChoiceSpec spec, Random? sampling,
-        IReadOnlyList<string>? wanted, int offset, int group, ulong? chooser)
+        IReadOnlyList<string>? wanted, int offset, int group, ulong? chooser,
+        ITeamSampling? sampler, CombatPredictionSimulator simulator, ulong owner)
     {
-        if (wanted == null) return BuildChoices(spec, sampling);
+        if (wanted == null) return BuildChoices(spec, sampling, sampler, simulator, owner);
         if (offset >= wanted.Count || spec.MaxCount < spec.MinCount) return [];
         string prefix = chooser.HasValue ? FormattableString.Invariant($"@{chooser}:") : string.Empty;
         var available = CardChoiceSupport.ToTokens(spec.Options, spec.Options, spec.SourceCards, _names.Card);

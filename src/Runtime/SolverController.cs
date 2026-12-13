@@ -559,6 +559,7 @@ internal static partial class SolverController
             new SearchMemoryPressureSignal())
         {
             Interaction = interaction,
+            QuickThinking = settings.QuickThinking,
             Ils = CombatSearchCoordinator.AdaptiveIls,
 #if OFFLINE_SEARCH_EXPERIMENTS
             EarlyTurnExplorationDepth = UnattendedTestRunner.EarlyTurnExplorationDepth > 0
@@ -940,7 +941,8 @@ internal static partial class SolverController
         token.ThrowIfCancellationRequested();
         if (_combat.FullAutoEnabled
             && ReferenceEquals(_combat.LatestResult, result)
-            && IsSamePlayableTurn(state, result.StartTurnNumber))
+            && IsSamePlayableTurn(state, result.StartTurnNumber)
+            && _combat.LatestStamp == LiveCombatStamp.Capture(state))
         {
             StartFullAutoDeployment(host, state, result);
         }
@@ -1159,10 +1161,14 @@ internal static partial class SolverController
                         _combat.ReviewedWorldlinesTotal));
                 Entry.Logger.Info($"[CombatSolver/Test] SEARCH_REUSED from_turn={reused!.ReusedFromTurn} turn={reused.StartTurnNumber} validation=exact_state_text remaining_turns={reused.SearchedTurns}");
                 Entry.Logger.Info(SolverDiagnostics.DescribeResult(reused));
-                if (_combat.FullAutoEnabled)
-                    StartFullAutoDeployment(host, state, reused);
-                else if (deployWhenReady)
+                if (deployWhenReady)
                     StartDeployment(host, state, reused);
+                else if (_combat.FullAutoEnabled)
+                {
+                    if (!SolverSettings.Current.QuickThinking && !_combat.ShowcaseMode)
+                        RefineReusedTurn(host, state, battleDamage, stamp, reused);
+                    QueueFullAutoDeployment(host, state, reused);
+                }
                 else if (!_combat.RouteFrozen && !_combat.AutomaticSearchPaused && !_combat.ShowcaseMode)
                     RefineReusedTurn(host, state, battleDamage, stamp, reused);
                 return;
@@ -1569,6 +1575,7 @@ internal static partial class SolverController
         SolverDispatcher.Ensure(host);
         if (!enabled)
         {
+            CurrentCombatRefinement.CancelAutomatic();
             _combat.FullAutoEnabled = false;
             Entry.Logger.Info("[CombatSolver/Test] FULL_AUTO enabled=false reason=user");
             SolverOverlay.RefreshControls();
@@ -1629,7 +1636,15 @@ internal static partial class SolverController
         LiveCombatStamp current = LiveCombatStamp.Capture(state);
         if (_combat.LatestResult != null && _combat.LatestStamp == current)
         {
-            StartFullAutoDeployment(host, state, _combat.LatestResult);
+            // A frozen turn can have a valid preview without a refinement session.
+            // Reprice its suffix once, even when auto was enabled after the preview.
+            if (!SolverSettings.Current.QuickThinking && !_combat.ShowcaseMode &&
+                _combat.LatestResult is { ReusedFromTurn: not null } suffix && !CurrentCombatRefinement.Owns(suffix))
+            {
+                CurrentCombatRefinement.Retire();
+                RefineReusedTurn(host, state, BattleDamageTracker.Observe(state), current, suffix);
+            }
+            QueueFullAutoDeployment(host, state, _combat.LatestResult);
             return;
         }
         if (_search == null && _deployment == null)
@@ -1754,6 +1769,8 @@ internal static partial class SolverController
     {
         AssertMainThread();
         if (!IsSearching && !IsRefiningCurrentCombat) return;
+        if (CurrentCombatRefinement.Waiting)
+            _combat.FullAutoEnabled = false;
         CurrentCombatRefinement.Retire();
         if (!IsSearching)
         {
@@ -2394,6 +2411,7 @@ internal static partial class SolverController
             BeginCombat(current);
         }
         BattleDamageTracker.Observe(current);
+        CurrentCombatRefinement.TickAutomatic();
         // SL may replace the combat after TurnStarted. Reattach at the playable boundary.
         // 初始化请求独立于用户通过 Ctrl+F9 选择的可见性。
         if (SolverOverlay.InitializationPending && !IsSearching && !IsDeploying
@@ -2776,7 +2794,11 @@ internal static partial class SolverController
         if (currentTurnAdopted || search.DeployWhenReady)
             StartDeployment(host, searchedState, result);
         else if (_combat.FullAutoEnabled)
-            StartFullAutoDeployment(host, searchedState, result);
+        {
+            if (!routeAdopted && !SolverSettings.Current.QuickThinking && search.VictoryScope is { } scopeForAuto)
+                ResumeIdleRefinement(host, searchedState, searchedStamp, scopeForAuto, result);
+            QueueFullAutoDeployment(host, searchedState, result);
+        }
         else if (!routeAdopted && search.VictoryScope is { } refinementScope)
             ResumeIdleRefinement(host, searchedState, searchedStamp, refinementScope, result);
         // 录像打包放在路线显示和自动执行启动之后，打包慢或失败都不耽误路线。
@@ -2815,6 +2837,7 @@ internal static partial class SolverController
                 improved = SolverResult.SelectVictory(improved, previous);
                 if (ReferenceEquals(improved, previous)) return true;
             }
+            improved.PreviousProjectedBattleHpLost ??= _combat.LatestResult?.PreviousProjectedBattleHpLost;
             _combat.LatestResult = _combat.ContinuationSource = improved;
             RememberVictory(refinementScope, improved);
             BattleDamageTracker.RegisterPlan(searchedState, improved);
@@ -2908,6 +2931,46 @@ internal static partial class SolverController
         _combat.ContinuationSource = null;
         SolverOverlay.Show(host, $"[b]录像路线已停止[/b]\n{message}\n此临时对局不会自动重新计算。");
         Entry.Logger.Warn("[CombatSolver/Showcase] ROUTE_MISMATCH stopped=true replan=false");
+    }
+
+    internal static void RejectRetainedContinuation(SolverResult? rejected)
+    {
+        AssertMainThread();
+        if (rejected?.ReusedFromTurn == null || !ReferenceEquals(_combat.LatestResult, rejected)) return;
+        _combat.LatestResult = _combat.ContinuationSource = null;
+        _combat.LatestStamp = null;
+        PauseUnverifiedAutomatic();
+    }
+
+    internal static void PauseUnverifiedAutomatic()
+    {
+        AssertMainThread();
+        _combat.FullAutoEnabled = false;
+        CurrentCombatRefinement.CancelAutomatic();
+        SolverOverlay.ShowNoVerifiedVictory();
+        SolverOverlay.RefreshControls();
+    }
+
+    private static void QueueFullAutoDeployment(NGame host, CombatState state, SolverResult result)
+    {
+        if (_deployment != null || _search != null || !_combat.FullAutoEnabled) return;
+        var session = _combat;
+        var stamp = session.LatestStamp;
+        if (CurrentCombatRefinement.DeferAutomatic(result, () =>
+        {
+            if (!ReferenceEquals(_combat, session) || !session.FullAutoEnabled || session.AutomaticSearchPaused
+                || session.RouteFrozen || _deployment != null || _search != null || session.LatestResult is not { } selected
+                || !IsSamePlayableTurn(state, result.StartTurnNumber) || !CanSolve(state, out _)
+                || RunManager.Instance.ActionExecutor.CurrentlyRunningAction != null
+                || !RunManager.Instance.ActionExecutor.FinishedExecutingActions().IsCompletedSuccessfully
+                || session.LatestStamp != stamp || LiveCombatStamp.Capture(state) != stamp)
+            {
+                CurrentCombatRefinement.Retire();
+                return;
+            }
+            StartFullAutoDeployment(host, state, selected);
+        })) return;
+        StartFullAutoDeployment(host, state, result);
     }
 
     private static void StartFullAutoDeployment(NGame host, CombatState state, SolverResult result)

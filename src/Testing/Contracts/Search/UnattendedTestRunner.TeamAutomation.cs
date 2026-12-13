@@ -111,11 +111,19 @@ internal sealed partial class UnattendedTestRunner
                 }
                 int block = local.Creature.Block;
                 auto.SetEnabled(true);
+                auto.Tick(combat, current, cursor, null, true, true, index + 1, journal);
+                if (!auto.Enabled || auto.HasUnconfirmedSubmission || journal.Position != cursor)
+                    throw new InvalidOperationException("A waiting preview submitted an action or disabled local automation.");
                 auto.Tick(combat, current, cursor, route, false, true, index + 1, journal);
                 if (!auto.Enabled || !auto.HasUnconfirmedSubmission)
                     throw new InvalidOperationException($"Native Self card submission failed: {auto.Status}");
-                while (journal.Position == cursor) { EnsureWithinDeadline(); await NextFrameAsync(); }
+                // A delayed publication cannot replace the issued action. Turning the toggle off
+                // also leaves the receipt live until the original journal entry arrives.
+                auto.Tick(combat, current, cursor, null, true, true, index + 2, journal);
                 auto.SetEnabled(false);
+                if (journal.Position == cursor && !auto.HasUnconfirmedSubmission)
+                    throw new InvalidOperationException("A wait or toggle discarded the pending submission.");
+                while (journal.Position == cursor) { EnsureWithinDeadline(); await NextFrameAsync(); }
                 auto.Tick(combat, null, cursor, null, false, true, index + 1, journal);
                 if (!journal.Dirty || auto.HasUnconfirmedSubmission || local.Creature.Block <= block ||
                     journal.Since(cursor) is not [var settled] || settled.Action != action)
@@ -124,5 +132,6 @@ internal sealed partial class UnattendedTestRunner
         }
         finally { auto.Reset(); }
         _completedChecks.Add("TeamLocalAuto:localAndAdopted:SelfCard:ownerInPlan:nullNativeTarget:exactReceipt:wrongSeatRejected");
+        _completedChecks.Add("TeamLocalAuto:unpublishedWhileWaiting:lateGeneration:togglePreservesReceipt");
     }
 }

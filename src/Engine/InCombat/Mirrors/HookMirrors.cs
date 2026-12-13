@@ -780,9 +780,9 @@ internal static partial class HookMirrors
         var cardModel = cardSource?.Preview;
         if (cardModel?.Enchantment is { } enchantment)
         {
-            if (modifyDamageHookType.HasFlag(ModifyDamageHookType.Additive))
+            if ((modifyDamageHookType & ModifyDamageHookType.Additive) == ModifyDamageHookType.Additive)
                 damage += enchantment.EnchantDamageAdditive(damage, props);
-            if (modifyDamageHookType.HasFlag(ModifyDamageHookType.Multiplicative))
+            if ((modifyDamageHookType & ModifyDamageHookType.Multiplicative) == ModifyDamageHookType.Multiplicative)
                 damage *= enchantment.EnchantDamageMultiplicative(damage, props);
         }
 
@@ -796,7 +796,7 @@ internal static partial class HookMirrors
             CardSource = cardSource,
             CardPlay = cardPlay
         };
-        if (modifyDamageHookType.HasFlag(ModifyDamageHookType.Additive))
+        if ((modifyDamageHookType & ModifyDamageHookType.Additive) == ModifyDamageHookType.Additive)
         foreach (var listener in IterateRunHookListeners(simulator, MirroredHookMask.ModifyDamageAdditive))
         {
             context.Amount = damage;
@@ -811,7 +811,7 @@ internal static partial class HookMirrors
             }
         }
 
-        if (modifyDamageHookType.HasFlag(ModifyDamageHookType.Multiplicative))
+        if ((modifyDamageHookType & ModifyDamageHookType.Multiplicative) == ModifyDamageHookType.Multiplicative)
         foreach (var listener in IterateRunHookListeners(simulator, MirroredHookMask.ModifyDamageMultiplicative))
         {
             context.Amount = damage;
@@ -830,12 +830,12 @@ internal static partial class HookMirrors
             }
         }
 
-        if (modifyDamageHookType.HasFlag(ModifyDamageHookType.Multiplicative))
+        if ((modifyDamageHookType & ModifyDamageHookType.Multiplicative) == ModifyDamageHookType.Multiplicative)
             foreach (var listener in IterateRunHookListeners(simulator))
                 damage *= listener.ModifyDamageMultiplicativeLate(target, damage, props, dealer, cardModel, cardPlay);
 
         var cap = decimal.MaxValue;
-        if (modifyDamageHookType.HasFlag(ModifyDamageHookType.Cap))
+        if ((modifyDamageHookType & ModifyDamageHookType.Cap) == ModifyDamageHookType.Cap)
         foreach (var listener in IterateRunHookListeners(simulator, MirroredHookMask.ModifyDamageCap))
         {
             cap = Math.Min(cap, listener.ModifyDamageCap(target, props, dealer, cardModel, cardPlay));
@@ -879,7 +879,7 @@ internal static partial class HookMirrors
         };
         List<AbstractModel>? changedModifiers = null;
 
-        if (phases.HasFlag(HpLossHookPhase.BeforeOsty))
+        if ((phases & HpLossHookPhase.BeforeOsty) == HpLossHookPhase.BeforeOsty)
         {
             foreach (var listener in IterateRunHookListeners(simulator, MirroredHookMask.ModifyHpLostBeforeOsty))
             {
@@ -904,7 +904,7 @@ internal static partial class HookMirrors
             }
         }
 
-        if (phases.HasFlag(HpLossHookPhase.AfterOsty))
+        if ((phases & HpLossHookPhase.AfterOsty) == HpLossHookPhase.AfterOsty)
         {
             foreach (var listener in IterateRunHookListeners(simulator, MirroredHookMask.ModifyHpLostAfterOsty))
             {
@@ -1125,6 +1125,7 @@ internal static partial class HookMirrors
             {
                 AfterAttackMirrors.CompleteOrAbortPairedState(listener, context, completed);
             }
+            PendingArrowAttack.ReleaseDetached(context);
         }
     }
 
@@ -1154,6 +1155,7 @@ internal static partial class HookMirrors
         {
             AfterAttackMirrors.CompleteOrAbortPairedState(listener, context, completed: false);
         }
+        PendingArrowAttack.ReleaseDetached(context);
     }
 
     // Mirrors Hook.ShouldDie followed by Hook.ShouldDieLate, including first-preventer short-circuiting.

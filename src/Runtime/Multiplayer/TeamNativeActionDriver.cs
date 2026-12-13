@@ -12,6 +12,7 @@ internal sealed class TeamNativeActionDriver
 {
     private TeamNativeChoicePlayback? _choices;
     private TeamAction? _armed;
+    private TeamDecisionRoot? _prompt;
     private Player? _actor;
     private CardModel? _card;
     private PotionModel? _bottle;
@@ -37,6 +38,17 @@ internal sealed class TeamNativeActionDriver
             action.Kind == "Potion" && _bottle?.Id.Entry != action.ItemId) return "路线指定的牌或药水已改变";
 
         if (route.Actions.Length == 0 || !ReferenceEquals(action, route.Actions[0])) return "选牌路线未能核验";
+        if (action.Kind == "Choice")
+        {
+            if (verifiedRoot.Pending is not { } pending || pending.Prompt != action.ItemId ||
+                pending.Actor != action.ActorId || route.PreparedChoices?.SettledPrompt == null ||
+                TeamChoiceTokens.Head(verifiedRoot, route) is not { Count: > 0 } selected)
+                return "选牌路线未能核验";
+            _prompt = verifiedRoot;
+            _choices = new(combat, local, action, null, selected);
+            if (_actor != local && !_choices.BindVisible(verifiedRoot)) return "选牌路线未能核验";
+            return null;
+        }
         if (!verifiedRoot.MatchesInput(action, _card, _bottle,
             action.TargetId is uint target ? combat.GetCreature(target) : null))
             return "选牌路线未能核验";
@@ -48,6 +60,10 @@ internal sealed class TeamNativeActionDriver
 
     internal string? Submit(CombatState combat, Player local, TeamAction action)
     {
+        if (action.Kind == "Choice")
+            return _prompt != null && ReferenceEquals(local, LocalContext.GetMe(combat)) &&
+                ReferenceEquals(_actor, local) && ReferenceEquals(action, _armed) && local.Creature.IsAlive &&
+                _choices?.BindVisible(_prompt) == true ? null : "选牌路线未能核验";
         if (!ReferenceEquals(local, LocalContext.GetMe(combat)) || !ReferenceEquals(_actor, local) ||
             action != _armed || action.ActorId != local.NetId || !local.Creature.IsAlive ||
             local.PlayerCombatState is not { Phase: PlayerTurnPhase.Play } pcs ||
@@ -90,6 +106,7 @@ internal sealed class TeamNativeActionDriver
         _choices?.Dispose();
         _choices = null;
         _armed = null;
+        _prompt = null;
         _actor = null;
         _card = null;
         _bottle = null;

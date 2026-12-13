@@ -14,11 +14,8 @@ internal static class AimPowerMirrors
     internal static void CaptureRoot(CombatPredictionSimulator simulator, AimPower target, AimPower source)
     {
         var command = source.GetInternalData<AimPower.Data>().commandToModify;
-        _ = simulator.StateStore.GetReadOnly(target, () => new State
-        {
-            HasLatchedCommand = command is not null,
-            SourceIdentity = command?.ModelSource as CardModel
-        });
+        if (command != null)
+            simulator.StateStore.GetReadOnly(target, command, static active => new Latched(active.ModelSource as CardModel));
     }
 
     internal static void BeforeAttack(AimPower power, BeforeAttackMirrorContext c)
@@ -26,19 +23,16 @@ internal static class AimPowerMirrors
         var command = c.Command;
         if (command.Attacker != power.Owner || !command.DamageProps.IsPoweredAttack()
             || !command.DamageProps.HasFlag(ValueProp.FromArrow) || command.ModelSource is not (null or CardModel)) return;
-        var state = c.StateStore.Get<State>(power);
-        if (state.HasLatchedCommand) return;
-        state.HasLatchedCommand = true;
-        state.SourceIdentity = command.ModelSource as CardModel;
-        state.ActiveCommand = command;
-        state.StartingAmount = power.Amount;
+        if (c.StateStore.TryGetReadOnly<Latched>(power, out _)) return;
+        c.StateStore.Get(power, command, static active => new Latched(active.ModelSource as CardModel));
+        c.StateStore.Get(power, (command, power.Amount), static args => new PendingArrowAttack(args.command, args.Amount));
     }
 
     internal static decimal ModifyDamageAdditive(AimPower power, ModifyDamageMirrorContext c)
     {
         if (c.Dealer != power.Owner || !c.Props.IsPoweredAttack() || !c.Props.HasFlag(ValueProp.FromArrow)) return 0;
-        var state = c.StateStore.Get<State>(power);
-        if (state.HasLatchedCommand && c.CardSource is not null && !c.CardSource.References(state.SourceIdentity)) return 0;
+        if (c.CardSource is not null && c.StateStore.TryGetReadOnly<Latched>(power, out var latched)
+            && !c.CardSource.References(latched!.SourceIdentity)) return 0;
         return c.CardSource?.Preview is HeavyShot heavy ? heavy.ModifyAimAmount(power.Amount) : power.Amount;
     }
 
@@ -46,12 +40,10 @@ internal static class AimPowerMirrors
 
     internal static void CompleteOrAbort(AimPower power, AfterAttackMirrorContext c, bool completed)
     {
-        var state = c.StateStore.Get<State>(power);
-        if (state.ActiveCommand != c.Command) return;
-        state.ActiveCommand = null;
-        if (completed) ((SimulatedCombatState)c.CombatState).SetPowerAmount(power, power.Amount - state.StartingAmount);
-        else { state.HasLatchedCommand = false; state.SourceIdentity = null; }
-        state.StartingAmount = 0;
+        if (!c.StateStore.TryGetReadOnly<PendingArrowAttack>(power, out var pending) || pending?.Command != c.Command) return;
+        c.StateStore.Remove<PendingArrowAttack>(power);
+        if (completed) ((SimulatedCombatState)c.CombatState).SetPowerAmount(power, power.Amount - pending.StartingAmount);
+        else c.StateStore.Remove<Latched>(power);
     }
 
     internal static string Describe(AimPower power, CombatPredictionSimulator? simulator)
@@ -66,10 +58,9 @@ internal static class AimPowerMirrors
         }
         else
         {
-            var state = simulator.StateStore.Peek(power, static () => new State());
-            state.AssertForkable();
-            latched = state.HasLatchedCommand;
-            source = state.SourceIdentity;
+            if (simulator.StateStore.TryGetReadOnly<PendingArrowAttack>(power, out var active)) active!.AssertForkable();
+            latched = simulator.StateStore.TryGetReadOnly<Latched>(power, out var state);
+            source = state?.SourceIdentity;
         }
         if (!latched) return "ready";
         if (source is null) return "latched:null";
@@ -79,16 +70,10 @@ internal static class AimPowerMirrors
         return $"latched:{index}";
     }
 
-    private sealed class State : IPredictionStateForkable, IPredictionForkBoundary
+    // Native Aim keeps its source identity if stacks were added mid-shot.
+    // Only the in-flight command blocks a choice continuation.
+    private sealed record Latched(CardModel? SourceIdentity) : IPredictionStateForkable
     {
-        public bool HasLatchedCommand;
-        public CardModel? SourceIdentity;
-        public AttackCommand? ActiveCommand;
-        public int StartingAmount;
-        public void AssertForkable()
-        {
-            if (ActiveCommand is not null) throw new InvalidOperationException("Cannot fork during Aim attack resolution.");
-        }
-        public object Fork(PredictionForkContext context) { AssertForkable(); return MemberwiseClone(); }
+        public object Fork(PredictionForkContext context) => this;
     }
 }

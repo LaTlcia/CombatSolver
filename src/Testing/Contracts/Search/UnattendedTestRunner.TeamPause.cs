@@ -7,6 +7,7 @@ using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.GameActions;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Powers;
 using MegaCrit.Sts2.Core.Multiplayer;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.TestSupport;
@@ -43,6 +44,11 @@ internal sealed partial class UnattendedTestRunner
                 await InjectCardAsync(state, player, new() { CardId = "DEFEND_SILENT", Pile = "Draw", Count = 2 });
                 if (player == state.Players[1])
                     await InjectPowerAsync(state, player, new() { Target = "Player", PowerId = "TYRANNY_POWER" });
+                // One seat finishes while a sibling is waiting, the other resumes
+                // inside AfterPlayerTurnStart. Both must dispatch Rupture once.
+                await InjectPowerAsync(state, player, new() { Target = "Player", PowerId = "RUPTURE_POWER", Amount = 2 });
+                await InjectPowerAsync(state, player, new() { Target = "Player", PowerId = "CRIMSON_MANTLE_POWER",
+                    Amount = 7, DynamicVars = new() { ["SelfDamage"] = 1 } });
             }
         }
         if (action)
@@ -84,6 +90,14 @@ internal sealed partial class UnattendedTestRunner
         if (!paths.MoveNext()) throw new InvalidOperationException($"Team pause {mode}: {branch.RoundBoundaryReason}.");
         var selected = paths.Current;
         var predicted = Snapshots(selected.Branch);
+        if (mode == "START")
+        {
+            var shadow = (SimulatedCombatState)selected.Branch.Simulator.State.CombatState;
+            foreach (var seat in state.Players.Skip(1))
+                if (shadow.GetAmount<StrengthPower>(seat.Creature) != seat.Creature.GetPowerAmount<StrengthPower>() + 2)
+                    throw new InvalidOperationException("Resumed start did not apply Rupture exactly once.");
+            selected.Branch.Simulator.AssertForkable();
+        }
         var rngAfter = selected.Branch.RngPosition();
         var plans = action ? selected.Branch.LastPotionChoices : selected.Branch.LastRoundChoices;
         string[] expected = action ? ["PREPARED", "ACROBATICS", "PREPARED"] :

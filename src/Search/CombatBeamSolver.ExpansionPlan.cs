@@ -102,7 +102,9 @@ internal sealed partial class CombatBeamSolver
             {
                 if (requested != null && (targetIndex != requested.TargetIndex || target?.CombatId != requested.TargetCombatId))
                     continue;
-                if (node.ActionCount == 0 && !card.Original.CanPlayTargeting(target))
+                // During setup the native hand is still waiting for a choice.
+                // CanPlayCard and TargetsFor above use the settled branch instead.
+                if (node.ActionCount == 0 && !_includeTurnSetup && !root.AllowsFirstTarget(card.Original, target))
                     continue;
                 string cardTitle;
                 string targetName;

@@ -64,6 +64,7 @@ internal static class AfterCardPlayedMirrors
         if (simulator.State.CombatState is SimulatedCombatState combat)
             combat.FinishMelodyPlay(cardPlay);
         Block.StretchPowerMirrors.Cleanup(simulator, cardPlay, completed);
+        if (!completed) Attack.ShowOffPowerMirrors.AbortCard(simulator, cardPlay);
         if (!simulator.StateStore.HasEntries<PaelsLegionPredictionState>())
             return;
         foreach ((AbstractModel model, PaelsLegionPredictionState state) in
@@ -122,11 +123,15 @@ internal static class AfterCardPlayedMirrors
         registry.Register<GravityPower>(HandleGravityPower);
         registry.Register<HauntPower>(HandleHauntPower);
         registry.Register<ImitationLearningPower>(HandleImitationLearningPower);
+        registry.Register<ShowOffPower>(Attack.ShowOffPowerMirrors.AfterCardPlayed);
         registry.Register<StretchPower>(Block.StretchPowerMirrors.After);
         registry.Register<EncorePower>((power, c) =>
         {
             var data = power.GetInternalData<EncorePower.Data>();
-            if (c.PreviewCard.Owner.Creature != power.Owner || !data.cardsBeingPlayed.Remove(c.PreviewCard)) return;
+            if (c.PreviewCard.Owner.Creature != power.Owner) return;
+            int index = data.cardsBeingPlayed.FindIndex(c.Card.References);
+            if (index < 0) return;
+            data.cardsBeingPlayed.RemoveAt(index);
             data.numberOfCardsPlayedSinceApplied++;
             power.DynamicVars["PlaysRemaining"].BaseValue = Math.Max(0, power.Amount - data.numberOfCardsPlayedSinceApplied);
         });

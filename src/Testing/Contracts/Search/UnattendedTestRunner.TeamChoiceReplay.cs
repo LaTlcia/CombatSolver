@@ -35,6 +35,7 @@ internal sealed partial class UnattendedTestRunner
         var large = wide.Successors(default, actorFilter: owner.NetId).Where(s => AllyPotion(s.Action)).ToArray();
         if (small.Length != 1 || large.Length <= small.Length || !narrow.HasUnresolvedSuccessors)
             throw new InvalidOperationException($"Expected genuinely selective coverage: narrow={small.Length}, wide={large.Length}.");
+        AssertTeamChoiceWidening(root, owner.NetId, AllyPotion, large.Select(s => Key(s.Action)).ToHashSet());
         var outside = large.First(edge => edge.Action.Choices?.Length == 2 &&
             !small.Any(e => Key(e.Action) == Key(edge.Action)));
         var direct = narrow.Successors(default, outside.Action).Single();
@@ -100,6 +101,7 @@ internal sealed partial class UnattendedTestRunner
             !TeamPotionSearch.TryReplayDetailed(root, route, out _, out _, out _, plans: plans) ||
             plans.Read(root, route, 0) is not { Count: 1 } prepared || prepared[0].Chooser != ally.NetId)
             throw new InvalidOperationException("Narrow exploration lost the verified physical selection.");
+        AssertTeamPendingReceipt(root, route, ally.NetId, direct.Branch);
         var lethal = root.ForkForVerification();
         lethal.NativeRoot!.Simulator.State.GetCreature(enemy).CurrentHp = 1;
         var solution = TeamPotionSearch.Search(lethal, 100, TimeSpan.FromSeconds(5), default, null, 19, narrowOptions, null, 16);

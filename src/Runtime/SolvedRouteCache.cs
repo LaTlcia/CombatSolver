@@ -12,7 +12,7 @@ using MegaCrit.Sts2.Core.Multiplayer.Serialization;
 namespace CombatSolver;
 
 /// <summary>Persists value-only plans independently of a live combat's lifetime.</summary>
-internal sealed class SolvedRouteCache(string path)
+internal sealed partial class SolvedRouteCache(string path)
 {
     private const int MaximumEntries = 64;
     public string Path { get; } = path;
@@ -57,12 +57,27 @@ internal sealed class SolvedRouteCache(string path)
             root.ContinuationStamp.StateText,
         });
         string directory = ProjectSettings.GlobalizePath("user://combat-solver-routes");
-        return ForPolicy(directory, Convert.ToHexString(SHA256.HashData(rootIdentity)), policy, damage);
+        // Start and Play have different native packet contents, including their phase.
+        // The permanent deck is still part of both identities. Serialize it separately:
+        // the packet writer can share bits across the boundary between two records.
+        var deck = new PacketWriter { WarnOnGrow = false };
+        foreach (var player in state.Players)
+            NetFullCombatState.CombatPileState.From(player.Deck).Serialize(deck);
+        deck.ZeroByteRemainder();
+        var battle = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            state.RunState.Rng.StringSeed, state.RunState.CurrentActIndex, state.RunState.TotalFloor,
+            state.RunState.AscensionLevel, root.Rules, Encounter = state.Encounter?.Id.Entry,
+            Modifiers = state.Modifiers.Select(modifier => modifier.Id.Entry),
+            Deck = Convert.ToHexString(SHA256.HashData(deck.Buffer.AsSpan(0, deck.BytePosition)))
+        });
+        return ForPolicy(directory, Convert.ToHexString(SHA256.HashData(rootIdentity)), policy, damage,
+            Convert.ToHexString(SHA256.HashData(battle)));
     }
 
     public SolvedRouteCache WithPolicy(SearchPolicySnapshot policy, BattleDamageSnapshot damage)
         => ForPolicy(System.IO.Path.GetDirectoryName(Path)!,
-            RootKey ?? throw new InvalidOperationException("Route cache has no captured native root."), policy, damage);
+            RootKey ?? throw new InvalidOperationException("Route cache has no captured native root."), policy, damage, BridgeIdentity);
 
     internal static string CaptureVictoryScope(string rootKey, SearchPolicySnapshot policy, BattleDamageSnapshot damage)
     {
@@ -90,7 +105,7 @@ internal sealed class SolvedRouteCache(string path)
     }
 
     internal static SolvedRouteCache ForPolicy(string directory, string rootKey,
-        SearchPolicySnapshot policy, BattleDamageSnapshot damage)
+        SearchPolicySnapshot policy, BattleDamageSnapshot damage, string? bridgeIdentity = null)
     {
         string victoryScope = CaptureVictoryScope(rootKey, policy, damage);
         byte[] identity = JsonSerializer.SerializeToUtf8Bytes(new
@@ -114,7 +129,12 @@ internal sealed class SolvedRouteCache(string path)
             policy.BudgetOverrideMilliseconds,
         });
         string key = Convert.ToHexString(SHA256.HashData(identity));
-        return new SolvedRouteCache(System.IO.Path.Combine(directory, key + ".json")) { RootKey = rootKey, VictoryScope = victoryScope };
+        return new SolvedRouteCache(System.IO.Path.Combine(directory, key + ".json")) {
+            RootKey = rootKey, VictoryScope = victoryScope, BridgeIdentity = bridgeIdentity,
+            IsSetup = policy.IncludeTurnSetup,
+            PlayScope = bridgeIdentity == null ? null :
+                CaptureVictoryScope(bridgeIdentity, policy with { IncludeTurnSetup = false }, damage)
+        };
     }
 
     // 缓存是可选功能：读不出来按未命中处理，坏文件改名留作诊断，搜索照常进行。
@@ -140,6 +160,7 @@ internal sealed class SolvedRouteCache(string path)
                 return null;
             }
             result.WasRestoredFromCache = true;
+            if (EligiblePlay(result)) IndexPlay(result, SerializeRoute(result));
             return result;
         }
         catch (Exception error) when (error is JsonException or InvalidDataException or NotSupportedException)
@@ -209,6 +230,7 @@ internal sealed class SolvedRouteCache(string path)
         {
             File.WriteAllBytes(temporary, bytes);
             File.Move(temporary, Path, overwrite: true);
+            if (EligiblePlay(result)) IndexPlay(result, bytes);
         }
         finally
         {

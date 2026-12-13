@@ -54,6 +54,8 @@
     <EmbeddedResource Include="src/Search/Acceleration/CombatPolicyNet.bin" LogicalName="CombatSolver.CombatPolicyNet.bin" />
     <EmbeddedResource Include="src/Search/Acceleration/CombatChoiceNet.bin" LogicalName="CombatSolver.CombatChoiceNet.bin" />
     <EmbeddedResource Include="src/Runtime/Acceleration/ValueNetwork.spv" LogicalName="CombatSolver.ValueNetwork.spv" />
+    <EmbeddedResource Include="src/Runtime/Acceleration/PolicyNetwork.spv" LogicalName="CombatSolver.PolicyNetwork.spv" />
+    <EmbeddedResource Include="src/Runtime/Acceleration/ChoiceNetwork.spv" LogicalName="CombatSolver.ChoiceNetwork.spv" />
     <EmbeddedResource Include="src/UI/English.json" LogicalName="CombatSolver.UI.English.json" />
     <PackageReference Include="Krafs.Publicizer" Version="2.3.0" PrivateAssets="all" />
     <Publicize Include="sts2" IncludeVirtualMembers="false" IncludeCompilerGeneratedMembers="false" />

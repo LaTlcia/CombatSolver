@@ -19,6 +19,8 @@ internal sealed class TeamLocalAutoPlay
     internal bool Enabled { get; private set; }
     internal string Status { get; private set; } = "";
     internal bool HasUnconfirmedSubmission => _issued != null;
+    internal bool HasBoundChoices => _driver.BindingStarted && _driver.HasPendingChoices;
+    internal bool HasOutstandingPlayback => _issued != null || _preparedRoute != null;
 
     internal void SetEnabled(bool enabled)
     {
@@ -26,7 +28,7 @@ internal sealed class TeamLocalAutoPlay
         Enabled = enabled;
         Status = enabled ? "等待核验团队路线" : "";
         _observed = null;
-        ForgetPreparation();
+        if (_issued == null && !HasBoundChoices) ForgetPreparation();
     }
 
     internal void Reset()
@@ -45,7 +47,7 @@ internal sealed class TeamLocalAutoPlay
         _driver.Clear();
     }
 
-    private void Pause(string reason)
+    internal void Pause(string reason)
     {
         Enabled = false;
         Status = reason;
@@ -56,7 +58,7 @@ internal sealed class TeamLocalAutoPlay
     internal void Tick(CombatState combat, TeamDecisionRoot? root, long position, TeamSearchResult? active,
         bool waiting, bool allowConsumables, long generation, TeamActionJournal? journal)
     {
-        if (journal == null || !Enabled && _issued == null) return;
+        if (journal == null || !Enabled && !HasOutstandingPlayback) return;
         var local = LocalContext.GetMe(combat);
         if (local == null) return;
         long cursor = journal.Position;
@@ -91,22 +93,27 @@ internal sealed class TeamLocalAutoPlay
                 return;
             }
         }
-        if (!Enabled) return;
-        if (_driver.BindingStarted && _driver.HasPendingChoices)
+        if (!Enabled)
+        {
+            if (!HasBoundChoices) ForgetPreparation();
+            return;
+        }
+        if (HasBoundChoices)
         {
             Status = "等待本次选牌结算";
             return;
         }
         if (!local.Creature.IsAlive) { Pause("本席已倒下，自动执行已暂停"); return; }
-        if (combat.CurrentSide != CombatSide.Player || root == null || root.Boundary != null ||
-            root.Seats.All(s => s.Ready) || position != cursor || journal.HasPending ||
-            RunManager.Instance.ActionExecutor.CurrentlyRunningAction != null ||
-            !RunManager.Instance.ActionExecutor.FinishedExecutingActions().IsCompletedSuccessfully)
+        bool prompt = root?.Pending != null && TeamPendingDecision.IsCurrent(combat);
+        if (combat.CurrentSide != CombatSide.Player || root == null || root.Boundary != null || position != cursor ||
+            !prompt && (root.Pending != null || root.Seats.All(s => s.Ready) || journal.HasPending ||
+                RunManager.Instance.ActionExecutor.CurrentlyRunningAction != null ||
+                !RunManager.Instance.ActionExecutor.FinishedExecutingActions().IsCompletedSuccessfully))
         {
             Status = "等待团队行动结算";
             return;
         }
-        if (active?.Actions is not { Length: > 0 } actionsLeft)
+        if (waiting || active?.Actions is not { Length: > 0 } actionsLeft)
         {
             if (waiting) Status = "等待核验团队路线";
             else Pause("没有可继续执行的团队路线");
@@ -114,6 +121,7 @@ internal sealed class TeamLocalAutoPlay
         }
         if (!allowConsumables) { Pause("路线与本机药水设置冲突，自动执行已暂停"); return; }
         var head = actionsLeft[0];
+        if (prompt != (head.Kind == "Choice")) { Pause("选牌路线未能核验"); return; }
         try
         {
             bool changed = !ReferenceEquals(active, _preparedRoute) || generation != _preparedGeneration ||

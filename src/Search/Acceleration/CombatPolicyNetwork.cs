@@ -1,97 +1,72 @@
-using System.Buffers.Binary;
-using System.Numerics;
-using System.Runtime.InteropServices;
-
 namespace CombatSolver;
 
-// The file contains W1[32,64], b1[32], W2[32], b2[1] as little-endian FP32.
-// The two projections meet before ReLU. A parent's preactivation vector is
-// read-only for every candidate, including revealed choices from the same play.
+// The parent projection excludes ReLU. It stays valid after device dispatch
+// for later revealed choices from the same play.
 internal static class CombatPolicyNetwork
 {
     internal const int StateWidth = CombatPolicyFeatures.StateWidth, ActionWidth = CombatPolicyFeatures.ActionWidth;
-    internal const int Hidden = 32, Inputs = StateWidth + ActionWidth;
-    private const int B1 = Inputs * Hidden, W2 = B1 + Hidden, B2 = W2 + Hidden;
-    private static readonly float[] weights = Load();
-    private static readonly float[] columns = Transpose();
-    internal static ReadOnlySpan<float> Parameters => weights;
-
-    private static float[] Load()
-    {
-        using var stream = typeof(CombatPolicyNetwork).Assembly.GetManifestResourceStream("CombatSolver.CombatPolicyNet.bin")
-            ?? throw new InvalidDataException("Missing embedded combat policy network.");
-        if (stream.Length != (B2 + 1) * sizeof(float))
-            throw new InvalidDataException($"Invalid policy network length {stream.Length}.");
-        float[] values = new float[B2 + 1];
-        var bytes = MemoryMarshal.AsBytes(values.AsSpan());
-        stream.ReadExactly(bytes);
-        for (int i = 0; i < values.Length; i++)
-        {
-            if (!BitConverter.IsLittleEndian)
-                values[i] = BinaryPrimitives.ReadSingleLittleEndian(bytes[(i * sizeof(float))..]);
-            if (!float.IsFinite(values[i])) throw new InvalidDataException($"Non-finite policy weight {i}.");
-        }
-        return values;
-    }
-
-    private static float[] Transpose()
-    {
-        float[] result = new float[B1];
-        for (int i = 0; i < Inputs; i++)
-            for (int h = 0; h < Hidden; h++)
-                result[i * Hidden + h] = weights[h * Inputs + i];
-        return result;
-    }
+    internal const int Hidden = 64, Hidden2 = 32, Inputs = StateWidth + ActionWidth, Outputs = 1;
+    internal const int MinQueuedRows = 128;
+    private static readonly CombatDenseNetwork network = new("Policy", Inputs, Hidden, Hidden2, Outputs, StateWidth);
+    internal static ReadOnlySpan<float> Parameters => network.Parameters;
+    internal static ReadOnlySpan<float> DeviceParameters => network.DeviceParameters;
+    internal delegate bool TryInfer(ReadOnlySpan<float> state, ReadOnlySpan<float> actions, Span<float> output);
+    internal static TryInfer? Host;
+    private static long cpuBatches;
+    internal static long CpuBatches => Interlocked.Read(ref cpuBatches);
 
     internal static void Prepare(ReadOnlySpan<float> state, Span<float> hidden)
     {
         if (state.Length != StateWidth || hidden.Length != Hidden || state.Overlaps(hidden))
-            throw new ArgumentException("Expected disjoint 40-float state and 32-float preactivation.");
-        Project(state, 0, weights.AsSpan(B1, Hidden), hidden);
+            throw new ArgumentException("Expected disjoint parent and preactivation.");
+        network.Prepare(state, hidden);
+    }
+
+    private static void Validate(ReadOnlySpan<float> state, ReadOnlySpan<float> actions, Span<float> output)
+    {
+        if (state.Length != StateWidth || actions.Length != checked(output.Length * ActionWidth) ||
+            state.Overlaps(output) || actions.Overlaps(output))
+            throw new ArgumentException("Expected one parent, disjoint action rows and output.");
+    }
+
+    internal static void Evaluate(ReadOnlySpan<float> state, ReadOnlySpan<float> actions, Span<float> output,
+        Span<float> hidden = default)
+    {
+        Validate(state, actions, output);
+        if (!hidden.IsEmpty)
+        {
+            if (actions.Overlaps(hidden) || output.Overlaps(hidden))
+                throw new ArgumentException("Expected disjoint action rows, output and optional hidden state.");
+            Prepare(state, hidden);
+        }
+        if (output.IsEmpty) return;
+        if (Volatile.Read(ref Host) is { } infer && infer(state, actions, output)) return;
+        if (hidden.IsEmpty) Simd(state, actions, output);
+        else network.Forward(actions, output, hidden);
+        Interlocked.Increment(ref cpuBatches);
+    }
+
+    internal static void Simd(ReadOnlySpan<float> state, ReadOnlySpan<float> actions, Span<float> output)
+    {
+        Validate(state, actions, output);
+        Span<float> hidden = stackalloc float[Hidden];
+        Prepare(state, hidden);
+        network.Forward(actions, output, hidden);
+    }
+
+    internal static float Scalar(ReadOnlySpan<float> row)
+    {
+        Span<float> score = stackalloc float[1];
+        network.Scalar(row, score);
+        return score[0];
     }
 
     internal static float Score(ReadOnlySpan<float> hidden, ReadOnlySpan<float> action)
     {
         if (hidden.Length != Hidden || action.Length != ActionWidth)
-            throw new ArgumentException("Expected 32-float preactivation and 24-float action.");
-        Span<float> result = stackalloc float[Hidden];
-        Project(action, StateWidth, hidden, result);
-        float value = weights[B2];
-        for (int h = 0; h < Hidden; h++)
-            value += MathF.Max(0, result[h]) * weights[W2 + h];
-        if (!float.IsFinite(value)) throw new InvalidOperationException("Non-finite policy score.");
-        return value;
-    }
-
-    // Keep the scalar summation order across NEON and AVX. Each SIMD element
-    // accumulates a distinct neuron; no horizontal reduction in either tower.
-    private static void Project(ReadOnlySpan<float> x, int offset, ReadOnlySpan<float> seed, Span<float> result)
-    {
-        var matrix = MemoryMarshal.Cast<float, Vector<float>>(columns.AsSpan(offset * Hidden));
-        var bias = MemoryMarshal.Cast<float, Vector<float>>(seed);
-        var output = MemoryMarshal.Cast<float, Vector<float>>(result);
-        int stride = Hidden / Vector<float>.Count;
-        for (int h = 0; h < stride; h += 4)
-        {
-            var a = bias[h];
-            var b = bias[h + 1];
-            var c = stride >= 4 ? bias[h + 2] : default;
-            var d = stride >= 4 ? bias[h + 3] : default;
-            for (int i = 0; i < x.Length; i++)
-            {
-                var factor = new Vector<float>(x[i]);
-                int row = i * stride + h;
-                a += matrix[row] * factor;
-                b += matrix[row + 1] * factor;
-                if (stride < 4) continue;
-                c += matrix[row + 2] * factor;
-                d += matrix[row + 3] * factor;
-            }
-            output[h] = a;
-            output[h + 1] = b;
-            if (stride < 4) continue;
-            output[h + 2] = c;
-            output[h + 3] = d;
-        }
+            throw new ArgumentException("Expected one preactivation and one action.");
+        Span<float> score = stackalloc float[1];
+        network.Forward(action, score, hidden);
+        return score[0];
     }
 }

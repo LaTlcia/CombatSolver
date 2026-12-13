@@ -282,7 +282,7 @@ internal sealed partial class UnattendedTestRunner
         finally { badge.Free(); }
     }
 
-    private async Task AssertUiLocalizationAsync(CombatState combat)
+    internal static IReadOnlyDictionary<string, string> AssertCatalogPlaceholders()
     {
         using Stream stream = typeof(SolverText).Assembly.GetManifestResourceStream("CombatSolver.UI.English.json")!;
         var catalog = JsonSerializer.Deserialize<Dictionary<string, string>>(stream)!;
@@ -296,6 +296,47 @@ internal sealed partial class UnattendedTestRunner
                 || !Fields(source).SequenceEqual(Fields(english)))
                 throw new InvalidOperationException($"Localization placeholders differ: {source}");
         }
+        return catalog;
+    }
+
+    internal static void AssertThinkingLocalization(CombatState combat, string language)
+    {
+        bool english = language == "eng";
+        if (LocManager.Instance.Language != language ||
+            SolverText.Get("快速思考") != (english ? "Quick Thinking" : "快速思考") ||
+            SolverText.Get("深度思考") != (english ? "Deep Thinking" : "深度思考") ||
+            SolverText.Get("立即执行") != (english ? "Execute Now" : "立即执行") ||
+            SolverText.Format($"最多再等 {45} 秒") != (english ? "Up to 45 s left" : "最多再等 45 秒"))
+            throw new InvalidOperationException($"Incorrect thinking mode or countdown in {language}.");
+        foreach (string status in new[] { "正在寻找胜路", "已有胜路，继续降损", "等待原生复核", "等待队友行动",
+            "等待全员存活的胜路", "尚未找到已核验的胜路" })
+        {
+            string translated = SolverText.Get(status);
+            if (string.IsNullOrWhiteSpace(translated) || (english ? translated == status : translated != status))
+                throw new InvalidOperationException($"Missing {language} status for {status}.");
+        }
+        const string hash = "E20D02774B422B0BFED8F106F312E52BDB18B6A997ABA3304D8CAB6D53C1CA11";
+        var actor = combat.Players[0].NetId;
+        var prompt = new TeamAdviceAction(actor, "Choice", hash, "", Choices: ["opaque-token"]);
+        var selected = new PlanCardToken("STRIKE_IRONCLAD", 1, "physical", 0, 0, "stale title");
+        var card = new PlanCardChoice(PlanChoiceEffect.Discard, PileType.Hand, [selected]);
+        var pills = new[]
+        {
+            SolverOverlay.TeamActionPill(combat, prompt, null),
+            SolverOverlay.TeamActionPill(combat, prompt, [card with { Cards = [] }]),
+            SolverOverlay.TeamActionPill(combat, prompt, [card]),
+        };
+        if (pills[0].ChoiceText != (english ? "Select 1" : "选择 1 项") ||
+            pills[1].ChoiceText != SolverText.Get("跳过选牌") ||
+            pills[2].ChoiceText != SolverUiModelNames.Card("STRIKE_IRONCLAD", 1, "missing card") ||
+            pills.Any(p => !p.Title.Contains("P1") || !p.Title.Contains(SolverText.Get("选牌"))
+                || p.Tooltip.Contains(hash) || p.Tooltip.Contains("opaque-token") || p.Tooltip.Contains("stale title")))
+            throw new InvalidOperationException($"Pending choice leaked a protocol token or used the wrong locale: {language}.");
+    }
+
+    private async Task AssertUiLocalizationAsync(CombatState combat)
+    {
+        var catalog = AssertCatalogPlaceholders();
         string language = LocManager.Instance.Language;
         try
         {
@@ -305,6 +346,8 @@ internal sealed partial class UnattendedTestRunner
                 LocManager.Instance.SetLanguage(target);
                 await _host.ToSignal(_host.GetTree(), SceneTree.SignalName.ProcessFrame);
                 bool english = target == "eng";
+                AssertThinkingLocalization(combat, target);
+                _completedChecks.Add($"QuickThinking:{target}:Mode:Countdown:PendingChoice");
                 AssertCombatVerdictBadge(target);
                 var preview = new NextBattleRow("8·4", "victory", null, 1, 3, "current_route|skip_rewards");
                 if (NextBattlePanel.DescribeResult(preview) != (english ? "1 HP lost, win on turn 3" : "战损 1，第 3 回合击杀")

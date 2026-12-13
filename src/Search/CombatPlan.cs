@@ -1351,7 +1351,7 @@ internal sealed class SimulationSnapshot(
         && PocketwatchCardsPlayedThisTurn <= PocketwatchCardThreshold;
     public int Turn { get; } = turn;
     public int ShufflesCrossed { get; } = shufflesCrossed;
-    public IReadOnlySet<uint> ProcessedEnemyDeaths { get; } = processedEnemyDeaths;
+    public IReadOnlySet<uint> ProcessedEnemyDeaths { get; private set; } = processedEnemyDeaths;
     public SearchBoundaryReason BoundaryReason { get; } = boundaryReason;
     public IReadOnlyList<PredictionGap> PredictionGaps { get; } = predictionGaps;
 
@@ -1367,6 +1367,14 @@ internal sealed class SimulationSnapshot(
     {
         internal SimulationSnapshot Score { get; } = snapshot;
         internal CombatPredictionSimulator Simulator { get; } = snapshot.Simulator;
+
+        internal SimulationSnapshot Fork()
+        {
+            var branch = Score.CopyForCheckpoint();
+            branch._simulator = Simulator.Fork();
+            branch.ProcessedEnemyDeaths = ((ForkableSet<uint>)Score.ProcessedEnemyDeaths).Fork();
+            return branch;
+        }
 
         internal SimulationSnapshot Open()
         {
@@ -1453,6 +1461,7 @@ internal sealed partial class SolverResult
 {
     internal bool ExhaustiveNoVictory { get; set; }
     public SolverInterimResult? ComparisonQuality { get; internal set; }
+    internal bool VerifiedSetupBridge { get; set; }
     internal StateFingerprint? TerminalKey { get; init; }
     public string? ComparisonRootState { get; internal set; }
     public bool WasRestoredFromCache { get; internal set; }

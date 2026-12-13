@@ -1,9 +1,10 @@
 using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Context;
 
 namespace CombatSolver;
 
 internal sealed record TeamOfferId(string BattleId, ulong Sender, long Sequence);
-internal sealed record TeamOfferView(TeamOfferId Id, TeamAdviceEnvelope Advice);
+internal sealed record TeamOfferView(TeamOfferId Id, TeamAdviceEnvelope Advice, TeamVerifiedRoute? Verified = null);
 internal sealed record TeamVerifiedRoute(TeamDecisionRoot Root, long Position, TeamSearchResult Result,
     ReceivedTeamAdvice? Peer, TeamVerifiedRoute? BeforeReady = null)
 {
@@ -77,6 +78,8 @@ internal static partial class TeamAdviceSession
     private static TeamOfferId? _switchAfterAction;
     private static TeamSearchResult? _policyRoute;
     private static bool _policyAllows;
+    private static TeamSearchResult? _checkedMinimum;
+    private static bool _atMinimum;
 
     internal static TeamOfferId? ActiveOfferId => Inbox.ActiveId;
     private static TeamVerifiedRoute? CurrentExecutionSource
@@ -88,18 +91,48 @@ internal static partial class TeamAdviceSession
         }
     }
     internal static TeamSearchResult? ActiveResult => CurrentExecutionSource?.Result;
+    internal static TeamVerifiedRoute? DisplayedSource => CurrentExecutionSource;
     internal static IReadOnlyList<TeamOfferView> PendingOffers { get; private set; } = [];
     internal static bool BetterLocalAvailable => LocalAuto.Enabled && Inbox.ActiveId == null && _localPinChosen &&
         CurrentExecutionSource is { } active && _localRoute is { } best && best.IsAt(_root, _journal?.Position ?? -1) &&
         !ReferenceEquals(active, best) && TeamAdviceSearch.Compare(best.Result, active.Result) < 0;
     internal static bool LocalAutoEnabled => LocalAuto.Enabled;
-    internal static string LocalAutoStatus => LocalAuto.Status;
+    internal static TeamVerifiedRoute? DisplayedLocal => Inbox.ActiveId == null && !_localPinChosen
+        ? CurrentExecutionSource : null;
+    internal static bool CanExecuteDisplayedLocal => CanExecuteLocal(DisplayedLocal);
+    private static bool CanExecuteLocal(TeamVerifiedRoute? route) => _combat != null && !_restartForPotions &&
+        _switchAfterAction == null && !_localPinChosen && Inbox.ActiveId == null && !LocalAuto.HasUnconfirmedSubmission &&
+        !LocalAuto.HasBoundChoices && route is { Peer: null, Result.Actions: [var head, ..] } &&
+        head.ActorId == LocalContext.GetMe(_combat)?.NetId;
+    internal static int LocalWaitSeconds => (LocalWaitMs() + 999) / 1000;
+    internal static string LocalAutoStatus => LocalWaitSeconds == 0 || LocalAuto.HasUnconfirmedSubmission
+        ? LocalAuto.Status : _checkingNative ? "等待原生复核"
+        : TeamSearchSession.AllAliveVictory(_localRoute?.Result) ? "已有胜路，继续降损" : "等待全员存活的胜路";
     internal static string? CurrentFingerprint => _root?.Fingerprint;
+
+    internal static void QuickThinkingChanged(bool quick)
+    {
+        if (_localWindow != null) _localWindow.Quick = quick;
+        _elapsed = 1;
+    }
+
+    private static int LocalWaitMs()
+    {
+        if (!LocalAuto.Enabled || _localPinChosen || Inbox.ActiveId != null || _pending == null ||
+            _localWindow is not { Quick: false } window) return 0;
+        var route = DisplayedLocal?.Result;
+        if (!ReferenceEquals(_checkedMinimum, route))
+        {
+            _checkedMinimum = route;
+            _atMinimum = route != null && TeamSearchSession.PolicyOptimal(route, CapturePotionDirectives());
+        }
+        return window.AutomaticWaitMs(window.ElapsedMs, available: true, _atMinimum);
+    }
 
     private static void UpdateOfferViews()
     {
         PendingOffers = Inbox.Pending.Where(s => s.IsAt(_root, _rootPosition))
-            .Select(s => new TeamOfferView(s.Id, s.Peer!.Advice)).ToArray();
+            .Select(s => new TeamOfferView(s.Id, s.Peer!.Advice, s)).ToArray();
         // Compatibility projection for readers of the previous single-offer HUD.
         var latest = PendingOffers.LastOrDefault();
         _received = latest?.Advice;
@@ -129,6 +162,7 @@ internal static partial class TeamAdviceSession
 
     private static void SourceAdopted()
     {
+        EndAutomaticWait();
         _switchAfterAction = null;
         ClearLocalPin();
         _generation++;
@@ -176,6 +210,8 @@ internal static partial class TeamAdviceSession
         _generation++;
         _consumedNotice = null;
         _status = "";
+        if (LocalAuto.Enabled && _localRoute is { } chosen && chosen.IsAt(_root, _rootPosition))
+            Pin(chosen);
         _elapsed = 1;
         RefreshExport();
     }
@@ -187,6 +223,7 @@ internal static partial class TeamAdviceSession
         if (enabled) RefreshRoot(_combat!);
         _needsInitialSearch = enabled && Inbox.ActiveId == null && _localRoute == null && _pending == null;
         LocalAuto.SetEnabled(enabled);
+        if (_localWindow != null) _localWindow.Automatic = enabled && Inbox.ActiveId == null;
         if (enabled) PinLocalIfReady();
         else ClearLocalPin();
         RefreshExport();
@@ -195,9 +232,61 @@ internal static partial class TeamAdviceSession
 
     private static void PinLocalIfReady()
     {
-        if (_localPinChosen || Inbox.ActiveId != null || _localRoute == null || !_localRoute.IsAt(_root, _rootPosition)) return;
-        _pinnedLocal = _localRoute;
+        if (_localPinChosen || Inbox.ActiveId != null || _switchAfterAction != null || _restartForPotions ||
+            LocalAuto.HasUnconfirmedSubmission || LocalAuto.HasBoundChoices ||
+            _localRoute == null || !_localRoute.IsAt(_root, _journal?.Position ?? -1)
+            || LocalWaitMs() > 0) return;
+        if (!SolverSettings.Current.QuickThinking && !TeamSearchSession.AllAliveVictory(_localRoute.Result))
+        {
+            LocalAuto.Pause("尚未找到已核验的胜路");
+            if (_localWindow != null) _localWindow.Automatic = false;
+            return;
+        }
+        Pin(_localRoute);
+    }
+
+    private static void Pin(TeamVerifiedRoute route, bool explicitSelection = false)
+    {
+        _pinnedLocal = route;
         _localPinChosen = true;
+        EndAutomaticWait(explicitSelection);
+    }
+
+    private static void EndAutomaticWait(bool explicitSelection = false)
+    {
+        bool stop = explicitSelection || _localWindow is { Automatic: true, Quick: false };
+        if (_localWindow != null) _localWindow.Automatic = false;
+        if (!stop || _pending == null) return;
+        // A committed deep request must not turn into an unrestricted idle search.
+        _pending.Cancel();
+        _pending = null;
+        _checkingNative = false;
+        _status = "";
+    }
+
+    internal static void ExecuteDisplayedLocal(TeamVerifiedRoute displayed)
+    {
+        if (_combat == null || !IsCurrent() || SolverController.SolverDisabled || !CanExecuteLocal(displayed)) return;
+        RefreshRoot(_combat);
+        if (!displayed.IsAt(_root, _journal?.Position ?? -1) ||
+            !TeamPotionPolicy.AllowsResult(CapturePotionDirectives(), displayed.Result.Actions, displayed.Result.Terminal)) return;
+        _generation++;
+        _needsInitialSearch = false;
+        bool singleStep = !LocalAuto.Enabled;
+        Pin(displayed, explicitSelection: true);
+        LocalAuto.SetEnabled(true);
+        try { TickExecution(_combat); }
+        finally
+        {
+            if (singleStep)
+            {
+                // Keep any issued request and its selector alive through the receipt.
+                LocalAuto.SetEnabled(false);
+                ClearLocalPin();
+            }
+        }
+        RefreshExport();
+        _elapsed = 1;
     }
 
     private static void ClearLocalPin()
@@ -212,7 +301,7 @@ internal static partial class TeamAdviceSession
         if (!LocalAuto.Enabled)
         {
             // Turning off automation does not cancel an operation already accepted by the game.
-            if (LocalAuto.HasUnconfirmedSubmission)
+            if (LocalAuto.HasOutstandingPlayback)
                 LocalAuto.Tick(combat, null, _rootPosition, null, false, true, _generation, _journal);
             return;
         }
@@ -222,15 +311,19 @@ internal static partial class TeamAdviceSession
             if (ActiveResult == null && Inbox.ActiveId == null && _pending == null) Calculate();
         }
         PinLocalIfReady();
-        var source = _switchAfterAction == null ? CurrentExecutionSource : null;
+        // A preview can be visible before automatic execution is authorized.
+        // Never feed that unpinned route to the native driver, even on this frame.
+        var source = _switchAfterAction == null && (Inbox.ActiveId != null || _localPinChosen)
+            ? CurrentExecutionSource : null;
         var active = source?.Result;
         if (!ReferenceEquals(active, _policyRoute))
         {
             _policyRoute = active;
             _policyAllows = active == null || TeamPotionPolicy.AllowsResult(CapturePotionDirectives(), active.Actions, active.Terminal);
         }
-        bool waiting = _switchAfterAction != null || _root == null || _root.Boundary != null || _continuationStop != null ||
-            Inbox.ActiveId == null && (_pending != null || _needsInitialSearch);
+        bool waiting = source == null && (_switchAfterAction != null || _root == null || _root.Boundary != null ||
+            _continuationStop != null || Inbox.ActiveId == null && (_pending != null || _needsInitialSearch ||
+                _restartForPotions || LocalAuto.HasUnconfirmedSubmission || LocalAuto.HasBoundChoices));
         LocalAuto.Tick(combat, source?.Root ?? _root, _rootPosition, active, waiting, _policyAllows, _generation, _journal);
         if (!LocalAuto.Enabled) ClearLocalPin();
     }
@@ -242,6 +335,8 @@ internal static partial class TeamAdviceSession
         _generation++;
         _needsInitialSearch = false;
         _policyRoute = null;
+        _checkedMinimum = null;
+        _atMinimum = false;
         _switchAfterAction = null;
         ClearLocalPin();
         LocalAuto.Reset();

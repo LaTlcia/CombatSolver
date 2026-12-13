@@ -141,6 +141,15 @@ internal static class FoolCardMirrors
         registry.Register<WahBlast>((card, c) => c.AttackAllOpponents(
             ((SimulatedCombatState)c.CombatState).PlayedMelody(card.Owner, CardTag.Cho)
             || ((SimulatedCombatState)c.CombatState).PlayedMelody(card.Owner, CardTag.Ki) ? 2 : 1));
+        registry.Register<WahSymphony>((card, c) =>
+            DamageCmd.Attack(card.DynamicVars.CalculatedDamage).FromCard(card, c.CardPlay)
+                .TargetingAllOpponents(c.CombatState).Simulate(c.Simulator));
+        registry.Register<HarmonicShield>((card, c) =>
+        {
+            int gains = (int)c.Calculate(card.DynamicVars["CalculatedBlockGains"]);
+            for (int i = 0; i < gains && !c.Simulator.HasPendingChoice; i++)
+                c.GainBlock(card.Owner.Creature);
+        });
         registry.Register<SteadyCadence>((card, c) =>
         {
             c.Simulator.Draw(card.Owner, c.Calculate(card.DynamicVars["CalculatedCards"]));

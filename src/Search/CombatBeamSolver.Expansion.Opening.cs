@@ -193,7 +193,7 @@ internal sealed partial class CombatBeamSolver
                         StringComparison.Ordinal));
                 foreach ((int targetIndex, Creature? target) in TargetsFor(card, simulator))
                 {
-                    if (!card.Original.CanPlayTargeting(target))
+                    if (prefix.Count == 0 && !_includeTurnSetup && !root.AllowsFirstTarget(card.Original, target))
                         continue;
                     PlanAction action = new(
                         PlanActionKind.PlayCard,

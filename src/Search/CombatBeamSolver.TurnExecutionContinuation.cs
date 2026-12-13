@@ -11,6 +11,20 @@ internal sealed partial class CombatBeamSolver
 {
     private enum PlayerStartStage { BeforeHand, PrepareDraw, Draw, CompensateDraw, AfterPlayer, Side, Deaths, Orbs, AutoPlay, Finish }
 
+    // CombatManager.SetupPlayerTurn performs this once per seat, after hand
+    // draw modifiers (including a resumed BeforeHandDraw choice) and before
+    // drawing. Each move to the top goes to index zero, reversing that subset.
+    private static int PrepareFirstHandDraw(CombatPredictionSimulator simulator, SimulatedCombatState combat,
+        Player player, int drawCount)
+    {
+        var pile = simulator.State.GetPlayerCombatState(player).DrawPile;
+        var bottom = pile.Cards.Where(card => card.Preview.Enchantment?.ShouldStartAtBottomOfDrawPile ?? false).ToArray();
+        foreach (var card in bottom) { pile.Remove(card); pile.Add(card); }
+        var innate = pile.Cards.Where(card => card.HasKeyword(simulator.State, CardKeyword.Innate)).Except(bottom).ToArray();
+        foreach (var card in innate) { pile.Remove(card); pile.Insert(0, card); }
+        return Math.Min(Math.Max(drawCount, innate.Length), combat.GetMaxHandSize(player));
+    }
+
     // One branch owns the progress object. All frames and the replay accounting refer to
     // the same forked copy; an early side-start callback is never stored in a frame.
     private sealed class PlayerStartProgress(Player player, Creature[] participants, int turnNumber, bool rootSetup,
@@ -95,14 +109,7 @@ internal sealed partial class CombatBeamSolver
                 progress.ShufflesCrossed += simulator.ShuffleEventCount - progress.BeforeHandShuffles;
             progress.DrawCount = PersistentPowerSupport.ConsumeModifiedHandDraw(combat, player, CombatManager.baseHandDrawCount);
             if (progress.RootSetup && progress.TurnNumber == 1)
-            {
-                SimCardPile drawPile = playerState.DrawPile;
-                PredictedCard[] bottom = drawPile.Cards.Where(card => card.Preview.Enchantment?.ShouldStartAtBottomOfDrawPile ?? false).ToArray();
-                foreach (PredictedCard card in bottom) { drawPile.Remove(card); drawPile.Add(card); }
-                PredictedCard[] innate = drawPile.Cards.Where(card => card.Preview.Keywords.Contains(CardKeyword.Innate)).Except(bottom).ToArray();
-                foreach (PredictedCard card in innate) { drawPile.Remove(card); drawPile.Insert(0, card); }
-                progress.DrawCount = Math.Min(Math.Max(progress.DrawCount, innate.Length), combat.GetMaxHandSize(player));
-            }
+                progress.DrawCount = PrepareFirstHandDraw(simulator, combat, player, progress.DrawCount);
             int effectiveDraw = Math.Min(progress.DrawCount, combat.GetMaxHandSize(player) - playerState.Hand.Cards.Count);
             progress.WillShuffle = effectiveDraw > playerState.DrawPile.Cards.Count && !playerState.DiscardPile.IsEmpty;
             capture?.CaptureBeforeHandDraw(captureOwner!, simulator, combat, choices, progress);

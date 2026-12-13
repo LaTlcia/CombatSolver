@@ -46,11 +46,9 @@
     "expectedAbsentPlayerPowers": [
       "KI_VERSE_POWER",
       "QUIETUS_POWER",
-      "ENCORE_POWER",
-      "SHOW_OFF_POWER"
+      "ENCORE_POWER"
     ],
-    "expectedAbsentEnemyPowers": [
-      "DISLIKE_YOU_POWER"
-    ]
+    "expectedPlayerPowers": { "SHOW_OFF_POWER": 2 },
+    "expectedEnemyPowers": { "DISLIKE_YOU_POWER": 20 }
   }
 ]

@@ -11,7 +11,7 @@ internal sealed partial class PredictionStateStore
             if (_states is null) return true;
             foreach (object state in _states.Values)
                 if (state.GetType().Assembly != typeof(PredictionStateStore).Assembly
-                    || state is IPredictionForkBoundary)
+                    || state is IPredictionForkBoundary { CanContinueManualChoice: false })
                     return false;
             return true;
         }

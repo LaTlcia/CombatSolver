@@ -19,6 +19,12 @@ internal static class PowerPredictionStateSupport
     {
         switch (target, source)
         {
+            case (DislikeYouPower, DislikeYouPower original):
+                DislikeYouPowerMirrors.CheckRoot(original);
+                break;
+            case (ShowOffPower, ShowOffPower original):
+                ShowOffPowerMirrors.CheckRoot(original);
+                break;
             case (AimPower value, AimPower original):
                 AimPowerMirrors.CaptureRoot(simulator, value, original);
                 break;

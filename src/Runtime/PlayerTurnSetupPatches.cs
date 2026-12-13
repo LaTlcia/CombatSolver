@@ -44,6 +44,8 @@ internal sealed class PlayerTurnSetupPatch : IPatchMethod
     {
         if (UnattendedTestRunner.IsReplayingRecordedInputs)
             return true;
+        if (!SolverController.SolverDisabled && __instance.DebugOnlyGetState() is { Players.Count: > 1 } team)
+            TeamPendingDecision.Start(team);
         if (!PlayerTurnSetupCoordinator.TryInterceptSetup(__instance, __0, __1, __2, out Task? task))
             return true;
         __result = task!;
@@ -447,6 +449,12 @@ internal static class PlayerTurnSetupCoordinator
             return false;
         }
 
+        if (!deployAfterSetup && SolverController.FullAutoEnabled)
+        {
+            if (active.PlannedChoices != null) TryStartAutomatic(active, host);
+            // A pending search checks the current automatic intent on completion.
+            return true;
+        }
         active.DeployAfterSetup |= deployAfterSetup;
         active.TakeoverRequested = true;
         IReadOnlyList<PlanCardChoice>? plannedChoices = active.PlannedChoices;
@@ -1176,10 +1184,12 @@ internal static class PlayerTurnSetupCoordinator
                     context.RootSnapshot, context.SearchPolicy);
             }
             if (!manual && !context.SearchPolicy.VerifyIncrementalSearch && !context.SearchPolicy.MeasurePhasePerformance
-                && context.RouteCache.ReadReusable(context.RootSnapshot.Forecast) is { } cached)
+                && (context.RouteCache.ReadReusable(context.RootSnapshot.Forecast) ??
+                    context.RouteCache.TryBridge(context.RootSnapshot, context.DisplayNames, context.BattleDamage,
+                        context.SearchPolicy, searchToken)) is { } cached)
             {
                 searchToken.ThrowIfCancellationRequested();
-                Entry.Logger.Info($"[CombatSolver/Test] ROUTE_CACHE_HIT turn={cached.StartTurnNumber} phase=setup validation=exact_root");
+                Entry.Logger.Info($"[CombatSolver/Test] ROUTE_CACHE_HIT turn={cached.StartTurnNumber} phase=setup validation={(cached.VerifiedSetupBridge ? "play_bridge" : "exact_root")}");
                 return active.Interaction.FinalizeWorkerResult(cached);
             }
             Thread worker = Thread.CurrentThread;
@@ -1236,9 +1246,11 @@ internal static class PlayerTurnSetupCoordinator
                 active.Interaction.PreserveStoppedResult(result, LiveCombatStamp.Capture(active.Combat));
                 SolverOverlay.ShowSearchStopped(host);
             }
-            else if (active.TakeoverRequested || SolverController.FullAutoEnabled)
+            else if (active.TakeoverRequested || SolverController.FullAutoEnabled &&
+                context.SearchPolicy.QuickThinking && completed == null)
                 StartReplayDriver(active, host);
             else if (completed == null)
+            {
                 CurrentCombatRefinement.Start(context.RouteCache.VictoryScope, result, improved =>
                 {
                     if (!IsCurrentActivePlan(active) || active.PlayerAdvancedChoice || active.ReplayDrivingStarted
@@ -1254,6 +1266,8 @@ internal static class PlayerTurnSetupCoordinator
                     SolverController.ShowTurnSetupResultPreview(host, improved);
                     return true;
                 });
+                if (SolverController.FullAutoEnabled) TryStartAutomatic(active, host);
+            }
             Entry.Logger.Info($"[CombatSolver/Test] {(manual ? "TURN_SETUP_MANUAL_RECALCULATE_RESULT" : "TURN_SETUP_PLAN")} turn={turn} choices={result.TurnSetupChoices.Count} expanded={result.ExpandedNodes} searched_turns={result.SearchedTurns}");
             return true;
         }
@@ -1361,6 +1375,18 @@ internal static class PlayerTurnSetupCoordinator
             $"hand_draw_modifiers={string.Join(',', modifiers.Select(model => model.Id.Entry))} " +
             $"powers={string.Join(',', player.Creature.Powers.Select(power =>
                 $"{power.Id.Entry}:{power.Amount}/{power.AmountOnTurnStart}"))}");
+    }
+
+    private static void TryStartAutomatic(ActivePlan active, NGame host)
+    {
+        void Start()
+        {
+            if (IsCurrentActivePlan(active) && SolverController.FullAutoEnabled && !active.PlayerAdvancedChoice &&
+                !active.TakeoverRequested && !active.ReplayDrivingStarted && active.Choices.IsVisibleChoicePending)
+                StartReplayDriver(active, host);
+        }
+        if (active.Result != null && CurrentCombatRefinement.DeferAutomatic(active.Result, Start)) return;
+        Start();
     }
 
     private static void StartReplayDriver(ActivePlan active, NGame host)

@@ -59,6 +59,7 @@ internal sealed class PenNibPredictionState(PenNib relic) : IPredictionStateFork
     public int AttacksPlayed { get; set; } = relic.AttacksPlayed;
 
     public CardModel? AttackToDouble { get; set; }
+    public bool CanContinueManualChoice => AttackToDouble is null;
 
     public object Fork(PredictionForkContext context)
     {

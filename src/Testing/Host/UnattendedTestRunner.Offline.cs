@@ -283,6 +283,12 @@ internal sealed partial class UnattendedTestRunner
                     if (ContinuationStamp.CaptureLive(combat) != before)
                         throw new InvalidOperationException("HP modifier contract changed live combat.");
                     break;
+                case "SHOW-OFF-GROWTH":
+                    await _runner.AssertAimRetentionAsync(combat, combat.Players.Single());
+                    await _runner.AssertSoloArrowChoiceAsync(combat, combat.Players.Single());
+                    await _runner.AssertFoolArrowMirrorsAsync(combat, combat.Players.Single());
+                    await _runner.AssertShowOffGrowthAsync(combat, combat.Players.Single());
+                    break;
                 case "TURN-POWER-ORDERING": await _runner.AssertTurnPowerOrderingAsync(combat, combat.Players.Single()); break;
                 case "AUTOMATION-CAPTURED-ROOT": await _runner.AssertAutomationRootAsync(combat, combat.Players.Single()); break;
                 case "MELANCHOLY-OSTY-DEATH": await _runner.AssertMelancholyOstyDeathAsync(combat, combat.Players.Single()); break;

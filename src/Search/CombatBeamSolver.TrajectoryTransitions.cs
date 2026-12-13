@@ -85,7 +85,7 @@ internal sealed partial class CombatBeamSolver
     // Trajectory searches revisit prefixes. Simulate the legal successors of this exact position without
     // charging Beam's shared transposition, dominance or cycle-admission tables.
     private List<SearchNode> BuildTrajectoryChildren(SearchNode parent, bool enumeratePhysicalCards = false,
-        bool allowOptionalPotions = true, PolicyExpansion? prior = null)
+        bool allowOptionalPotions = true, PolicyExpansion? prior = null, List<SearchNode>? scratch = null, bool sampleSelections = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (parent.IsTerminal || parent.Snapshot.PlayerDead || parent.Snapshot.AllEnemiesDead
@@ -101,7 +101,7 @@ internal sealed partial class CombatBeamSolver
             // The scope ends before scoring, strict verification or a proof can
             // revisit this parent. Setup choices never enter this path.
             var previous = _choiceExpansion;
-            _choiceExpansion = prior.SampleChoices(parent, allowOptionalPotions) ? prior : null;
+            _choiceExpansion = prior.SampleChoices(parent, allowOptionalPotions || sampleSelections) ? prior : null;
             try
             {
                 float endTurn = prior.Expand(this, parent, batch, allowOptionalPotions);
@@ -121,7 +121,8 @@ internal sealed partial class CombatBeamSolver
             GenerateRawEndTurnCandidates(parent, batch, publishBaselines: false);
         }
 
-        List<SearchNode> children = new(batch.Cards.Count + batch.Potions.Count + batch.EndTurns.Count);
+        var children = scratch ?? new List<SearchNode>(batch.Cards.Count + batch.Potions.Count + batch.EndTurns.Count);
+        if (children.Count != 0) throw new InvalidOperationException("Unreleased ILS expansion buffer.");
         foreach (RawCardCandidate card in batch.Cards)
             children.Add(card.Node);
         children.AddRange(batch.Potions);

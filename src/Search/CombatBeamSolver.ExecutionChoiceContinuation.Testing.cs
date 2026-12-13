@@ -3,6 +3,50 @@ namespace CombatSolver;
 internal sealed partial class CombatBeamSolver
 {
     internal SimulationSnapshot ReplayTurnSetupForTesting() => ReplayTurnSetup([]);
+
+    internal (string Selection, float Choice, float Policy)[] SetupScoresForTesting()
+    {
+        using var scope = SimulationNotificationIsolation.Enter();
+        var priors = new OpeningPriors();
+        var roots = BuildTurnSetupRoots(priors);
+        try
+        {
+            return roots.Where(item => item.Choices.Count > 0).Select(item =>
+            {
+                var response = item.Choices[0];
+                var scores = priors.Read(response);
+                return (string.Join("/", response.Cards.Select(c => c.CardId)), scores.Choice, scores.Policy);
+            }).ToArray();
+        }
+        finally { foreach (var item in roots) item.Snapshot.ReleaseSimulator(); }
+    }
+
+    // Same frozen Start input on either side of a real native selector opening.
+    // Compare the complete set of first actions, including targets and choices.
+    internal (string Selection, string[] Actions)[] SetupActionsForTesting()
+    {
+        using var scope = SimulationNotificationIsolation.Enter();
+        var roots = BuildTurnSetupRoots();
+        try
+        {
+            return roots.Select(item =>
+            {
+                var s = item.Snapshot;
+                var parent = new SearchNode(null, 0, s.PotionUseCount, s.PotionStrategicCost,
+                    s.Turn, SearchRouteTraits.None, 0, s.Score, s.StateKey, s.HasRisk,
+                    s.BoundaryReason, false, null, s, CombatProgressState.Capture(s));
+                var actions = s.BoundaryReason == SearchBoundaryReason.None && !s.PlayerDead && !s.AllEnemiesDead
+                    ? BuildTrajectoryChildren(parent) : [];
+                try
+                {
+                    return (string.Join("/", item.Choices.SelectMany(c => c.Cards).Select(c => c.CardId)),
+                        actions.Select(c => PolicyActionIdentityToken(c.Action!)).Order(StringComparer.Ordinal).ToArray());
+                }
+                finally { foreach (var child in actions) child.Snapshot.ReleaseSimulator(); }
+            }).ToArray();
+        }
+        finally { foreach (var candidate in roots) candidate.Snapshot.ReleaseSimulator(); }
+    }
     internal SimulationSnapshot ReplayEndTurnForTesting() => Replay([new(PlanActionKind.EndTurn, _startTurnNumber)]);
 
     internal (PlanAction Action, SimulationSnapshot Snapshot) VerifyForcedTurnChoiceReplayForTesting()

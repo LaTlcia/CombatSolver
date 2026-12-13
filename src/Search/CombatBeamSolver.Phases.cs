@@ -1140,7 +1140,7 @@ internal sealed partial class CombatBeamSolver
         PublishProgress(_startTurnNumber, 0, 0, 1, 0, "初始化", force: true);
         IReadOnlyList<(IReadOnlyList<PlanCardChoice> Choices, SimulationSnapshot Snapshot)> rootCandidates =
             _includeTurnSetup
-                ? BuildTurnSetupRoots()
+                ? SearchOpenings()
                 : [([], Replay([]))];
         if (rootCandidates.Count == 0)
             throw new InvalidOperationException("回合准备阶段没有生成可搜索状态。");
@@ -2441,8 +2441,8 @@ internal sealed partial class CombatBeamSolver
             return ApplyFixedPrefix(seed, _fixedPrefixActions, _resetFixedPrefixSchedulingBaseline);
 
         // Only a locally generated legal opening may own this exact ordered prefix.
-        if (!SameObservedChoices(seed.GetTurnSetupChoices(), VerifyPlayableSuffix ? [] : proposed.TurnSetupChoices)
-            || seed.GetTurnSetupPlayState()?.StateText != (VerifyPlayableSuffix ? null : proposed.TurnSetupPlayState?.StateText))
+        if (!SameObservedChoices(seed.GetTurnSetupChoices(), VerifyPlayableSuffix ? [] : RequiredSetup?.Choices ?? proposed.TurnSetupChoices)
+            || seed.GetTurnSetupPlayState()?.StateText != (VerifyPlayableSuffix ? null : RequiredSetup?.Play.StateText ?? proposed.TurnSetupPlayState?.StateText))
         {
             seed.Snapshot.ReleaseSimulator();
             return null;

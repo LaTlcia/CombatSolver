@@ -12,6 +12,17 @@ internal sealed partial class SolverSettingsPanel
             1, processors, SolverText.Format($"本机可选 1–{processors}。当前战斗、后台优化和下一战预览共用这些线程，求解子进程共用 8 GB 内存。"));
 
         threads.Name = "SearchThreadLimitInput";
+        CheckButton quick = CreateToggle();
+        quick.Name = "QuickThinkingToggle";
+        AddBasicRow(grid, SolverText.Get("快速思考"), quick,
+            SolverText.Get("开启后按原节奏自动执行。关闭后，单人和本席自动执行会在本次预算内继续尝试降损。可随时立即执行当前路线。"));
+        _reloadInputs.Add(data => quick.SetPressedNoSignal(data.QuickThinking));
+        quick.Toggled += enabled =>
+        {
+            if (_loading) return;
+            SolverSettings.Update(SolverSettings.Current with { QuickThinking = enabled });
+            SolverOverlay.RefreshControls();
+        };
         OptionButton mode = CreateOptionInput(215);
         mode.Name = "BackgroundSearchModeInput";
         mode.AddItem(SolverText.Get("关闭"), (int)BackgroundSearchMode.Off);
@@ -56,6 +67,8 @@ internal sealed partial class SolverSettingsPanel
     private bool SearchResourceControlsMatchSettings(SolverSettingsData settings)
         => _performancePage.FindChild("SearchThreadLimitInput", owned: false) is LineEdit threads
            && int.TryParse(threads.Text, out int count) && count == SolverSettings.ResolveSearchThreadLimit(settings)
+           && _performancePage.FindChild("QuickThinkingToggle", owned: false) is CheckButton quick
+           && quick.ButtonPressed == settings.QuickThinking
            && _performancePage.FindChild("BackgroundSearchModeInput", owned: false) is OptionButton mode
            && mode.GetItemId(mode.Selected) == (int)settings.BackgroundMode
            && _performancePage.FindChild("BackgroundSearchSecondsInput", owned: false) is LineEdit seconds

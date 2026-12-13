@@ -37,10 +37,7 @@ internal static partial class EndTurnPowerSupport
                 case TemporaryThornsPower when owner.Side != side:
                     combat.RetireTemporaryStat(power);
                     break;
-                case KiVersePower or QuietusPower or EncorePower or ShowOffPower or KnockdownPower when ownerParticipates:
-                    combat.SetPowerAmount(power, 0);
-                    break;
-                case DislikeYouPower when side == CombatSide.Player:
+                case KiVersePower or QuietusPower or EncorePower or KnockdownPower when ownerParticipates:
                     combat.SetPowerAmount(power, 0);
                     break;
                 case AmnesiaPower when side != CombatSide.Enemy:

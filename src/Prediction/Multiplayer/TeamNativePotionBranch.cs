@@ -43,7 +43,7 @@ internal sealed partial class TeamNativePotionBranch
     internal IReadOnlyList<PredictedCard> Hand(ulong actor) => Combat.Players.FirstOrDefault(p => p.NetId == actor) is { } seat
         ? Simulator.State.GetPlayerCombatState(seat).Hand.Cards : [];
 
-    private bool CanAct(Player p) => Hp(p.Creature) > 0 &&
+    internal bool CanAct(Player p) => Hp(p.Creature) > 0 &&
         !_ready.Contains(p.NetId) && (_extraPlayers.Length == 0 || _extraPlayers.Contains(p.NetId));
     private readonly Dictionary<(ulong, int), TeamPotionRule> _rootRules;
     private readonly HashSet<uint> _deaths;
@@ -152,13 +152,15 @@ internal sealed partial class TeamNativePotionBranch
         => ActionSuccessors(token, expected, actorFilter, null);
 
     internal IEnumerable<(TeamAction Action, TeamNativePotionBranch Branch)> SampleActions(
-        CancellationToken token, ulong actor, Random random) => ActionSuccessors(token, null, actor, random);
+        CancellationToken token, ulong actor, Random random, ITeamSampling? sampling = null)
+        => ActionSuccessors(token, null, actor, random, sampling);
 
     private IEnumerable<(TeamAction Action, TeamNativePotionBranch Branch)> ActionSuccessors(
-        CancellationToken token, TeamAction? expected, ulong? actorFilter, Random? random)
+        CancellationToken token, TeamAction? expected, ulong? actorFilter, Random? random, ITeamSampling? sampling = null)
     {
         using var isolation = SimulationNotificationIsolation.Enter();
         if (Simulator.IsOverOrEnding) yield break;
+        var plays = actorFilter is { } actor ? sampling?.BeginSeat(actor) : null;
         foreach (Player p in Combat.Players)
         {
             token.ThrowIfCancellationRequested();
@@ -186,6 +188,7 @@ internal sealed partial class TeamNativePotionBranch
                         target?.CombatId, target == null ? 0 : Hp(target), target?.Player != null,
                         target != null && Combat.Enemies.Contains(target))) continue;
                     var action = new TeamAction(p.NetId, "Potion", potion.Id.Entry, target?.CombatId, slot);
+                    if (plays != null) { plays.Add(new(p, target, action)); continue; }
                     foreach (var path in ApplyWithChoices(p, target, action, expected, token, random)) yield return path;
                 }
             }
@@ -196,15 +199,25 @@ internal sealed partial class TeamNativePotionBranch
                 token.ThrowIfCancellationRequested();
                 PredictedCard card = hand[slot];
                 if (expected != null && (expected.ItemId != card.Preview.Id.Entry || expected.Slot != slot)) continue;
-                if (!Combat.CanPlayCard(Simulator, card)) continue;
+                if (!Combat.CanPlayCard(Simulator, card, out int energy, out int stars)) continue;
                 foreach (var target in Targets(p, Simulator.GetTargetType(card)))
                 {
                     if (expected != null && expected.TargetId != target?.CombatId) continue;
                     var action = new TeamAction(p.NetId, "Card", card.Preview.Id.Entry, target?.CombatId, slot);
+                    if (plays != null) { plays.Add(new(p, target, action, energy, stars)); continue; }
                     foreach (var successor in ApplyWithChoices(p, target, action, expected, token, random))
                         yield return successor;
                 }
             }
+        }
+        if (plays is not { Count: > 0 }) yield break;
+        int kept = sampling!.Rank(this, plays);
+        if (kept < plays.Count) Limits |= TeamBoundaryKind.ChoiceSamplingLimited;
+        for (int i = 0; i < kept; i++)
+        {
+            var play = plays[i];
+            foreach (var path in ApplyWithChoices(play.Actor, play.Target, play.Action, expected, token, random, sampling))
+                yield return path;
         }
     }
 
@@ -229,7 +242,8 @@ internal sealed partial class TeamNativePotionBranch
         int PrimaryIndex = 0);
 
     private IEnumerable<(TeamAction, TeamNativePotionBranch)> ApplyWithChoices(Player actor, Creature? target,
-        TeamAction action, TeamAction? expected, CancellationToken token, Random? random)
+        TeamAction action, TeamAction? expected, CancellationToken token, Random? random,
+        ITeamSampling? sampling = null, TeamPendingReceipt? receipt = null)
     {
         // An action owns one DFS frontier. Only a fully unwound program can replace
         // ordinary replay; unsupported frames keep the original complete action path.
@@ -298,7 +312,9 @@ internal sealed partial class TeamNativePotionBranch
                 var prompt = new TurnStartChoiceRequest(string.Empty, primarySpec.Effect, primarySpec.SourcePile,
                     primarySpec.MinCount, primarySpec, primarySpec.ContextId) { Chooser = owner };
                 var pause = child.CaptureActionPause(action, group, prompt, prepared);
-                foreach (var option in ChoicesFor(primarySpec, random, wanted, offset, group, owner == actor.NetId ? null : owner).Reverse())
+                if (receipt != null && (pause == null || group == 0 && !MatchesPanel(receipt, prompt))) continue;
+                foreach (var option in ChoicesFor(primarySpec, random, wanted, offset, group, owner == actor.NetId ? null : owner,
+                    sampling, child.Simulator, owner).Reverse())
                 {
                     var choice = option with { Chooser = owner };
                     frontier.Push(selection with { PotionChoice = choice, Seed = pause, PrimaryIndex = primaryIndex });
@@ -308,7 +324,9 @@ internal sealed partial class TeamNativePotionBranch
             if (child.Combat.PendingTurnStartChoice is { Spec: { } spec } request)
             {
                 var pause = child.CaptureActionPause(action, group, request, null);
-                foreach (var option in ChoicesFor(spec, random, wanted, offset, group, request.Chooser == actor.NetId ? null : request.Chooser).Reverse())
+                if (receipt != null && (pause == null || group == 0 && !MatchesPanel(receipt, request))) continue;
+                foreach (var option in ChoicesFor(spec, random, wanted, offset, group, request.Chooser == actor.NetId ? null : request.Chooser,
+                    sampling, child.Simulator, request.Chooser ?? actor.NetId).Reverse())
                 {
                     var choice = option with { SourceId = request.SourceId, ContextId = request.ContextId,
                         Timing = request.Timing, Chooser = request.Chooser };
@@ -340,7 +358,7 @@ internal sealed partial class TeamNativePotionBranch
             int actionTokens = selected?.Length ?? 0;
             if (expected != null && !(selected ?? []).SequenceEqual((expected.Choices ?? []).Take(actionTokens))) continue;
             var endTokens = expected == null ? null : (expected.Choices ?? []).Skip(actionTokens).ToArray();
-            foreach (var (roundChoices, result) in child.RoundSuccessors(token, endTokens, random, _options.ChoiceWidth - emitted))
+            foreach (var (roundChoices, result) in child.RoundSuccessors(token, endTokens, random, _options.ChoiceWidth - emitted, sampling))
             {
                 result.LastActionAdvancedPhase = true;
                 result.LastPotionChoices = decisions;
@@ -442,17 +460,22 @@ internal sealed partial class TeamNativePotionBranch
         => RoundSuccessors(token, expectedChoices, null);
 
     internal IEnumerable<(string[]? Choices, TeamNativePotionBranch Branch)> SampleEndRound(
-        CancellationToken token, Random random)
+        CancellationToken token, Random random, ITeamSampling? sampling = null)
     {
         // Candidates() requests the phase edges once for every physical parent expansion.
         // Most parents are expanded only once. Avoid filling the cache with cold siblings.
         _hotParent = _sampled;
         _sampled = true;
-        return RoundSuccessors(token, null, random, _options.ChoiceWidth);
+        return RoundSuccessors(token, null, random, _options.ChoiceWidth, sampling);
     }
 
+    internal delegate void PendingObserver(CombatPredictionSimulator sim, Player player,
+        TurnStartChoiceRequest request, IReadOnlyList<PlanCardChoice> choices);
+
     private IEnumerable<(string[]? Choices, TeamNativePotionBranch Branch)> RoundSuccessors(
-        CancellationToken token, IReadOnlyList<string>? expectedChoices, Random? random, int remaining = int.MaxValue)
+        CancellationToken token, IReadOnlyList<string>? expectedChoices, Random? random, int remaining = int.MaxValue,
+        ITeamSampling? sampling = null, Pause? opening = null, ulong? firstSeat = null,
+        PendingObserver? observe = null)
     {
         using var isolation = SimulationNotificationIsolation.Enter();
         if (random == null) RoundBoundaryReason = null;
@@ -463,7 +486,21 @@ internal sealed partial class TeamNativePotionBranch
             yield break;
         }
         var pending = new Stack<(PlanCardChoice[] Choices, string[] Tokens, Pause? Seed)>();
-        pending.Push(([], [], null));
+        if (opening == null) pending.Push(([], [], null));
+        else
+        {
+            var request = opening.Responses.Single(r => r.Request.Chooser == firstSeat).Request;
+            var options = ChoicesFor(request.Spec!, null, expectedChoices, 0, 0, firstSeat,
+                null, Simulator, firstSeat!.Value);
+            if (expectedChoices == null)
+                observe?.Invoke(Simulator, Combat.Players.Single(s => s.NetId == firstSeat), request, options);
+            foreach (var option in options.Reverse())
+            {
+                var answer = option with { SourceId = request.SourceId, ContextId = request.ContextId,
+                    Timing = request.Timing, Chooser = firstSeat };
+                pending.Push(([answer], EncodeChoices(answer, 0, firstSeat), opening));
+            }
+        }
         while (pending.TryPop(out var path))
         {
             token.ThrowIfCancellationRequested();
@@ -484,7 +521,12 @@ internal sealed partial class TeamNativePotionBranch
             {
                 _cache?.RecordStart();
                 child = Fork();
+                child._ready = System.Collections.Frozen.FrozenSet<ulong>.Empty;
             }
+            // A resumed opening can auto-play a turn-ending card after its last
+            // reply. Record the new seat locks before Advance starts a fresh
+            // continuation capture. No ready flags carry over from the old turn.
+            if (resumed && progress?.FirstStarting != null) child.ReadyRequestedPlayers();
             ulong[] nextExtra = [];
             string? reason = resumed
                 ? TeamRoundTransition.Advance(child.Simulator, child.Combat, child._deaths, child._extraPlayers,
@@ -493,6 +535,11 @@ internal sealed partial class TeamNativePotionBranch
             if (reason != null)
             {
                 var request = child.Combat.PendingTurnStartChoice;
+                // Enemy-triggered single-player prompts bypass the seat queue
+                // and may omit their sole chooser. Never infer a multiplayer seat.
+                if (request is { Timing: PlanChoiceTiming.EnemyTurn, Chooser: null, Spec: not null, TeamSetupConflict: null }
+                    && child.Combat.Players.Count == 1)
+                    request = request with { Chooser = child.Combat.Players[0].NetId };
                 if (request?.Chooser == null || request.Spec == null || request.TeamSetupConflict != null)
                 {
                     Reject(reason, request?.TeamSetupConflict != null
@@ -506,6 +553,14 @@ internal sealed partial class TeamNativePotionBranch
                     next = captured;
                     responses = captured.Responses.ToArray();
                     if (random != null) random.Shuffle(responses);
+                }
+                else if (TeamTurnStartResponses.CanReplaySolo(child.Combat, request)
+                    && (path.Seed != null || child.Combat.LastActionChoicesConsumed == path.Choices.Length))
+                {
+                    // No inter-seat ordering ambiguity. Rebuild the complete
+                    // turn prefix and validate each response on its real panel.
+                    next = null;
+                    responses = [new(request, TeamResumePoint.SoloReplay, null)];
                 }
                 else if (request.Timing == PlanChoiceTiming.EnemyTurn)
                 {
@@ -524,7 +579,8 @@ internal sealed partial class TeamNativePotionBranch
                     var prompt = response.Request;
                     ulong owner = prompt.Chooser!.Value;
                     int group = path.Choices.Length;
-                    foreach (var option in ChoicesFor(prompt.Spec!, random, expectedChoices, path.Tokens.Length, group, owner).Reverse())
+                    foreach (var option in ChoicesFor(prompt.Spec!, random, expectedChoices, path.Tokens.Length, group, owner,
+                        sampling, child.Simulator, owner).Reverse())
                     {
                         var choice = option with { SourceId = prompt.SourceId, ContextId = prompt.ContextId,
                             Timing = prompt.Timing, Chooser = owner };
@@ -543,8 +599,8 @@ internal sealed partial class TeamNativePotionBranch
             child.LastRoundChoices = path.Choices;
             child._extraPlayers = nextExtra;
             child.AtExtraTurnStart = nextExtra.Length != 0;
-            child._ready = new HashSet<ulong>();
-            if (child.ReadyRequestedPlayers() && !child.TerminalOutcome.HasValue && child.EndingPlayers().Length == 0)
+            child.ReadyRequestedPlayers();
+            if (child._ready.Count != 0 && !child.TerminalOutcome.HasValue && child.EndingPlayers().Length == 0)
             {
                 Reject("所有队员在开场自动结束回合");
                 continue;

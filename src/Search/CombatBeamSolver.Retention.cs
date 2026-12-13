@@ -157,6 +157,11 @@ internal sealed partial class CombatBeamSolver
 
     private SimulationSnapshot ReplayReleasedPrefix(SearchNode fallback)
     {
+        // A focused tree owns exactly one settled root. Replay forks its
+        // parent, so the ordered choice prefix never needs to be executed again.
+        if (_focusedCheckpoint is { } frozen && _focusedSetup is { } receipt &&
+            SameObservedChoices(receipt.Choices, fallback.GetTurnSetupChoices()))
+            return Replay(fallback.Actions, frozen.Open(), _startTurnNumber);
         SimulationSnapshot? turnSetupRoot = _includeTurnSetup
             ? ReplayTurnSetup(fallback.GetTurnSetupChoices())
             : null;
@@ -1712,7 +1717,7 @@ internal sealed partial class CombatBeamSolver
     {
         // Larger retained pools otherwise require a quadratic reference scan. Keep the
         // allocation-free path for tiny pools; snapshot identity (not node identity) owns retention.
-        if (retained.Count > 8)
+        if (retained.Count > 16 && candidates.Count > 32)
         {
             HashSet<SimulationSnapshot> retainedSnapshots = new(
                 retained.Count, ReferenceEqualityComparer.Instance);
@@ -1724,12 +1729,13 @@ internal sealed partial class CombatBeamSolver
             return;
         }
 
-        foreach (SearchNode candidate in candidates)
+        for (int i = 0; i < candidates.Count; ++i)
         {
+            var candidate = candidates[i];
             bool keepSnapshot = false;
-            foreach (SearchNode survivor in retained)
+            for (int j = 0; j < retained.Count; ++j)
             {
-                if (!ReferenceEquals(candidate.Snapshot, survivor.Snapshot))
+                if (!ReferenceEquals(candidate.Snapshot, retained[j].Snapshot))
                     continue;
                 keepSnapshot = true;
                 break;

@@ -18,7 +18,11 @@ internal static partial class WorkerPortfolio
         private SolverProgress _frame = new(root.StartTurnNumber, root.StartTurnNumber,
             0, 0, 0, 0, policy.Profile.MaxExpandedNodes, 0, 0, 0, "正在搜索");
         private SolverResult? _verified;
-        private long _primaryNodes, _lastProgressMs = -HeartbeatMs, _lastImprovementMs;
+        private readonly ThinkingWindow _window = policy.ForegroundWindow ??
+            new(policy.BudgetOverrideMilliseconds ?? policy.Profile.SoftTimeBudgetMilliseconds, policy.QuickThinking);
+        private readonly long _offset = policy.ForegroundWindow is { } request
+            ? Math.Max(0, (long)Stopwatch.GetElapsedTime(request.Started, started).TotalMilliseconds) : 0;
+        private long _primaryNodes, _lastProgressMs = -HeartbeatMs;
         private long? _closedChildNodes;
         private int _lastReviewed;
         private int _version = -1; // -1 reserved for a cached plan, positive IDs for the primary.
@@ -33,8 +37,8 @@ internal static partial class WorkerPortfolio
         internal CancellationToken Token => stop.Token;
 
         // Preserve the full improvement window for short and medium requests.
-        internal static int PatienceMs(int totalMs) =>
-            totalMs <= 40_000 ? 0 : Math.Clamp(totalMs / 10, 6_000, 15_000);
+        internal static int PatienceMs(int totalMs, bool quick = true) =>
+            ThinkingWindow.PatienceMs(totalMs, quick);
 
         internal void Primary(SolverProgress update)
         {
@@ -50,7 +54,7 @@ internal static partial class WorkerPortfolio
         {
             _primaryNodes = nodes;
             _primaryFinished = true;
-            _lastImprovementMs = now;
+            _window.FinishPrimary(_offset + now);
             if (victory != null) Offer(victory, now);
         }
 
@@ -65,7 +69,7 @@ internal static partial class WorkerPortfolio
             if (previous?.CompleteVictoryCost is not { } old || cost.CompareTo(old) < 0)
                 LocalLed = local;
             _verified = selected;
-            _lastImprovementMs = now; // strict WinCost improvement or new/better Hopper evidence
+            _window.Improved(_offset + now); // strict WinCost improvement or new/better Hopper evidence
             if (publish == null || stop.IsCancellationRequested) return;
             var frame = _frame;
             if (frame.CompleteVictoryCost is { } shown && shown.CompareTo(selected.CompleteVictoryCost!.Value) <= 0 &&
@@ -99,12 +103,12 @@ internal static partial class WorkerPortfolio
             DrainLocal(now);
             if (_changed || now - _lastProgressMs >= HeartbeatMs) Send(now);
             if (!_primaryFinished || _verified == null || stop.IsCancellationRequested) return;
-            int patience = PatienceMs(_totalMs);
+            int patience = _window.Patience;
             if (WinCost.PolicyOptimal(_verified.CompleteVictoryCost)) stop.Cancel();
-            else if (patience > 0 && now - _lastImprovementMs >= patience)
+            else if (patience > 0 && _window.Remaining(_offset + now) == 0)
             {
                 policy.Diagnostics.Info($"[CombatSolver/Workers] stop=post_primary_stall elapsed_ms={now} " +
-                    $"patience_ms={patience} last_improvement_ms={_lastImprovementMs} cost={_verified.CompleteVictoryCost}");
+                    $"patience_ms={patience} last_improvement_ms={_window.LastImprovement} cost={_verified.CompleteVictoryCost}");
                 stop.Cancel();
             }
         }

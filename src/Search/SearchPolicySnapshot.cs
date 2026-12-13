@@ -19,6 +19,9 @@ internal sealed record SearchPolicySnapshot(
     SearchFramePressureSignal FramePressureSignal,
     SearchMemoryPressureSignal MemoryPressureSignal)
 {
+    // Scheduling is deliberately excluded from route identity, pricing and state equivalence.
+    internal bool QuickThinking { get; init; } = true;
+    internal ThinkingWindow? ForegroundWindow { get; init; }
     internal ExternalActionPriorSnapshot? ExternalPrior { get; init; }
     public int? HopperRecoveryHpAllowance { get; init; }
     internal VictoryExitCandidates? VictoryExits { get; init; }

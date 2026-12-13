@@ -52,10 +52,12 @@ internal static partial class CardChoiceSupport
         var features = new CombatChoiceFeatures(window.Simulator, window.Player, spec, options, row);
         Span<ChoiceRank> ranks = candidates.Count <= 128
             ? stackalloc ChoiceRank[candidates.Count] : new ChoiceRank[candidates.Count];
+        using var batch = new CombatChoiceGuidance.Batch(window.Scorer == CombatChoiceGuidance.Bias ? candidates.Count : 0);
         for (int i = 0; i < candidates.Count; i++)
         {
             float keep = features.Read(candidates[i], out float filter, out float cycle);
-            float model = window.Scorer?.Invoke(row) ?? 0;
+            if (batch.Enabled) batch.Add(i, row);
+            float model = batch.Enabled ? 0 : window.Scorer?.Invoke(row) ?? 0;
             if (!float.IsFinite(model)) throw new InvalidOperationException("Non-finite choice prior.");
             // Discard already prices Sly, affordability and scarcity in row 23.
             // Exhaust also loses future access to selected cards. Charge the
@@ -63,8 +65,14 @@ internal static partial class CardChoiceSupport
             // without changing the teacher's input or the legal choice set.
             if (window.PotionSubset && spec.Effect == PlanChoiceEffect.Exhaust)
                 keep -= .5f * (row[12] + row[19] + row[22]);
-            float score = keep + model;
-            ranks[i] = new(score, score + filter, score + cycle);
+            ranks[i] = new(keep + model, filter, cycle);
+        }
+        ReadOnlySpan<float> predictions = batch.Enabled ? batch.Score(candidates.Count) : [];
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            var rank = ranks[i];
+            float score = rank.Keep + (batch.Enabled ? predictions[i] : 0);
+            ranks[i] = new(score, score + rank.Filter, score + rank.Cycle);
             if (!scores.IsEmpty) scores[i] = score;
         }
         if (window.Width >= candidates.Count) return;

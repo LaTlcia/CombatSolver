@@ -7,11 +7,14 @@ internal enum OpeningFamily { Engine, Guard, Tempo, Cycle }
 
 // One producer per request. No nodes, simulation models, writable choice lists
 // or lane-owned caches can cross this boundary.
-internal sealed class IlsOpeningPool(int producer)
+internal sealed class IlsOpeningPool(int producer, bool privateSetup = false)
 {
     internal const int Capacity = 12;
     internal const int LastTurn = 5;
     internal int Producer { get; } = producer;
+    // A Start receipt belongs to exactly one settled choice. No other lane
+    // is allowed to consume it, so its owner must have access to every slot.
+    internal bool PrivateSetup { get; } = privateSetup;
     internal sealed record Seed(OpeningFamily Family, ImmutableArray<PlanAction> Actions,
         StateFingerprint State, ContinuationStamp Stamp, int HpLost, int Potions, int Price)
     {
@@ -139,7 +142,7 @@ internal sealed class IlsOpeningPool(int producer)
                 for (int i = 0; i < layer.Seeds.Length; i++)
                 {
                     int bit = 1 << i;
-                    if (Producer > 1 && (i % 3 + i / 3) % Producer != lane % Producer) continue;
+                    if (!PrivateSetup && Producer > 1 && (i % 3 + i / 3) % Producer != lane % Producer) continue;
                     if (pass == 0 && layer.Seeds[i].Family != preferred || (Volatile.Read(ref layer.Claimed) & bit) != 0)
                         continue;
                     if ((Interlocked.Or(ref layer.Claimed, bit) & bit) == 0) return layer.Seeds[i];

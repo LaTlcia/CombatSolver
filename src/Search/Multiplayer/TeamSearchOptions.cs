@@ -9,5 +9,6 @@ internal sealed record TeamSearchOptions(int MaxPhases = 24, int MaxActionsPerSe
     internal static TeamSearchOptions Default { get; } = new();
     public TeamPotionDirective[] PotionDirectives { get; init; } = [];
     public int? HopperRecoveryHpAllowance { get; init; }
+    public IlsRole OpeningRole { get; init; }
     public bool UseActionCache { get; init; }
 }

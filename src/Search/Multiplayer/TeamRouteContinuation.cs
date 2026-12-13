@@ -28,6 +28,37 @@ internal static class TeamRouteContinuation
             oldRoot.Boundary != null || current.Boundary != null || previous.Actions.Length == 0)
             return null;
         using var isolation = SimulationNotificationIsolation.Enter();
+        if (current.Pending != null) return null;
+        if (oldRoot.Pending is { } prompt)
+        {
+            // A real receipt only proves that the prompt finished. Compare the
+            // settled simulation for every seat, then replay the suffix afresh.
+            if (previous.Actions is not [{ Kind: "Choice" } choice, _, ..] || previous.Actions.Length > workLimit ||
+                previous.PreparedChoices?.SettledPrompt is not { } expected || current.NativeRoot.PlayDigest() != expected ||
+                observed.Length == 0 || observed[0].Action.Kind != "Choice" || observed[0].Action.ActorId != prompt.Actor ||
+                observed[0].Action.ItemId != prompt.Prompt || choice.ItemId != prompt.Prompt ||
+                observed.Length > 1 && (observed.Length != 2 || prompt.Trigger is not { } input ||
+                    observed[1].Action != input)) return null;
+            var tail = previous.Actions[1..];
+            var plans = new TeamChoiceTokens(current.Fingerprint);
+            attempts = 1;
+            int hp = 0, effective = 0, phases = 0;
+            HopperTheftForecast? forecast = null;
+            if (!TeamPotionSearch.TryReplayDetailed(current, tail, out var members, out bool won,
+                    out bool terminal, token, f => forecast = f, plans,
+                    (a, b, c) => (hp, effective, phases) = (a, b, c)) || previous.Won != won ||
+                previous.Terminal != terminal || !TeamPotionPolicy.AllowsResult(options.PotionDirectives, tail, terminal))
+                return null;
+            mode = "settled_choice";
+            var allowance = forecast == null ? null : options.HopperRecoveryHpAllowance;
+            return new TeamSearchResult(tail, members, null, false, won, tail.Length)
+            {
+                Terminal = terminal, PreparedChoices = plans, RemainingEnemyHp = hp, EffectiveEnemyHp = effective,
+                TurnsAdvanced = phases, HopperForecast = forecast, HopperAllowance = allowance,
+                HopperRoot = allowance.HasValue ? current.Fingerprint : null,
+                HopperRoutes = TeamHopperRoutes.FromRoute(members, forecast, allowance, tail, won)
+            };
+        }
         var released = observed.Where(e => e.Action.Kind == "UndoEnd").ToArray();
         var readyAgain = released.Select(e => e.Action.ActorId).ToHashSet();
         if (released.Length > 0 || observed.Length == 0)

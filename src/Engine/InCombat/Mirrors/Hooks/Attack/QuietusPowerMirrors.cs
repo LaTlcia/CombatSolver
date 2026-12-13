@@ -14,14 +14,15 @@ internal static class QuietusPowerMirrors
         AttackCommand command = context.Command;
         if (command.Attacker == power.Owner && command.DamageProps.IsPoweredAttack()
             && command.DamageProps.HasFlag(ValueProp.FromArrow) && command.ModelSource is null or CardModel)
-            context.StateStore.Get<State>(power).Command ??= command;
+            context.StateStore.Get(power, command, static active => new PendingArrowAttack(active));
     }
 
     internal static decimal ModifyDamageMultiplicative(QuietusPower power, ModifyDamageMirrorContext context)
     {
         if (context.Dealer != power.Owner || !context.Props.IsPoweredAttack()
             || !context.Props.HasFlag(ValueProp.FromArrow)) return 1;
-        AttackCommand? command = context.StateStore.Get<State>(power).Command;
+        context.StateStore.TryGetReadOnly<PendingArrowAttack>(power, out var pending);
+        AttackCommand? command = pending?.Command;
         return command is not null && context.CardSource is not null
             && !context.CardSource.References(command.ModelSource) ? 1 : power.Amount;
     }
@@ -31,23 +32,8 @@ internal static class QuietusPowerMirrors
 
     internal static void CompleteOrAbort(QuietusPower power, AfterAttackMirrorContext context, bool completed)
     {
-        State state = context.StateStore.Get<State>(power);
-        if (state.Command != context.Command) return;
-        state.Command = null;
+        if (!context.StateStore.TryGetReadOnly<PendingArrowAttack>(power, out var pending) || pending?.Command != context.Command) return;
+        context.StateStore.Remove<PendingArrowAttack>(power);
         if (completed) ((SimulatedCombatState)context.CombatState).SetPowerAmount(power, 0);
-    }
-
-    private sealed class State : IPredictionStateForkable, IPredictionForkBoundary
-    {
-        internal AttackCommand? Command;
-        public void AssertForkable()
-        {
-            if (Command is not null) throw new InvalidOperationException("Cannot fork during Quietus attack resolution.");
-        }
-        public object Fork(PredictionForkContext context)
-        {
-            AssertForkable();
-            return new State();
-        }
     }
 }

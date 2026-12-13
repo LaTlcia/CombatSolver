@@ -327,7 +327,7 @@ internal sealed partial class SimulatedCombatState
         }
     }
 
-    private static PowerModel ForkPower(PowerModel source, PredictionForkContext context)
+    private PowerModel ForkPower(PowerModel source, PredictionForkContext context)
     {
         if (context.TryRemap(source, out PowerModel? existing))
             return existing!;
@@ -341,7 +341,14 @@ internal sealed partial class SimulatedCombatState
             var data = ((MegaCrit.Sts2.Core.Models.Powers.EncorePower)fork).GetInternalData<MegaCrit.Sts2.Core.Models.Powers.EncorePower.Data>();
             var original = encore.GetInternalData<MegaCrit.Sts2.Core.Models.Powers.EncorePower.Data>();
             data.numberOfCardsPlayedSinceApplied = original.numberOfCardsPlayedSinceApplied;
-            data.cardsBeingPlayed.AddRange(original.cardsBeingPlayed.Select(context.RequireRemap));
+            // The fork maps physical PredictedCards. Encore stores the model
+            // the native card-play hook saw, which may be a COW preview.
+            foreach (var playing in original.cardsBeingPlayed)
+            {
+                var card = _registeredCombatCards?.FirstOrDefault(c => c.References(playing))
+                    ?? throw new InvalidOperationException("Encore lost its registered playing card.");
+                data.cardsBeingPlayed.Add(context.RequireRemap(card).Preview);
+            }
         }
         if (source is LullabyPower lullaby)
             fork.GetInternalData<LullabyPower.Data>().paidCompletions.UnionWith(

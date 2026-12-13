@@ -8,6 +8,19 @@ internal static class TeamSearchSession
     private static readonly object SettingsGate = new();
     private static event Action? BackgroundPolicyChanged;
 
+    internal static bool AllAliveVictory(TeamSearchResult? route)
+        => route is { Won: true, Terminal: true, Members.Length: > 0 } &&
+            route.Members.All(m => m.HpAfter > 0);
+
+    // Check the same per-seat lower bounds as TeamPotionSearch.ReachedMinimum.
+    // A verified forced use must belong to that seat. An automatic revive cannot pay for it.
+    internal static bool PolicyOptimal(TeamSearchResult route, IReadOnlyList<TeamPotionDirective> directives)
+        => AllAliveVictory(route) && route.TurnsAdvanced == 0 && !TeamHopperRoutes.Lost(route.HopperForecast) &&
+            (!route.HopperAllowance.HasValue || route.HopperRoutes is { Recovery: not null, Escape: not null }) &&
+            TeamPotionPolicy.AllowsResult(directives, route.Actions, true) &&
+            route.Members.All(m => m.HpLost == 0 && m.DirectKillHpLost == 0 &&
+                m.PotionsUsed.Length == directives.Count(d => d.ActorId == m.PlayerId && d.Directive == SolverPotionDirective.Force));
+
     internal static bool CheckCandidate(TeamDecisionRoot root, TeamSearchResult candidate, CancellationToken token,
         out TeamChoiceTokens plans)
     {
@@ -33,6 +46,7 @@ internal static class TeamSearchSession
 
     internal static void SettingsChanged(SolverSettingsData old, SolverSettingsData current)
     {
+        if (old.QuickThinking != current.QuickThinking) TeamAdviceSession.QuickThinkingChanged(current.QuickThinking);
         if (old.BackgroundMode == current.BackgroundMode &&
             old.BackgroundTimeLimitSeconds == current.BackgroundTimeLimitSeconds) return;
         lock (SettingsGate) BackgroundPolicyChanged?.Invoke();
@@ -81,9 +95,10 @@ internal static class TeamSearchSession
     internal static async Task RunPreparedAsync(TeamDecisionRoot root, TeamDecisionRoot checkRoot, Task<TeamWorkerRequest?> preparation,
         SolverSearchProfile profile, TeamSearchOptions options, TeamSearchResult? retained,
         Action<TeamSearchResult> publish, Action backgroundStarted, CancellationToken token,
-        WorkerActivity? request = null, int? seed = null)
+        WorkerActivity? request = null, int? seed = null, ThinkingWindow? thinking = null,
+        Action<bool>? verifying = null)
     {
-        var clock = Stopwatch.StartNew();
+        var clock = thinking ?? new ThinkingWindow(profile.SoftTimeBudgetMilliseconds, SolverSettings.Current.QuickThinking, team: true);
         if (root.Fingerprint != checkRoot.Fingerprint || root.BattleId != checkRoot.BattleId)
             throw new InvalidOperationException("Team search and replay roots differ.");
         if (root.NativeRoot != null && ReferenceEquals(root.NativeRoot, checkRoot.NativeRoot))
@@ -111,8 +126,13 @@ internal static class TeamSearchSession
         // An earlier empty boundary is a status message, not an evaluated route.
         TeamSearchResult? best = retained is { Members.Length: > 0 } &&
             TeamPotionPolicy.AllowsResult(options.PotionDirectives, retained.Actions, retained.Terminal) ? retained : null;
+        if (AllAliveVictory(best)) clock.Improved(clock.ElapsedMs);
         int remainingNodes = profile.MaxExpandedNodes;
         bool foreground = true;
+        int refineMs = 5_000;
+        bool AutomaticWait() => clock.Automatic && !clock.Quick;
+        bool StopHelpers() => (foreground || AutomaticWait()) && !clock.Quick &&
+            clock.LastImprovement >= 0 && clock.Remaining(clock.ElapsedMs) == 0;
         bool reportedBoundary = false;
         const string emptyBudget = "本轮搜索预算已用完，尚未获得可复核的团队路线。";
         TeamExplorationStats totals = default;
@@ -142,11 +162,15 @@ internal static class TeamSearchSession
             try
             {
                 if (!foreground && settings.BackgroundMode == BackgroundSearchMode.Off) break;
-                bool limited = foreground || settings.BackgroundMode == BackgroundSearchMode.RemainingBudget;
+                bool waiting = !foreground && AutomaticWait();
+                bool limited = foreground || waiting || settings.BackgroundMode == BackgroundSearchMode.RemainingBudget;
                 int nodes = limited ? remainingNodes : profile.MaxExpandedNodes;
                 if (nodes <= 0) break;
                 TimeSpan? deadline = limited ? slice :
                     settings.BackgroundTimeLimitSeconds is { } limit ? backgroundStart + TimeSpan.FromSeconds(limit) : null;
+                if (waiting && settings.BackgroundMode == BackgroundSearchMode.WhileStateUnchanged &&
+                    settings.BackgroundTimeLimitSeconds is { } seconds)
+                    deadline = TimeSpan.FromTicks(Math.Min(slice.Ticks, (backgroundStart + TimeSpan.FromSeconds(seconds)).Ticks));
                 activeDeadline = deadline;
                 if (deadline.HasValue)
                 {
@@ -157,6 +181,12 @@ internal static class TeamSearchSession
                 using var cpu = await SearchWorkScheduler.AcquireAsync(foreground ? SearchWorkKind.ForegroundCombat
                     : SearchWorkKind.RefineCurrentCombat, window.Token).ConfigureAwait(false);
                 var budget = deadline.HasValue ? TimeSpan.FromTicks(Math.Min((deadline.Value - clock.Elapsed).Ticks, slice.Ticks)) : slice;
+                if (waiting)
+                {
+                    int left = Math.Min(refineMs, clock.Remaining(clock.ElapsedMs));
+                    budget = TimeSpan.FromTicks(Math.Min(budget.Ticks, TimeSpan.FromMilliseconds(left).Ticks));
+                    refineMs = Math.Min(profile.SoftTimeBudgetMilliseconds, refineMs * 2);
+                }
                 if (budget <= TimeSpan.Zero) break;
                 bool hasReplay = !preparation.IsCompleted || await preparation.ConfigureAwait(false) != null;
                 if (hasReplay && attempted.Count < TeamExitCandidates.Limit)
@@ -188,6 +218,7 @@ internal static class TeamSearchSession
                             if (!ReferenceEquals(previousRoutes, hopperRoutes) && best != null)
                             {
                                 best = best with { HopperRoutes = hopperRoutes, HopperRoot = root.Fingerprint };
+                                if (AllAliveVictory(best)) clock.Improved(clock.ElapsedMs);
                                 publish(best);
                             }
                             return;
@@ -208,6 +239,8 @@ internal static class TeamSearchSession
                             // for the route already shown; keep its actions and per-seat costs.
                             best = newProof ? best! with { Complete = true, Boundary = null, BoundaryKind = TeamBoundaryKind.None, HopperRoutes = hopperRoutes }
                                 : candidate with { PreparedChoices = plans, MarkImproved = null };
+                            if (AllAliveVictory(best) && (comparison < 0 || !ReferenceEquals(previousRoutes, hopperRoutes)))
+                                clock.Improved(clock.ElapsedMs);
                             if (nativeExits.Count > 0) best = best with { Verdict = Api.CombatVerdict.Winnable,
                                 Proof = "native-team-combat-won", NativeExits = nativeExits.Values.ToArray(), NativeCandidatesSubmitted = attempted.Count };
                             publish(best);
@@ -255,7 +288,12 @@ internal static class TeamSearchSession
                     {
                         result = TeamLocalPortfolio.Solve(root, localNodes, localBudget, localSeeds,
                             laneShare, options, route, activity, Started, Offer, tokenForSlice,
-                            message => Entry.Logger.Info(message));
+                            message => Entry.Logger.Info(message), main =>
+                            {
+                                if (!foreground) return;
+                                clock.FinishPrimary(clock.ElapsedMs);
+                                if (!clock.Quick) Offer(main);
+                            }, StopHelpers);
                     }
                 }
                 finally
@@ -263,6 +301,11 @@ internal static class TeamSearchSession
                     admissionStop.Cancel();
                     if (cpu.Token.IsCancellationRequested || result == null) workersStop.Cancel();
                     var workers = await admission.ConfigureAwait(false);
+                    while (!workers.Completion.IsCompleted && !workersStop.IsCancellationRequested)
+                    {
+                        if (StopHelpers()) { workersStop.Cancel(); break; }
+                        await Task.WhenAny(workers.Completion, Task.Delay(100)).ConfigureAwait(false);
+                    }
                     usage = await workers.Completion.ConfigureAwait(false);
                     Entry.Logger.Info($"[CombatSolver/Workers] {activity.Snapshot()}");
                     // A preempted local lane may never return its counter. Reserve its full share in that case.
@@ -318,6 +361,7 @@ internal static class TeamSearchSession
                     lock (SettingsGate) BackgroundPolicyChanged -= Interrupt;
             }
             await VerifyCandidates().ConfigureAwait(false);
+            if (AutomaticWait() && (remainingNodes == 0 || clock.Remaining(clock.ElapsedMs) == 0)) break;
             if (foreground)
             {
                 ReportEmptyBudget();
@@ -326,7 +370,7 @@ internal static class TeamSearchSession
                 backgroundStart = clock.Elapsed;
                 backgroundStarted();
             }
-            else await Task.Delay(100, token).ConfigureAwait(false);
+            else if (!AutomaticWait()) await Task.Delay(100, token).ConfigureAwait(false);
         }
         ReportEmptyBudget();
         await VerifyCandidates().ConfigureAwait(false);
@@ -334,7 +378,16 @@ internal static class TeamSearchSession
         async Task VerifyCandidates()
         {
             if (best is not { Won: true } || token.IsCancellationRequested) return;
+            verifying?.Invoke(true);
+            try { await VerifyExits().ConfigureAwait(false); }
+            finally { verifying?.Invoke(false); }
+        }
+
+        async Task VerifyExits()
+        {
+            if (best is not { Won: true } || token.IsCancellationRequested) return;
             var available = activeDeadline is { } limit ? limit - clock.Elapsed : TimeSpan.FromSeconds(30) - nativeTimeUsed;
+            if (AutomaticWait()) available = TimeSpan.FromMilliseconds(Math.Min(available.TotalMilliseconds, clock.Remaining(clock.ElapsedMs)));
             if (available <= TimeSpan.Zero) return;
             var started = clock.Elapsed;
             TeamWorkerRequest? archive;
@@ -361,6 +414,7 @@ internal static class TeamSearchSession
             {
                 if (attempted.Count >= TeamExitCandidates.Limit || !foreground && SolverSettings.Current.BackgroundMode == BackgroundSearchMode.Off) break;
                 var remaining = activeDeadline is { } end ? end - clock.Elapsed : TimeSpan.FromSeconds(30) - nativeTimeUsed;
+                if (AutomaticWait()) remaining = TimeSpan.FromMilliseconds(Math.Min(remaining.TotalMilliseconds, clock.Remaining(clock.ElapsedMs)));
                 if (remaining <= TimeSpan.Zero || token.IsCancellationRequested) break;
                 attempted.Add(actions);
                 var verifyStarted = clock.Elapsed;

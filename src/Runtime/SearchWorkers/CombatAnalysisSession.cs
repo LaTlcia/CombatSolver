@@ -83,6 +83,7 @@ internal sealed class CombatAnalysisSession
             Offer(VictoryExitCandidate.FromResult(result), finalSelection: true);
             if (compareHopperExits && result.HopperAlternative is { CompleteVictoryCost: not null } alternate)
                 Submit(VictoryExitCandidate.FromResult(alternate), finalSelection: true);
+            if (result.TurnSetupChoices.Count != 0) Candidates.FlushOpenings();
         }
         lock (gate)
         {

@@ -30,7 +30,7 @@ internal sealed partial class UnattendedTestRunner
         var damage = BattleDamageTracker.Observe(combat);
         await Task.Run(() => new CombatBeamSolver(root, names, damage, policy, CancellationToken.None)
             .VerifyIlsTurnCacheForTesting());
-        _completedChecks.Add("IlsTurnCache:commuting-prefix:all-edges-replayed:collision:physical-card:power-remap:rng:ledger:nearest-cut:lru");
+        _completedChecks.Add("IlsTurnCache:commuting-prefix:all-edges-replayed:collision:physical-card:power-remap:rng:ledger:nearest-cut:exact-fork:tactical-replay:trade-price:paid-prefix:tail-cuts:lru");
     }
 }
 
@@ -117,6 +117,7 @@ internal sealed partial class CombatBeamSolver
             var restored = RefreshReleasedFallback(second);
             try
             {
+                VerifyFrozenTactics(cache, second, restored);
                 for (int i = 0; i < IlsTurnCache.MaxCheckpoints + 1; ++i)
                 {
                     var copy = restored with { Snapshot = restored.Snapshot.CopyForCheckpoint() };
@@ -153,6 +154,86 @@ internal sealed partial class CombatBeamSolver
                 node.Snapshot.ReleaseSimulator();
                 node = selected;
             }
+        }
+    }
+
+    private void VerifyFrozenTactics(IlsTurnCache cache, SearchNode key, SearchNode original)
+    {
+        var independent = cache.Restore(this, key) ?? throw new InvalidOperationException("Lost exact cut.");
+        try
+        {
+            var active = original.Snapshot;
+            var baseline = Replay(key.Actions, validateSelections: true);
+            try { AssertIncrementalEquivalent(key.Action!, key.Actions, independent, baseline); }
+            finally { baseline.ReleaseSimulator(); }
+            int hp = active.Simulator.State.GetCreature(_player.Creature).CurrentHp;
+            independent.Simulator.State.GetCreature(_player.Creature).CurrentHp--;
+            ((ForkableSet<uint>)independent.ProcessedEnemyDeaths).Add(uint.MaxValue);
+            if (active.Simulator.State.GetCreature(_player.Creature).CurrentHp != hp ||
+                active.ProcessedEnemyDeaths.Contains(uint.MaxValue))
+                throw new InvalidOperationException("Exact restore leaked mutable state.");
+        }
+        finally { independent.ReleaseSimulator(); }
+        TacticalWalk.CheckCut(this, key);
+    }
+
+    private sealed partial class TacticalWalk
+    {
+        internal static void CheckCut(CombatBeamSolver solver, SearchNode key)
+        {
+            var walk = new TacticalWalk(solver, solver.OptionsForOpeningTest with { Role = IlsRole.Rescue }, new());
+            int accepted = 0, visits = 0;
+            long work = walk.Run(key, 2, 256, 1000, false, () => false,
+                _ => ++visits <= 3, _ => { }, child =>
+                {
+                    if (!solver.EligibleLossWin(child) || child.PotionCount != key.PotionCount ||
+                        !child.Actions.Take(key.ActionCount).SequenceEqual(key.Actions))
+                        throw new InvalidOperationException("Tactical repair changed prefix or spent a potion.");
+                    accepted++;
+                });
+            if (accepted == 0 || work <= 0 || work > 256 || walk.active.Count + walk.next.Count + walk.settled.Count != 0)
+                throw new InvalidOperationException("Tactical repair did not settle and release the winning suffix.");
+            if (RepairTurn(5, 6, 6, 3, 1) != 3 || RepairTurn(4, 4, 7, 2, 1) != 7 ||
+                RepairTurn(2, 2, 2, 2, 1) >= 1)
+                throw new InvalidOperationException("Late repair repeated a hand or crossed the root.");
+
+            // The second commuting prefix spent energy before drinking.
+            // Fork the same pre-drink position twice and exercise both sides
+            // of its actual Smart price, including the full terminal replay.
+            var lead = key.Parent!.Parent!;
+            int price = solver.VictoryValue(key).PotionPrice;
+            if (price <= 0 || lead.PotionCount != 0 || key.Parent!.Action?.Kind != PlanActionKind.UsePotion)
+                throw new InvalidOperationException("Missing priced setup purchase.");
+            var paid = new TradeWindow(key, price);
+            var bottle = key.Parent.Action;
+            if (!paid.Admit(price, price * 2, out int extra) || extra != price ||
+                paid.Admit(price, price * 2 + 1, out _) || !IsSuperseded(bottle, bottle) ||
+                IsSuperseded(bottle, bottle with { PotionSlot = bottle.PotionSlot + 1 }) ||
+                IsSuperseded(bottle, bottle with { EndsPlayerTurn = true }))
+                throw new InvalidOperationException("A paid prefix charged the same bottle twice or omitted another action.");
+            var live = solver.RefreshReleasedFallback(lead);
+            try
+            {
+                foreach (int ceiling in new[] { price - 1, price })
+                {
+                    int wins = 0;
+                    visits = 0;
+                    work = walk.Run(live, 2, 256, 1000, true, () => false, _ => ++visits <= 4, _ => { }, child =>
+                    {
+                        if (!solver.EligibleLossWin(child) || solver.VictoryValue(child).PotionPrice != price ||
+                            child.PotionCount != 1 || !child.Actions.Take(lead.ActionCount).SequenceEqual(lead.Actions))
+                            throw new InvalidOperationException("Trade lost the prefix or changed its price.");
+                        wins++;
+                    }, trade: new TradeWindow(key, ceiling));
+                    if ((wins > 0) != (ceiling == price) || work <= 0 || work > 256 ||
+                        !live.Snapshot.HasSimulator || walk.active.Count + walk.next.Count + walk.settled.Count + walk.batch.Count != 0)
+                        throw new InvalidOperationException("Trade crossed its price, work or ownership limit.");
+                }
+                var check = solver.Replay(lead.Actions, validateSelections: true, allowExecutionCapture: false);
+                try { solver.AssertIncrementalEquivalent(lead.Action!, lead.Actions, live.Snapshot, check); }
+                finally { check.ReleaseSimulator(); }
+            }
+            finally { if (!ReferenceEquals(live, lead)) live.Snapshot.ReleaseSimulator(); }
         }
     }
 }

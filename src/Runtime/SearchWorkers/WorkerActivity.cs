@@ -22,6 +22,15 @@ internal sealed class WorkerTrace
     internal void WarmDispatched() => Interlocked.Exchange(ref _warmDispatch, Stopwatch.GetTimestamp() - _origin);
     private sealed record Counters(long Nodes, long Transitions, int Reports, bool Final, long AllocatedBytes);
     private Counters _counters = new(0, 0, 0, false, 0);
+    // The pipe may still drain after the portfolio returns. Diagnostics and
+    // the result must use the same cutoff, without suppressing protocol checks.
+    private WorkerSample? _closed;
+    internal WorkerSample Accounting => Volatile.Read(ref _closed) ?? Read();
+    internal WorkerSample CloseAccounting()
+    {
+        var sample = Read();
+        return Interlocked.CompareExchange(ref _closed, sample, null) ?? sample;
+    }
     // Same cumulative receipt as Read(), without formatting a diagnostic sample per heartbeat.
     internal long ReportedNodes => Volatile.Read(ref _counters).Nodes;
     private sealed record Assignment(WorkerTactic Tactic, int Seed, OpeningFamily? Family, int Turn);
@@ -193,7 +202,7 @@ internal sealed class WorkerActivity
         var primary = Volatile.Read(ref _primary);
         if (primary != null) perLane[0] = primary.Transitions;
         lock (_gate) return new(Id, Kind, Volatile.Read(ref _lanes), Volatile.Read(ref _lastLane) * 1000d / Stopwatch.Frequency,
-            perLane.Sum(), Volatile.Read(ref _verified), Volatile.Read(ref _improved), _workers.Select(x => x.Read()).ToArray(), perLane)
+            perLane.Sum(), Volatile.Read(ref _verified), Volatile.Read(ref _improved), _workers.Select(x => x.Accounting).ToArray(), perLane)
             { LaneSummary = Volatile.Read(ref _laneSummary), Primary = primary };
     }
 }

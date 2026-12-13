@@ -41,7 +41,7 @@ internal static class CombatCardOrdering
         // comparison. Find it without allocating a sorted key list for every
         // duplicated card in a projected shuffle.
         string? first = null;
-        foreach (var variable in variables)
+        foreach (var variable in new DynamicVarSetAccess.EntryEnumerable(variables))
         {
             if (first != null && string.CompareOrdinal(variable.Key, first) >= 0) continue;
             if (!b.DynamicVars.TryGetValue(variable.Key, out var other)) continue;

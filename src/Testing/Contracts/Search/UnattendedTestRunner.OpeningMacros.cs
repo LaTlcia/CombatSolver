@@ -89,7 +89,20 @@ internal sealed partial class CombatBeamSolver
                         if (pass == 0 && (turn != 2 || pool.Peek(OpeningFamily.Cycle)?.Actions[^1].Turn != 1))
                             throw new InvalidOperationException("T2 publication waited for later rounds.");
                         if (pass == 0 && i == 0)
-                            worker.CheckWorkerRelay(pool.Peek(OpeningFamily.Cycle)!);
+                        {
+                            var firstReceipt = pool.Peek(OpeningFamily.Cycle)!;
+                            worker.CheckWorkerRelay(firstReceipt);
+                            var isolated = new IlsOpeningPool(3, privateSetup: true);
+                            var layer = Enumerable.Range(0, IlsOpeningPool.Capacity)
+                                .Select(slot => firstReceipt with { Family = (OpeningFamily)(slot % 4) }).ToArray();
+                            isolated.Publish(2, layer, layer.Length, layer.Length, 1, 0, 0);
+                            foreach (var family in Enum.GetValues<OpeningFamily>())
+                                foreach (var expected in layer.Where(s => s.Family == family))
+                                    if (!ReferenceEquals(isolated.Take(family, 3), expected))
+                                        throw new InvalidOperationException("A private opening was reserved for an absent consumer.");
+                            if (isolated.Take(OpeningFamily.Cycle, 3) != null)
+                                throw new InvalidOperationException("Private opening consumed twice.");
+                        }
                         perLane[turn, lane]++;
                         perTurn[turn]++;
                         families[turn] |= 1 << (int)tracks[lane]!.LastFamily!.Value;

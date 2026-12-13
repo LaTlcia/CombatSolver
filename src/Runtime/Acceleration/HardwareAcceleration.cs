@@ -7,11 +7,20 @@ namespace CombatSolver;
 internal enum HardwareMode { Auto, ForceGpu, CpuSimd }
 internal sealed record PressureTimings(int Count, double CpuMs, double? GpuMs);
 internal sealed record PressureBenchmark(PressureTimings Small, PressureTimings Large,
-    PressureTimings ValueSmall, PressureTimings ValueLarge)
+    PressureTimings ValueSmall, PressureTimings ValueLarge, PressureTimings PolicySmall, PressureTimings PolicyLarge,
+    PressureTimings ChoiceSmall, PressureTimings ChoiceLarge)
 {
-    internal bool UseValueGpu(int count)
+    internal bool UseGpu(NetworkKind kind, int count)
     {
-        var test = count >= ValueLarge.Count ? ValueLarge : ValueSmall;
+        if (count < kind.AutoThreshold()) return false;
+        var (small, large) = kind switch
+        {
+            NetworkKind.Value => (ValueSmall, ValueLarge),
+            NetworkKind.Policy => (PolicySmall, PolicyLarge),
+            NetworkKind.Choice => (ChoiceSmall, ChoiceLarge),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
+        var test = count >= large.Count ? large : small;
         return count >= test.Count && test.GpuMs is double gpu && gpu < test.CpuMs;
     }
 }
@@ -25,13 +34,15 @@ internal static class HardwareAcceleration
     private static PressureBenchmark? benchmark;
     private static Task<PressureBenchmark>? runningTest;
     private static int[][]? observed;
-    private static long gpuBatches, cpuBatches, valueGpuBatches;
+    private static long gpuBatches, cpuBatches, valueGpuBatches, policyGpuBatches, choiceGpuBatches;
     internal static string Adapter => session?.Adapter ?? adapter;
     internal static string Status => session?.State.ToString() ?? "CPU";
     internal static PressureBenchmark? LastTest => Volatile.Read(ref benchmark);
     internal static long GpuBatches => Interlocked.Read(ref gpuBatches);
     internal static long CpuBatches => Interlocked.Read(ref cpuBatches);
     internal static long ValueGpuBatches => Interlocked.Read(ref valueGpuBatches);
+    internal static long PolicyGpuBatches => Interlocked.Read(ref policyGpuBatches);
+    internal static long ChoiceGpuBatches => Interlocked.Read(ref choiceGpuBatches);
     internal static long MergedDispatches => session?.MergedDispatches ?? 0;
     internal static string? Failure => session?.Failure;
     internal static void Initialize()
@@ -49,6 +60,8 @@ internal static class HardwareAcceleration
             context.Unloading += OnUnload;
         CandidatePressure.Host = Evaluate;
         CombatValueNetwork.Host = TryInfer;
+        CombatPolicyNetwork.Host = TryPolicy;
+        CombatChoiceNetwork.Host = TryChoices;
     }
 
     internal static void SetMode(HardwareMode value) => Volatile.Write(ref mode, (int)value);
@@ -85,38 +98,88 @@ internal static class HardwareAcceleration
                 throw new InvalidDataException($"Candidate score mismatch at {i}: {b.Scores[i]} vs {CandidatePressure.Scalar(b,i)}");
     }
 
-    internal static float[] ValueFixture(int count)
+    internal static float[] ValueFixture(int count) => NetworkFixture(NetworkKind.Value, count);
+
+    internal static float[] NetworkFixture(NetworkKind kind, int count)
     {
-        var rows = new float[checked(count * CombatValueNetwork.Inputs)];
+        var rows = new float[checked(count * kind.Inputs())];
         var random = new Random(1049);
         for (int i = 0; i < rows.Length; ++i) rows[i] = 6 * random.NextSingle() - 3;
         return rows;
     }
 
-    // A GPU may fuse the 64- and 32-term FP32 dot products. CPU SIMD uses scalar order.
     internal static void VerifyValues(ReadOnlySpan<float> rows, ReadOnlySpan<float> scores, bool gpu = false)
+        => VerifyNetwork(NetworkKind.Value, rows, scores, gpu);
+
+    internal static void VerifyPolicy(ReadOnlySpan<float> rows, ReadOnlySpan<float> scores, bool gpu = false)
+        => VerifyNetwork(NetworkKind.Policy, rows, scores, gpu);
+
+    // Drivers may fuse FP32 operations. CPU SIMD must match the row-major
+    // scalar implementation exactly, including both unbounded value heads.
+    internal static void VerifyNetwork(NetworkKind kind, ReadOnlySpan<float> rows, ReadOnlySpan<float> scores,
+        bool gpu = false)
     {
+        int width = kind.Inputs();
+        if (rows.Length % width != 0 || scores.Length != kind.Outputs() * (rows.Length / width))
+            throw new ArgumentException($"Invalid {kind} self-test dimensions");
         float tolerance = gpu ? 1e-4f : 0f;
         var expected = new float[scores.Length];
-        CombatValueNetwork.Scalar(rows, expected);
+        if (kind == NetworkKind.Value) CombatValueNetwork.Scalar(rows, expected);
+        else for (int i = 0; i < expected.Length; ++i)
+        {
+            var row = rows.Slice(i * width, width);
+            expected[i] = kind == NetworkKind.Policy ? CombatPolicyNetwork.Scalar(row) : CombatChoiceNetwork.Scalar(row);
+        }
         for (int i = 0; i < expected.Length; ++i)
-            if (!float.IsFinite(scores[i]) || !float.IsFinite(expected[i]) || MathF.Abs(scores[i] - expected[i]) > tolerance)
-                throw new InvalidDataException($"Value network mismatch at {i}: {scores[i]} vs {expected[i]} (tolerance {tolerance})");
+            if (!float.IsFinite(scores[i]) || !float.IsFinite(expected[i]) || MathF.Abs(scores[i] - expected[i]) > tolerance ||
+                !gpu && BitConverter.SingleToInt32Bits(scores[i]) != BitConverter.SingleToInt32Bits(expected[i]))
+                throw new InvalidDataException($"{kind} network mismatch at {i}: {scores[i]} vs {expected[i]} (tolerance {tolerance})");
+    }
+
+    private static PressureDeviceSession? SelectDevice(NetworkKind kind, int count, out PressureBenchmark? auto)
+    {
+        auto = null;
+        var choice = (HardwareMode)Volatile.Read(ref mode);
+        if (choice == HardwareMode.CpuSimd || session is not { } device ||
+            System.Environment.CurrentManagedThreadId == mainThread) return null;
+        // Cold Auto must not start the driver for a small parent. Once tested,
+        // concurrent 128+ row jobs may reach the measured threshold together.
+        int threshold = kind.AutoThreshold();
+        if (choice == HardwareMode.Auto && count < threshold &&
+            (count < kind.MinQueuedRows() || device.State != PressureDeviceState.Ready ||
+             SearchWorkScheduler.ActiveLanes < 2)) return null;
+        if (device.State == PressureDeviceState.Created) _ = TestAsync();
+        if (device.State != PressureDeviceState.Ready || LastTest is not { } benchmark) return null;
+        if (choice == HardwareMode.Auto)
+        {
+            if (!benchmark.UseGpu(kind, count) && (SearchWorkScheduler.ActiveLanes < 2 ||
+                !benchmark.UseGpu(kind, Math.Max(count, threshold)) && !benchmark.UseGpu(kind, 2048))) return null;
+            auto = benchmark;
+        }
+        return device;
     }
 
     private static bool TryInfer(ReadOnlySpan<float> rows, Span<float> output)
     {
-        var choice = (HardwareMode)Volatile.Read(ref mode);
-        if (choice == HardwareMode.CpuSimd || session is not { } device ||
-            System.Environment.CurrentManagedThreadId == mainThread) return false;
-        int count = rows.Length / CombatValueNetwork.Inputs;
-        bool auto = choice == HardwareMode.Auto;
-        if (auto && count < 512 && SearchWorkScheduler.ActiveLanes < 2) return false;
-        if (device.State == PressureDeviceState.Created) _ = TestAsync();
-        if (device.State != PressureDeviceState.Ready || LastTest is not { } benchmark) return false;
-        if (auto && !benchmark.UseValueGpu(Math.Max(count, 512)) && !benchmark.UseValueGpu(2048)) return false;
-        if (!device.DispatchValues(rows, output, 16, auto ? benchmark : null)) return false;
+        var device = SelectDevice(NetworkKind.Value, rows.Length / CombatValueNetwork.Inputs, out var auto);
+        if (device == null || !device.DispatchValues(rows, output, 16, auto)) return false;
         Interlocked.Increment(ref valueGpuBatches);
+        return true;
+    }
+
+    private static bool TryPolicy(ReadOnlySpan<float> state, ReadOnlySpan<float> actions, Span<float> output)
+    {
+        var device = SelectDevice(NetworkKind.Policy, output.Length, out var auto);
+        if (device == null || !device.DispatchPolicy(state, actions, output, 16, auto)) return false;
+        Interlocked.Increment(ref policyGpuBatches);
+        return true;
+    }
+
+    private static bool TryChoices(ReadOnlySpan<float> rows, Span<float> output)
+    {
+        var device = SelectDevice(NetworkKind.Choice, output.Length, out var auto);
+        if (device == null || !device.DispatchChoices(rows, output, 16, auto)) return false;
+        Interlocked.Increment(ref choiceGpuBatches);
         return true;
     }
 
@@ -155,13 +218,15 @@ internal static class HardwareAcceleration
             {
                 if (device != null) device.WaitReady(3000);
                 var result = new PressureBenchmark(Measure(512, device), Measure(2048, device),
-                    MeasureValues(512, device), MeasureValues(2048, device));
+                    MeasureNetwork(NetworkKind.Value, NetworkKind.Value.AutoThreshold(), device), MeasureNetwork(NetworkKind.Value, 2048, device),
+                    MeasureNetwork(NetworkKind.Policy, NetworkKind.Policy.AutoThreshold(), device), MeasureNetwork(NetworkKind.Policy, 2048, device),
+                    MeasureNetwork(NetworkKind.Choice, NetworkKind.Choice.AutoThreshold(), device), MeasureNetwork(NetworkKind.Choice, 2048, device));
                 lock (Gate)
                 {
                     if (session != device) return result;
                     Volatile.Write(ref benchmark, result);
                 }
-                Entry.Logger?.Info($"[CombatSolver/Compute] mode={(HardwareMode)mode} adapter={Adapter} selftest={Status} pressure512={result.Small} pressure2048={result.Large} value512={result.ValueSmall} value2048={result.ValueLarge} gpuBatches={GpuBatches} cpuBatches={CpuBatches} valueGpu={ValueGpuBatches} valueCpu={CombatValueNetwork.CpuBatches} merged={MergedDispatches} workers={WorkerActivity.Latest}");
+                Entry.Logger?.Info($"[CombatSolver/Compute] mode={(HardwareMode)mode} adapter={Adapter} selftest={Status} pressure512={result.Small} pressure2048={result.Large} value512={result.ValueSmall} value2048={result.ValueLarge} policy1024={result.PolicySmall} policy2048={result.PolicyLarge} choice1024={result.ChoiceSmall} choice2048={result.ChoiceLarge} gpuBatches={GpuBatches} cpuBatches={CpuBatches} valueGpu={ValueGpuBatches} valueCpu={CombatValueNetwork.CpuBatches} policyGpu={PolicyGpuBatches} policyCpu={CombatPolicyNetwork.CpuBatches} choiceGpu={ChoiceGpuBatches} choiceCpu={CombatChoiceNetwork.CpuBatches} merged={MergedDispatches} failure={Failure} workers={WorkerActivity.Latest}");
                 return result;
             });
         }
@@ -199,27 +264,43 @@ internal static class HardwareAcceleration
         return new(n, cpu[2], available ? gpu[2] : null);
     }
 
-    private static PressureTimings MeasureValues(int n, PressureDeviceSession? device)
+    private static PressureTimings MeasureNetwork(NetworkKind kind, int n, PressureDeviceSession? device)
     {
-        var rows = ValueFixture(n);
-        var scores = new float[n * CombatValueNetwork.Outputs];
+        bool policy = kind == NetworkKind.Policy;
+        var rows = NetworkFixture(kind, n);
+        var scores = new float[n * kind.Outputs()];
+        // One parent per batch: compare against the shared state tower, not
+        // an artificially expensive per-action projection on the CPU.
+        var state = policy ? rows.AsSpan(0, CombatPolicyNetwork.StateWidth).ToArray() : [];
+        var actions = policy ? rows.AsSpan(state.Length, n * CombatPolicyNetwork.ActionWidth).ToArray() : [];
+        if (policy) PressureDeviceSession.PackPolicy(state, actions, rows);
         double[] cpu = new double[5], gpu = new double[5];
         bool available = device?.State == PressureDeviceState.Ready;
         for (int i = -1; i < cpu.Length; ++i)
         {
             long t = Stopwatch.GetTimestamp();
-            CombatValueNetwork.Simd(rows, scores);
+            if (policy) CombatPolicyNetwork.Simd(state, actions, scores);
+            else if (kind == NetworkKind.Choice) CombatChoiceNetwork.Simd(rows, scores);
+            else CombatValueNetwork.Simd(rows, scores);
             double elapsed = Stopwatch.GetElapsedTime(t).TotalMilliseconds;
             if (i >= 0) cpu[i] = elapsed;
-            VerifyValues(rows, scores);
+            VerifyNetwork(kind, rows, scores);
             if (!available) continue;
             Array.Fill(scores, float.NaN);
             t = Stopwatch.GetTimestamp();
-            available = device!.DispatchValues(rows, scores, 250, benchmark: true);
+            available = kind switch
+            {
+                NetworkKind.Policy => device!.DispatchPolicy(state, actions, scores, 250, benchmark: true),
+                NetworkKind.Choice => device!.DispatchChoices(rows, scores, 250, benchmark: true),
+                _ => device!.DispatchValues(rows, scores, 250, benchmark: true)
+            };
             elapsed = Stopwatch.GetElapsedTime(t).TotalMilliseconds;
             if (available)
             {
-                try { VerifyValues(rows, scores, gpu: true); }
+                try
+                {
+                    VerifyNetwork(kind, rows, scores, gpu: true);
+                }
                 catch (InvalidDataException ex)
                 {
                     device.Fail(ex.Message);
@@ -244,6 +325,8 @@ internal static class HardwareAcceleration
         {
             CandidatePressure.Host = null;
             CombatValueNetwork.Host = null;
+            CombatPolicyNetwork.Host = null;
+            CombatChoiceNetwork.Host = null;
             previous = session;
             session = null;
             runningTest = null;

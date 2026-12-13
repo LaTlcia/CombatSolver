@@ -20,6 +20,12 @@ internal static partial class MonsterMoveEffects
             ("FatGremlin", "FLEE_MOVE") or
             ("ThievingHopper", "ESCAPE_MOVE");
 
+    // The forecast and the effect use the same move metadata. Only the actual
+    // debuff transaction consumes Artifact and resolves application hooks.
+    internal static int DrawBindingTurns(MonsterModel monster, string moveId) =>
+        monster is MegaCrit.Sts2.Core.Models.Monsters.Queen &&
+        moveId is "PUPPET_STRINGS_MOVE" or "DREAD_INITIAL_MOVE" ? 3 : 0;
+
     public static bool Supports(MonsterModel monster, string moveId)
     {
         return (monster.GetType().Name, moveId) is
@@ -724,12 +730,10 @@ internal static partial class MonsterMoveEffects
             case ("CeremonialBeast", "BEAST_CRY_MOVE"):
                 ApplyDebuff<RingingPower>(1);
                 return true;
-            case ("Queen", "PUPPET_STRINGS_MOVE"):
-                ApplyDebuff<ChainsOfBindingPower>(3);
-                return true;
-            case ("Queen", "DREAD_INITIAL_MOVE" or "YOU_ARE_MINE_MOVE"):
-                if (move.Move.Id == "DREAD_INITIAL_MOVE")
-                    ApplyDebuff<ChainsOfBindingPower>(3);
+            case ("Queen", "PUPPET_STRINGS_MOVE" or "DREAD_INITIAL_MOVE" or "YOU_ARE_MINE_MOVE"):
+                int binding = DrawBindingTurns(monster, id);
+                if (binding > 0) ApplyDebuff<ChainsOfBindingPower>(binding);
+                if (id == "PUPPET_STRINGS_MOVE") return true;
                 ApplyDebuff<FrailPower>(99);
                 ApplyDebuff<WeakPower>(99);
                 ApplyDebuff<VulnerablePower>(99);

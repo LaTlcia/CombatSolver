@@ -14,6 +14,7 @@ internal static partial class TeamPotionSearch
         internal int Potions { get; } = Members.Sum(m => m.PotionsUsed.Length);
         internal bool Terminal => State.Simulator.TerminalStamp.HasValue || State.Won || Deaths == Members.Length;
         internal bool IsEnd => Actions.Length != 0 && Actions[0].Kind == "End";
+        internal int Visits;
         internal bool Alternatives { get; set; }
         internal double Guidance { get; set; }
         internal TeamBoundaryKind Stop { get; set; }
@@ -31,11 +32,14 @@ internal static partial class TeamPotionSearch
         TeamAction[]? winningActions, int seedCount, SearchLaneBudget.Lane? lane = null, int priorWork = 0,
         Action? poll = null, Action<int>? reportWork = null)
     {
+        if (root.Pending != null)
+            return SearchPending(root, transitionBudget, timeBudget, cancellation, onImprovement, seed,
+                searchOptions, winningActions, seedCount, lane, priorWork, poll, reportWork);
         var initial = root.NativeRoot ?? throw new InvalidOperationException("Missing frozen team root.");
         using var isolated = SimulationNotificationIsolation.Enter();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         deadline.CancelAfter(timeBudget);
-        var role = (IlsRole)(lane?.Index ?? 0);
+        var role = lane == null ? searchOptions.OpeningRole : (IlsRole)lane.Index;
         var options = new IlsOptions(seed) { Role = role };
         var cache = searchOptions.UseActionCache ? new TeamActionCache() : new TeamActionCache(0);
         initial = initial.ForSearch(searchOptions, cache);
@@ -43,7 +47,12 @@ internal static partial class TeamPotionSearch
         var forced = searchOptions.PotionDirectives.Where(d => d.Directive == SolverPotionDirective.Force).ToArray();
         var exits = new TeamExitCandidates();
         TeamHopperRoutes? hopperRoutes = null;
-        var rolloutPolicy = new TeamRolloutPolicy();
+        var standard = new TeamRolloutPolicy();
+        bool tactics = lane is not { Index: 0, LaneCount: > 1 };
+        var sampler = tactics && !CombatValueGuidance.DisableForEvaluation
+            ? new TeamTacticalSampling(role != IlsRole.Conserve, forced) : null;
+        int jointMutations = 0, boundaryRestarts = 0, boundaryTransitions = 0;
+        var restartCache = new TeamActionCache(0);
         const int initialBatch = 48;
         // Shape follows the role even during a disabled-guidance comparison.
         // Grow only for high-branching parents; retain storage within this search.
@@ -60,12 +69,12 @@ internal static partial class TeamPotionSearch
         int seedIndex = 0, lastSeed = seed;
         var random = new Random(seed);
         int attempt = 0, stalled = 0, transitions = 0, restarts = 0, backtracks = 0;
-        int granted = lane == null ? transitionBudget : lane.Limit - priorWork;
+        int granted = lane == null ? transitionBudget : Math.Min(transitionBudget, lane.Limit - priorWork);
         bool AtLimit()
         {
             if (transitions < granted) return false;
             if (lane == null || transitions >= transitionBudget) return true;
-            granted = lane.LimitFor(priorWork + transitions) - priorWork;
+            granted = Math.Min(transitionBudget, lane.LimitFor(priorWork + transitions) - priorWork);
             return transitions >= granted;
         }
         int previousAttempts = 0, refinementRestarts = 0;
@@ -101,8 +110,11 @@ internal static partial class TeamPotionSearch
             { BoundaryKind = kind, Exploration = exhausted ? exploration.Add(TeamBoundaryKind.BudgetExhausted) : exploration,
                 LastSeed = lastSeed, SeedsConsumed = seedIndex + 1, RefinementRestarts = refinementRestarts,
                 HopperRoot = initial.HopperAllowance.HasValue ? root.Fingerprint : null, HopperAllowance = initial.HopperAllowance, HopperRoutes = hopperRoutes, HopperForecast = last != null ? HopperTheftForecast.FromBranch(last.State.Simulator) : null, ExitCandidates = exits.All, Terminal = last?.Terminal ?? false, RemainingEnemyHp = last?.State.EnemyHp ?? int.MaxValue, EffectiveEnemyHp = last?.EffectiveEnemyHp, TurnsAdvanced = last?.Phase ?? 0, Restarts = restarts, Rollouts = previousAttempts + attempt, FailureBacktracks = backtracks,
+                JointMutations = jointMutations, BoundaryRestarts = boundaryRestarts, BoundaryTransitions = boundaryTransitions,
+                PolicyRows = sampler?.PolicyRows ?? 0, ActionsDeferred = sampler?.ActionsDeferred ?? 0,
+                ChoiceRows = sampler?.ChoiceRows ?? 0, ChoicesDeferred = sampler?.ChoicesDeferred ?? 0,
                 WinningRouteRepairs = repairs, ValueCuts = valueCuts, RestoredSteps = restoredSteps, ActionLimitHits = actionLimits,
-                PhaseLimitHits = phaseLimits, CacheHits = cache.Hits, CachePeakEntries = cache.PeakEntries, BranchForks = cache.Forks };
+                PhaseLimitHits = phaseLimits, CacheHits = cache.Hits, CachePeakEntries = cache.PeakEntries, BranchForks = cache.Forks + restartCache.Forks };
         }
         bool ReachedMinimum(Step win) =>
             win.State.Won && win.Deaths == 0 && win.Loss == 0 && win.Potions == forced.Length && win.Phase == 0 &&
@@ -219,7 +231,25 @@ internal static partial class TeamPotionSearch
                 if (repair) reference = repairSource;
                 if (!refineLoss && !repair && reference != survivalIncumbent && reference is { Count: > 1 } && !reference.Any(s => s.Alternatives))
                     reference = survivalIncumbent;
-                if (reference is { Count: > 1 })
+                // A bounded independent rollout gets a fresh simulator, cache,
+                // RNG and end-cost table. Only settled results reach Observe.
+                int slice = Math.Min(2048, Math.Min(granted - transitions, granted / 8 - boundaryTransitions));
+                var source = repairSource ?? survivalReference ?? reference;
+                var restart = tactics && slice >= 32 && boundaryRestarts < 2 &&
+                    (stalled >= 2 || repair && source?[^1].Loss > 0)
+                    ? RestartBoundary(source, searchOptions, restartCache, boundaryRestarts) : null;
+                var rolloutPolicy = restart == null ? standard : new TeamRolloutPolicy();
+                var trajectory = random;
+                int stop = int.MaxValue;
+                if (restart != null)
+                {
+                    boundaryRestarts++;
+                    trajectory = new Random(random.Next());
+                    path = restart;
+                    style = boundaryRestarts == 1 ? 0 : 2;
+                    stop = transitions + slice;
+                }
+                else if (reference is { Count: > 1 })
                 {
                     int cut = role != IlsRole.Primary && (attempt + (int)role) % 4 == 0
                         ? ValueCut(reference, searchOptions.MaxPhases, actionLimit) : -1;
@@ -245,9 +275,12 @@ internal static partial class TeamPotionSearch
                     path = reference.GetRange(0, cut + 1);
                 }
                 else path = [first];
+                int joint = tactics && displaced != null && attempt % 3 != 0 ? 2 + (attempt & 1) : 0;
+                int jointStart = path.Count;
                 int before = transitions;
+                bool OutOfWork() => transitions >= stop || AtLimit();
                 while (!proved && !path[^1].Terminal && path.Count <= actionLimit
-                    && path[^1].Phase < searchOptions.MaxPhases && !AtLimit())
+                    && path[^1].Phase < searchOptions.MaxPhases && !OutOfWork())
                 {
                     var parent = path[^1];
                     Step? chosen = null, alternate = null;
@@ -284,7 +317,8 @@ internal static partial class TeamPotionSearch
                         pending.Clear();
                     }
                     parent.State.BeginExpansion();
-                    foreach (var next in Candidates(parent, deadline.Token, random))
+                    sampler?.Begin(parent.Visits++);
+                    foreach (var next in Candidates(parent, deadline.Token, trajectory, sampler))
                     {
                         transitions++;
                         if ((transitions & 31) == 0)
@@ -294,7 +328,7 @@ internal static partial class TeamPotionSearch
                         }
                         if (forced.Length != 0 && next.Terminal && forced.Any(rule => !next.State.ExplicitlyUsed(rule)))
                         {
-                            if (AtLimit()) break;
+                            if (OutOfWork()) break;
                             continue;
                         }
                         count++;
@@ -306,23 +340,30 @@ internal static partial class TeamPotionSearch
                         if (!initial.HopperAllowance.HasValue && bound?[^1] is { Deaths: 0 } winner && winner.State.Won &&
                             (next.Loss > winner.Loss || next.Loss == winner.Loss && next.Potions > winner.Potions))
                         {
-                            if (AtLimit()) break;
+                            if (OutOfWork()) break;
                             continue;
                         }
                         double utility = Utility(parent, next, style);
                         if (!next.Terminal && !next.IsEnd)
                         {
-                            utility = rolloutPolicy.Score(parent.State, next.State, next.Actions, style, utility, role);
+                            utility = rolloutPolicy.Score(parent.State, next.State, next.Actions, style, utility, role, out bool idle);
+                            if (idle && !forced.Any(d => d.Matches(next.Actions[0].ActorId, next.Actions[0].Slot, next.Actions[0].ItemId)))
+                            {
+                                // Keep the legal edge available to replay and forced probes.
+                                // A voluntary temporary buff with no payable hit is pure spend.
+                                if (OutOfWork()) break;
+                                continue;
+                            }
+                            utility += sampler?.Prior(next.Actions[0]) ?? 0;
                             if (role == IlsRole.Conserve && !next.State.LastActionAdvancedPhase)
                                 utility -= 12d * (next.Potions - parent.Potions) + 3d * (next.Loss - parent.Loss);
                         }
                         if (forced.Length != 0 && next.Actions[0] is { Kind: "Potion" } used &&
                             forced.Any(rule => rule.Matches(used.ActorId, used.Slot, used.ItemId) && !parent.State.ExplicitlyUsed(rule)))
                             utility += style == 0 ? 24 : style == 2 ? 8 : 0;
-                        if (role == IlsRole.Explore) utility += SearchNoise(random, 5);
-                        else if (attempt != 0 || refineLoss) utility += SearchNoise(random, style == 1 ? 3 : 1.3);
-                        double? mutation = displaced != null && !SameSequence(displaced, next.Actions)
-                            ? utility + SearchNoise(random, 7) : null;
+                        if (role == IlsRole.Explore) utility += SearchNoise(trajectory, 5);
+                        else if (attempt != 0 || refineLoss) utility += SearchNoise(trajectory, style == 1 ? 3 : 1.3);
+                        double? mutation = JointMutation(parent, next, joint, displaced, utility, trajectory);
                         if (next.Terminal || next.IsEnd || next.State.LastActionAdvancedPhase)
                         {
                             RankBatch(); // Preserve first-in-order ties without packing boundary states.
@@ -342,7 +383,7 @@ internal static partial class TeamPotionSearch
                             pending.Add((next, utility, mutation));
                             if (pending.Count == batchSize) RankBatch();
                         }
-                        if (proved || AtLimit()) break;
+                        if (proved || OutOfWork()) break;
                     }
                     RankBatch();
                     parent.Alternatives |= count > 1;
@@ -353,11 +394,21 @@ internal static partial class TeamPotionSearch
                         encountered |= limits;
                     }
                     parent.Stop = count == 0 ? limits : TeamBoundaryKind.None;
-                    chosen = alternate ?? chosen;
+                    if (chosen?.State.Won != true) chosen = alternate ?? chosen;
                     displaced = null;
                     if (chosen == null) break;
+                    if (joint > 0)
+                    {
+                        if (chosen.Phase != parent.Phase || alternate == null) joint = 0;
+                        else
+                        {
+                            if (path.Count == jointStart + 1) jointMutations++;
+                            joint--;
+                        }
+                    }
                     path.Add(chosen);
                 }
+                if (restart != null) boundaryTransitions += transitions - before;
                 if (!path[^1].Terminal && !AtLimit() &&
                     (path[^1].Phase >= searchOptions.MaxPhases || path.Count > actionLimit))
                 {
@@ -488,13 +539,14 @@ internal static partial class TeamPotionSearch
             - bottles * (style == 2 ? .25 : 4) - (next.IsEnd ? 15 : 0);
     }
 
-    private static IEnumerable<Step> Candidates(Step parent, CancellationToken token, Random random)
+    private static IEnumerable<Step> Candidates(Step parent, CancellationToken token, Random random,
+        ITeamSampling? sampler)
     {
         var ids = parent.State.EndingPlayers();
         if (ids.Length == 0) yield break;
         IEnumerable<Step> PhaseEdges()
         {
-            foreach (var (choices, nextPhase) in parent.State.SampleEndRound(token, random))
+            foreach (var (choices, nextPhase) in parent.State.SampleEndRound(token, random, sampler))
             {
                 var ends = Ends(ids);
                 ends[^1] = ends[^1] with { Choices = choices };
@@ -503,7 +555,7 @@ internal static partial class TeamPotionSearch
         }
         IEnumerable<Step> SeatEdges(ulong id)
         {
-            foreach (var (action, child) in parent.State.SampleActions(token, id, random))
+            foreach (var (action, child) in parent.State.SampleActions(token, id, random, sampler))
                 yield return new(child, [action], parent.Phase + (child.LastActionAdvancedPhase ? 1 : 0), child.Members());
         }
         // A large choice product during the enemy phase must also share this
@@ -564,6 +616,19 @@ internal static partial class TeamPotionSearch
             cancellation.ThrowIfCancellationRequested();
             if (state.Simulator.TerminalStamp.HasValue || state.Won || state.Members().All(p => p.HpAfter <= 0)) return false;
             var action = actions[i];
+            if (i == 0 && root.Pending is { } prompt)
+            {
+                if (action.Kind != "Choice") return false;
+                var settled = state.PendingSuccessors(prompt, cancellation, action).FirstOrDefault(s => Same(action, s.Action));
+                if (settled.Branch == null) return false;
+                plans?.RecordPrompt(settled.Branch);
+                visit?.Invoke(state, [action], false);
+                state = settled.Branch;
+                consumed = 1;
+                CaptureStep([action], false);
+                continue;
+            }
+            if (action.Kind == "Choice") return false;
             ended = action.Kind == "End";
             if (ended)
             {

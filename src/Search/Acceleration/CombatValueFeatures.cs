@@ -13,11 +13,11 @@ using MegaCrit.Sts2.Core.Models.Relics;
 
 namespace CombatSolver;
 
-// Value v4. Fixed-width input shared by the teacher and both inference devices.
+// Value v5. Fixed-width input shared by the teacher and both inference devices.
 // No native hooks, live piles, synthetic plays or speculative shuffle draws.
 internal static class CombatValueFeatures
 {
-    internal const int Width = 64;
+    internal const int Width = 96;
     internal static float Log(float value, float unit) => MathF.Log(1f + Math.Max(0, value) / unit);
     internal static int Amount(CardModel card, string key)
         => card.DynamicVars.TryGetValue(key, out var v) ? v.IntValue : 0;
@@ -42,6 +42,137 @@ internal static class CombatValueFeatures
             damage += Math.Max(0, attacks[k].BaseDamage + (float)strength) * attacks[k].Repeats;
         return combat.GetAmount<WeakPower>(e) > 0 ? damage * .75f : damage;
     }
+
+    internal static float Incoming(CombatPredictionSimulator sim, SimulatedCombatState combat)
+    {
+        float amount = 0;
+        var enemies = combat.Enemies;
+        for (int i = 0; i < enemies.Count; i++)
+            if (sim.State.GetCreature(enemies[i]).IsAlive)
+                amount += Threat(combat, enemies[i]);
+        return amount;
+    }
+
+    internal static float Exposure(SimulatedCombatState combat, SimCreatureState seat, float incoming)
+    {
+        if (!seat.IsAlive || combat.GetAmount<CoveredPower>(seat.Creature) > 0) return 0;
+        float factor = combat.GetAmount<VulnerablePower>(seat.Creature) > 0 ? 1.5f : 1;
+        return Math.Max(0, incoming * factor - seat.Block);
+    }
+
+    internal static bool Retained(CardModel card, bool retainHand) =>
+        (retainHand || card._hasSingleTurnRetain || card.LocalKeywords.Contains(CardKeyword.Retain))
+        && !card.LocalKeywords.Contains(CardKeyword.Ethereal) && !card.HasTurnEndInHandEffect;
+
+    internal static int NextEnergy(SimulatedCombatState c, Player p) =>
+        Math.Max(0, c.GetBaseMaxEnergy(p) + c.GetAmount<EnergyNextTurnPower>(p.Creature));
+
+    internal static int NextStars(SimulatedCombatState c, Player p, SimPlayerCombatState pc) =>
+        Math.Max(0, pc.Stars + c.GetAmount<StarNextTurnPower>(p.Creature));
+
+    internal static int NextDraw(SimulatedCombatState c, Player p) =>
+        Math.Max(0, CombatManager.baseHandDrawCount + c.GetAmount<DrawCardsNextTurnPower>(p.Creature));
+
+    internal static bool CanFund(CardModel card, int energy, int stars)
+    {
+        if (card.Type is CardType.Status or CardType.Curse || card.Affliction is Smog ||
+            card.LocalKeywords.Contains(CardKeyword.Unplayable)) return false;
+        int cost = card.EnergyCost.CostsX ? 0 : card.EnergyCost.GetWithModifiers(CostModifiers.Local);
+        return cost >= 0 && cost <= energy && (card.HasStarCostX || card.CurrentStarCost <= stars);
+    }
+
+    // Known next draws stop at the first shuffle. A retained card occupies a
+    // hand slot, an optional retain selection does not name a future card.
+    // Coverage here is individual affordability plus aggregate demand, not a
+    // sequence of plays. No hooks or speculative draws are run for a prior.
+    internal struct NextHand
+    {
+        internal int RetainedCount, RetainSlots, Room, Known, Unknown, Ready, Cores, Energy, Stars;
+        internal int Attack, Block, DrawCount, Fuel;
+        internal float FirstCore, Order;
+        internal readonly float Coverage => Ready / (float)Math.Max(1, Known + RetainedCount);
+
+        internal static NextHand Read(SimulatedCombatState c, Player p, SimPlayerCombatState pc)
+        {
+            NextHand result = default;
+            int energy = NextEnergy(c, p), stars = NextStars(c, p, pc);
+            var seat = p.Creature;
+            bool keep = c.GetAmount<RetainHandPower>(seat) > 0;
+            var hand = pc.Hand.Cards;
+            int eligible = 0;
+            for (int i = 0; i < hand.Count; i++)
+            {
+                var card = hand[i].Preview;
+                if (card.LocalKeywords.Contains(CardKeyword.Ethereal) || card.HasTurnEndInHandEffect) continue;
+                if (!Retained(card, keep)) { eligible++; continue; }
+                result.RetainedCount++;
+                result.Observe(card, energy, stars, 0);
+            }
+            result.RetainSlots = Math.Min(eligible, Math.Max(0, c.GetAmount<WellLaidPlansPower>(seat)));
+            result.Room = Math.Max(0, c.GetMaxHandSize(p) - result.RetainedCount);
+            int draws = Math.Min(result.Room, NextDraw(c, p));
+            var pile = pc.DrawPile.Cards;
+            result.Known = Math.Min(draws, pile.Count);
+            result.Unknown = draws - result.Known;
+            for (int i = 0; i < result.Known; i++)
+                result.Observe(pile[i].Preview, energy, stars, i + 1);
+            return result;
+        }
+
+        private void Observe(CardModel card, int energy, int stars, int depth)
+        {
+            if (card.Type is CardType.Status or CardType.Curse) return;
+            Energy += card.EnergyCost.CostsX ? energy : Math.Max(0, card.EnergyCost.GetWithModifiers(CostModifiers.Local));
+            Stars += card.HasStarCostX ? stars : Math.Max(0, card.CurrentStarCost);
+            if (!CanFund(card, energy, stars)) return;
+            Ready++;
+            if (Core(card))
+            {
+                Cores++;
+                FirstCore = Math.Max(FirstCore, 1f / Math.Max(1, depth));
+            }
+            int attack = Math.Max(0, Amount(card, "Damage")) * Hits(card, energy, stars);
+            int block = Math.Max(0, Amount(card, "Block"));
+            int draws = Draw(card, CombatManager.baseHandDrawCount);
+            int fuel = Math.Max(0, Amount(card, "Energy"));
+            Attack += attack;
+            Block += block;
+            DrawCount += draws;
+            Fuel += fuel;
+            if (depth > 0)
+                Order += (attack + block + draws * 4 + fuel * 5 + (card.Type == CardType.Power ? 8 : 0)) / (float)depth;
+        }
+    }
+
+    internal static float TransferableBlock(SimulatedCombatState combat, Creature actor, CardModel card, int block)
+    {
+        if (card is Intercept) return block;
+        if (CombatPredictionSimulator.GetTargetType(combat, card) is TargetType.AnyPlayer or TargetType.AnyAlly &&
+            card is not Mimic)
+            return block > 0 ? block : Math.Max(0, Amount(card, "CalculationBase"));
+        return block > 1 && combat.GetAmount<BeaconOfHopePower>(actor) > 0 ? block / 2 : 0;
+    }
+
+    internal static float TransferablePotions(SimulatedCombatState combat, Player player, out int count)
+    {
+        float guard = 0;
+        count = 0;
+        for (int i = 0, slots = combat.PotionSlotCount(player); i < slots; i++)
+        {
+            if (combat.GetPotionAtSlot(player, i) is not { TargetType: TargetType.AnyPlayer } potion) continue;
+            count++;
+            if (potion is BlockPotion) guard += potion.DynamicVars.Block.IntValue;
+        }
+        return guard;
+    }
+
+    internal static int ExpiringStrength(SimulatedCombatState combat, Creature actor) =>
+        combat.GetAmount<FlexPotionPower>(actor) + combat.GetAmount<SetupStrikePower>(actor)
+        + combat.GetAmount<CoordinatePower>(actor);
+
+    internal static int ExpiringDexterity(SimulatedCombatState combat, Creature actor) =>
+        combat.GetAmount<SpeedPotionPower>(actor) + combat.GetAmount<AnticipatePower>(actor)
+        + combat.GetAmount<FadePower>(actor);
 
     // No hit is credited through a new form. Forecast also respects Buffer,
     // Hardened Shell and Intangible. Doom is represented separately.
@@ -97,7 +228,7 @@ internal static class CombatValueFeatures
     internal static int Window(CombatPredictionSimulator sim, Player player,
         int energy, int stars, int cap, bool boundSpent, Creature? target = null,
         CardModel? source = null, int strengthBonus = 0, int dexterityBonus = 0,
-        bool next = false, bool allowDraw = true)
+        bool next = false, bool allowDraw = true, bool strengthApplied = false)
     {
         var c = (SimulatedCombatState)sim.State.CombatState;
         var pc = sim.State.GetPlayerCombatState(player);
@@ -120,9 +251,10 @@ internal static class CombatValueFeatures
             if (source.Type == CardType.Attack && freeAttacks > 0) freeAttacks--;
             if (source.Type == CardType.Skill && freeSkills > 0) freeSkills--;
         }
-        int strength = c.GetAmount<StrengthPower>(seat);
-        if (next) strength -= c.GetAmount<FlexPotionPower>(seat) + c.GetAmount<SetupStrikePower>(seat)
-            + c.GetAmount<CoordinatePower>(seat);
+        // A team rollout sees the post-buff branch. Recover the pre-buff
+        // baseline before rounding each hit under Weak or Vulnerable.
+        int strength = c.GetAmount<StrengthPower>(seat) - (strengthApplied ? strengthBonus : 0);
+        if (next) strength -= ExpiringStrength(c, seat);
         int turns = next ? 1 : 0;
         float multiplier = c.GetAmount<DoubleDamagePower>(seat) > turns ? 2f : 1f;
         if (c.GetAmount<WeakPower>(seat) > turns) multiplier *= .75f;
@@ -216,7 +348,7 @@ internal static class CombatValueFeatures
 
     internal static void Write(CombatPredictionSimulator simulator, Span<float> x)
     {
-        if (x.Length != Width) throw new ArgumentException("Expected one 64-float row.", nameof(x));
+        if (x.Length != Width) throw new ArgumentException($"Expected one {Width}-float row.", nameof(x));
         x.Clear();
         var state = simulator.State;
         var c = (SimulatedCombatState)state.CombatState;
@@ -284,6 +416,11 @@ internal static class CombatValueFeatures
         x[28] = Log(extra, 1);
         for (int i = 29; i <= 32; i++) x[i] = Log(x[i], 20);
         x[0] = float.MaxValue;
+        // 64..67 distinguish a frozen opening, a setup prompt and a side ending.
+        x[64] = c.RoundNumber <= 1 ? 1 : 0;
+        x[66] = c.HasPendingChoice ? 1 : 0;
+        x[87] = (n - 1) / 3f;
+        float lowestHp = float.MaxValue, transfers = 0, ownTransfer = 0, lowGap = 0;
         for (int i = 0; i < n; i++)
         {
             var p = players[i];
@@ -320,7 +457,56 @@ internal static class CombatValueFeatures
             x[63] += scale * Log(engine.Progress, .5f);
             var exhaust = ExhaustWindow.Read(simulator, c, p);
             x[58] = Math.Max(x[58], exhaust.Progress(1));
-            WritePiles(pc, engine.BoundSpent, c.GetAmount<NoDrawPower>(seat) <= 0, scale, x, c, seat, exhaust.Active);
+            float support = WritePiles(pc, engine.BoundSpent, c.GetAmount<NoDrawPower>(seat) <= 0,
+                scale, x, c, seat, exhaust.Active, n > 1 && s.IsAlive);
+
+            if (pc.Phase is PlayerTurnPhase.Start or PlayerTurnPhase.AutoPrePlay) x[65] += scale;
+            if (pc.Phase is PlayerTurnPhase.End or PlayerTurnPhase.AutoPostPlay) x[67] += scale;
+            if (s.IsAlive)
+            {
+                // 68..82 retained slots, known order, future costs and coverage.
+                var next = NextHand.Read(c, p, pc);
+                x[68] += scale * next.Known / 5;
+                x[69] += scale * next.Unknown / 5;
+                x[70] += scale * next.RetainedCount / 5;
+                x[71] += scale * next.RetainSlots / 3;
+                x[72] += scale * next.Room / 10;
+                x[73] += scale * next.Cores / 5;
+                x[74] += scale * next.FirstCore;
+                x[75] += scale * next.Coverage;
+                x[76] += scale * Log(next.Energy, Math.Max(1, NextEnergy(c, p)));
+                x[77] += scale * Log(next.Stars, Math.Max(1, NextStars(c, p, pc)));
+                x[78] += scale * Log(next.Attack, 20);
+                x[79] += scale * Log(next.Block, 15);
+                x[80] += scale * Log(next.DrawCount, 3);
+                x[81] += scale * Log(next.Order, 10);
+                x[82] += scale * next.Fuel / 4;
+                // 83..86 distinguish the expiring part from persistent stats.
+                x[83] += scale * ExpiringStrength(c, seat) / 5;
+                x[84] += scale * ExpiringDexterity(c, seat) / 5;
+                if (c.GetAmount<DoubleDamagePower>(seat) == 1) x[85] += scale;
+                if (c.GetAmount<NoDrawPower>(seat) == 1) x[86] += scale;
+                // 87..95 keep HP, exposure, protection and available help tied
+                // to the same living member. The recipient cannot aid itself.
+                if (n > 1)
+                {
+                    support += TransferablePotions(c, p, out int shareable);
+                    x[94] += shareable / 4f;
+                    x[95] += pc.Energy / 8f + pc.Stars / 16f;
+                }
+                float gap = Exposure(c, s, incoming);
+                if (s.CurrentHp < lowestHp || s.CurrentHp == lowestHp && gap > lowGap)
+                {
+                    lowestHp = s.CurrentHp;
+                    ownTransfer = support;
+                    lowGap = gap;
+                    x[88] = s.CurrentHp / (float)Math.Max(1, s.MaxHp);
+                    x[89] = Log(gap, 15);
+                    x[90] = Log(s.Block, 15);
+                }
+                if (gap >= s.CurrentHp) x[91] += scale;
+                transfers += support;
+            }
 
             // 56/57/59 slot occupancy, price reserve and sunk price.
             bool renewable = false;
@@ -336,6 +522,8 @@ internal static class CombatValueFeatures
                 x[57] += scale * price / 40;
             }
         }
+        x[92] = Log(transfers, 15);
+        if (lowGap > 0) x[93] = Math.Clamp((transfers - ownTransfer) / lowGap, 0, 1);
         var uses = c.PotionUses;
         for (int j = 0; j < uses.Count; j++)
             if (!uses[j].Automatic)
@@ -376,8 +564,8 @@ internal static class CombatValueFeatures
 
     // 35..46 cycle. A discard has a finite expected draw distance, not a
     // guaranteed position. The search's exact shuffle stream stays untouched.
-    private static void WritePiles(SimPlayerCombatState pc, bool boundSpent, bool canDraw,
-        float scale, Span<float> x, SimulatedCombatState combat, Creature seat, bool exhausted)
+    private static float WritePiles(SimPlayerCombatState pc, bool boundSpent, bool canDraw,
+        float scale, Span<float> x, SimulatedCombatState combat, Creature seat, bool exhausted, bool team)
     {
         var hand = pc.Hand.Cards;
         var draw = pc.DrawPile.Cards;
@@ -385,7 +573,7 @@ internal static class CombatValueFeatures
         x[35] += scale * hand.Count / 10;
         x[36] += scale * Log(draw.Count, 12);
         x[37] += scale * Log(discard.Count, 8);
-        float nearest = float.MaxValue, ready = 0, block = 0, forged = 0, retained = 0;
+        float nearest = float.MaxValue, ready = 0, block = 0, forged = 0, retained = 0, transferable = 0;
         int core = 0, unavailable = 0, drawCount = 0;
         int conditionalEnergy = pc.Energy;
         for (int pile = 0; pile < 3; pile++)
@@ -412,6 +600,8 @@ internal static class CombatValueFeatures
                 x[34] += scale * Amount(card, nameof(PoisonPower)) / 10;
                 ready += (float)Strike(card, pc) * Math.Max(1, CardMechanismFacts.AttackHits(card.Id.Entry, Amount(card, "Repeat")));
                 block += Amount(card, "Block");
+                if (team && !card.LocalKeywords.Contains(CardKeyword.Unplayable))
+                    transferable += TransferableBlock(combat, seat, card, BlockPerGain(combat, seat, card));
                 if (exhausted && card is EvilEye)
                 {
                     int cost = card.EnergyCost.GetWithModifiers(CostModifiers.Local);
@@ -438,5 +628,6 @@ internal static class CombatValueFeatures
         // 61..63 retained hand, next draw and counter-trigger proximity.
         x[61] += scale * Log(retained, 15);
         if (pc.DrawPile.TopCard is { } top) x[62] += scale * Log((float)CardChoiceSupport.CardValue(top.Preview), 10);
+        return transferable;
     }
 }

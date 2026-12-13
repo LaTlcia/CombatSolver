@@ -27,7 +27,8 @@ internal static class TeamLocalPortfolio
 
     internal static TeamSearchResult Solve(TeamDecisionRoot root, int nodes, TimeSpan time, int[] seeds,
         int share, TeamSearchOptions options, TeamAction[]? incumbent, WorkerActivity activity,
-        Action<int> started, Action<TeamSearchResult> offer, CancellationToken token, Action<string>? log = null)
+        Action<int> started, Action<TeamSearchResult> offer, CancellationToken token, Action<string>? log = null,
+        Action<TeamSearchResult>? primaryFinished = null, Func<bool>? stopHelpers = null)
     {
         var clock = Stopwatch.StartNew();
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -50,6 +51,7 @@ internal static class TeamLocalPortfolio
                     token, offer, seeds[0], options, incumbent, SearchSeedSequence.BlockSize, budget[0]);
                 budget[0].Finish(single.Transitions);
                 activity.AddTransitions(single.Transitions);
+                if (!token.IsCancellationRequested) primaryFinished?.Invoke(single);
                 return single;
             }
 
@@ -92,11 +94,13 @@ internal static class TeamLocalPortfolio
                 seeds[0], options, incumbent, SearchSeedSequence.BlockSize, primary, Drain);
             primary.Finish(main.Transitions);
             activity.AddTransitions(main.Transitions);
+            if (!token.IsCancellationRequested) primaryFinished?.Invoke(main);
             if (main.Complete) stop.Cancel();
             var joined = Task.WhenAll(helpers.Select(lane => lane.Completion));
             while (!joined.IsCompleted)
             {
                 Drain();
+                if (stopHelpers?.Invoke() == true) stop.Cancel();
                 Task.WaitAny([joined], 8);
             }
             var results = joined.GetAwaiter().GetResult();

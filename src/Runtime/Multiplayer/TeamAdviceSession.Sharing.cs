@@ -7,9 +7,28 @@ internal static partial class TeamAdviceSession
     internal sealed record ShareNotice(string Message, string? Code = null);
     internal static ShareNotice? LastShareNotice { get; private set; }
     private static ulong _shareRecipient;
+    private sealed record DeferredSuffix(string Instance, WeakReference<TeamSearchResult> Selected);
+    private static DeferredSuffix? _deferredSuffix;
+
+    // A v4 peer never receives an unanswered prompt. The share intent belongs
+    // to exactly one selected route, peer instance and verified handoff.
+    private static void SendSettledSuffix(TeamVerifiedRoute selected, TeamDecisionRoot current, TeamSearchResult? suffix)
+    {
+        if (_deferredSuffix is not { } request || !request.Selected.TryGetTarget(out var target) ||
+            !ReferenceEquals(target, selected.Result)) return;
+        _deferredSuffix = null;
+        if (suffix == null || current.Pending != null || current != _root || _combat == null ||
+            _transport?.LegacyInstance(_shareRecipient) != request.Instance)
+        {
+            ReportShare(_sequence, "suffix", "root_changed", "发送已取消，战斗状态已改变", failure: true);
+            return;
+        }
+        SendVerified(_sequence, _shareRecipient, suffix, null);
+    }
 
     private static void CancelShare(string reason, string message)
     {
+        if (reason != "root_changed") _deferredSuffix = null;
         if (_shareStop == null) return;
         var stop = _shareStop;
         _shareStop = null;
@@ -80,8 +99,30 @@ internal static partial class TeamAdviceSession
             ShowSendResult(seq, "full", new(TeamAdviceTransport.SendStatus.RoomUnavailable));
             return;
         }
+        TeamChoiceReceipt? receipt = null;
+        if (_root.Pending is { } prompt)
+        {
+            if (sharing.PreparedChoices?.SettledPrompt is not { } after)
+            {
+                ShowSendResult(seq, "pending", new(TeamAdviceTransport.SendStatus.PeerNotReady));
+                return;
+            }
+            if (_transport.LegacyInstance(peer) is { } instance)
+            {
+                _deferredSuffix = new(instance, new(sharing));
+                ReportShare(seq, "pending", "v4_waiting_for_play", "等待本次选牌结算");
+                return;
+            }
+            receipt = new(prompt.Actor, prompt.ChoiceId, prompt.Before, after);
+        }
+        SendVerified(seq, peer, sharing, receipt);
+    }
+
+    private static void SendVerified(long seq, ulong peer, TeamSearchResult sharing, TeamChoiceReceipt? receipt)
+    {
+        if (_root == null || _transport == null || _combat == null) return;
         var advice = ToEnvelope(sharing, new(TeamAdviceProtocol.Version, _root.BattleId, _root.Fingerprint,
-            seq, peer, [], "", []));
+            seq, peer, [], "", [], Receipt: receipt));
         var sent = _transport.SendAdvice(advice);
         if (sent.Status != TeamAdviceTransport.SendStatus.FrameTooLarge || sharing.Actions.Length <= 1)
         {

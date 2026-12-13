@@ -9,16 +9,93 @@ internal interface IPressureDevice : IDisposable
     void Score(PressureBatch batch, bool checkGuard = false);
 }
 
-internal interface IValueDevice
+internal enum NetworkKind { Value, Policy, Choice }
+
+internal static class NetworkLayout
 {
-    void Infer(ReadOnlySpan<float> rows, Span<float> scores, bool checkGuard = false);
+    internal static int Inputs(this NetworkKind kind) => kind switch
+    {
+        NetworkKind.Value => CombatValueNetwork.Inputs,
+        NetworkKind.Policy => CombatPolicyNetwork.Inputs,
+        NetworkKind.Choice => CombatChoiceNetwork.Inputs,
+        _ => throw new ArgumentOutOfRangeException(nameof(kind))
+    };
+
+    internal static int Outputs(this NetworkKind kind) => kind switch
+    {
+        NetworkKind.Value => CombatValueNetwork.Outputs,
+        NetworkKind.Policy => CombatPolicyNetwork.Outputs,
+        NetworkKind.Choice => CombatChoiceNetwork.Outputs,
+        _ => throw new ArgumentOutOfRangeException(nameof(kind))
+    };
+
+    internal static int MinQueuedRows(this NetworkKind kind) => kind switch
+    {
+        NetworkKind.Value => CombatValueNetwork.MinQueuedRows,
+        NetworkKind.Policy => CombatPolicyNetwork.MinQueuedRows,
+        NetworkKind.Choice => CombatChoiceNetwork.MinQueuedRows,
+        _ => throw new ArgumentOutOfRangeException(nameof(kind))
+    };
+
+    internal static int AutoThreshold(this NetworkKind kind) => kind == NetworkKind.Value ? 512 : 1024;
+}
+
+// Cumulative action counts for up to four parents. Unused cuts repeat
+// the final count. Default means independent full rows, also used for the
+// raw 96-float policy self-test. The three cuts fit the existing push block.
+internal readonly record struct PolicySegments(int End1, int End2, int End3)
+{
+    internal const int MaxParents = 4;
+    internal bool Packed => End1 != 0;
+    internal static PolicySegments Single(int count) => new(count, count, count);
+
+    internal static int Length(int count, int parents) =>
+        checked(parents * CombatPolicyNetwork.StateWidth + count * CombatPolicyNetwork.ActionWidth);
+
+    internal int InputLength(int count)
+    {
+        if (End1 <= 0 || End1 > End2 || End2 > End3 || End3 > count ||
+            End1 == End2 && End1 < count || End2 == End3 && End2 < count)
+            throw new ArgumentException("Invalid policy batch boundaries.");
+        return Length(count, End1 == count ? 1 : End2 == count ? 2 : End3 == count ? 3 : 4);
+    }
+
+    internal int GroupCount(int count) =>
+        (End1 + 3) / 4 + (End2 - End1 + 3) / 4 + (End3 - End2 + 3) / 4 + (count - End3 + 3) / 4;
+
+    // Reconstruct independent rows for self-test and offline scalar comparison.
+    internal void Expand(ReadOnlySpan<float> packed, Span<float> rows)
+    {
+        const int state = CombatPolicyNetwork.StateWidth, action = CombatPolicyNetwork.ActionWidth;
+        const int width = CombatPolicyNetwork.Inputs;
+        int count = rows.Length / width;
+        if (rows.Length % width != 0 || packed.Length != InputLength(count))
+            throw new ArgumentException("Invalid packed policy input.");
+        int start = 0;
+        ReadOnlySpan<int> ends = [End1, End2, End3, count];
+        foreach (int end in ends)
+        {
+            if (end == start) break;
+            int length = (end - start) * action;
+            PressureDeviceSession.PackPolicy(packed[..state], packed.Slice(state, length),
+                rows.Slice(start * width, (end - start) * width));
+            packed = packed[(state + length)..];
+            start = end;
+        }
+    }
+}
+
+internal interface INetworkDevice
+{
+    void Infer(NetworkKind kind, ReadOnlySpan<float> rows, Span<float> scores, bool checkGuard = false,
+        PolicySegments parents = default);
 }
 
 internal enum PressureDeviceState { Created, Initializing, Ready, Draining, Disposed, Failed }
 
 internal sealed class PressureDeviceSession(Func<IPressureDevice> create) : IDisposable
 {
-    private const int Capacity = 4, MaxRows = 8192;
+    private const int Capacity = PolicySegments.MaxParents, MaxRows = 8192;
     private readonly object gate = new();
     private readonly Queue<Job> queue = new(Capacity);
     private readonly Job[] active = new Job[Capacity];
@@ -41,9 +118,11 @@ internal sealed class PressureDeviceSession(Func<IPressureDevice> create) : IDis
         internal readonly long Deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * timeoutMs / 1000;
         internal readonly TaskCompletionSource<bool> Done = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal PressureBatch? Pressure;
+        internal NetworkKind Kind;
         internal float[]? Features;
         internal float[] Scores = [];
-        internal int Count => Scores.Length / CombatValueNetwork.Outputs;
+        internal int Count => Scores.Length / Kind.Outputs();
+        internal int FeatureCount => Kind == NetworkKind.Policy ? PolicySegments.Length(Count, 1) : Count * Kind.Inputs();
         internal PressureBenchmark? Auto;
         internal bool Benchmark;
         internal void Release()
@@ -81,20 +160,64 @@ internal sealed class PressureDeviceSession(Func<IPressureDevice> create) : IDis
     // kept separate so their end-to-end latency describes the stated row count.
     internal bool DispatchValues(ReadOnlySpan<float> rows, Span<float> output, int timeoutMs,
         PressureBenchmark? auto = null, bool benchmark = false)
+        => DispatchRows(NetworkKind.Value, rows, output, timeoutMs, auto, benchmark);
+
+    internal bool DispatchChoices(ReadOnlySpan<float> rows, Span<float> output, int timeoutMs,
+        PressureBenchmark? auto = null, bool benchmark = false)
+        => DispatchRows(NetworkKind.Choice, rows, output, timeoutMs, auto, benchmark);
+
+    private bool DispatchRows(NetworkKind kind, ReadOnlySpan<float> rows, Span<float> output, int timeoutMs,
+        PressureBenchmark? auto, bool benchmark)
     {
-        int count = rows.Length / CombatValueNetwork.Inputs;
-        if (rows.Length % CombatValueNetwork.Inputs != 0 || output.Length != count * CombatValueNetwork.Outputs)
-            throw new ArgumentException("Invalid value dispatch dimensions.");
-        if (state != PressureDeviceState.Ready || count is < CombatValueNetwork.MinQueuedRows or > MaxRows)
-            return false;
-        var job = new Job(Volatile.Read(ref generation), timeoutMs)
-        {
-            Scores = new float[output.Length], Features = ArrayPool<float>.Shared.Rent(rows.Length),
-            Auto = auto, Benchmark = benchmark
-        };
+        int width = kind.Inputs();
+        int count = rows.Length / width;
+        if (rows.Length % width != 0 || output.Length != count * kind.Outputs())
+            throw new ArgumentException($"Invalid {kind} dispatch dimensions.");
+        if (state != PressureDeviceState.Ready || count is < 1 or > MaxRows ||
+            auto != null && count < kind.MinQueuedRows()) return false;
+        var job = NetworkJob(kind, count, timeoutMs, auto, benchmark);
         rows.CopyTo(job.Features);
         return Dispatch(job, output);
     }
+
+    internal bool DispatchPolicy(ReadOnlySpan<float> parent, ReadOnlySpan<float> actions, Span<float> output,
+        int timeoutMs, PressureBenchmark? auto = null, bool benchmark = false)
+    {
+        int count = output.Length;
+        if (parent.Length != CombatPolicyNetwork.StateWidth || actions.Length != checked(count * CombatPolicyNetwork.ActionWidth))
+            throw new ArgumentException("Invalid policy dispatch dimensions.");
+        if (state != PressureDeviceState.Ready || count is < 1 or > MaxRows ||
+            auto != null && count < CombatPolicyNetwork.MinQueuedRows) return false;
+        var job = NetworkJob(NetworkKind.Policy, count, timeoutMs, auto, benchmark);
+        WritePolicySegment(parent, actions, job.Features);
+        return Dispatch(job, output);
+    }
+
+    internal static void WritePolicySegment(ReadOnlySpan<float> parent, ReadOnlySpan<float> actions, Span<float> destination)
+    {
+        parent.CopyTo(destination);
+        actions.CopyTo(destination[parent.Length..]);
+    }
+
+    internal static void PackPolicy(ReadOnlySpan<float> parent, ReadOnlySpan<float> actions, Span<float> rows)
+    {
+        const int width = CombatPolicyNetwork.ActionWidth;
+        for (int i = 0; i < actions.Length; i += width)
+        {
+            parent.CopyTo(rows);
+            actions.Slice(i, width).CopyTo(rows[parent.Length..]);
+            rows = rows[CombatPolicyNetwork.Inputs..];
+        }
+    }
+
+    private Job NetworkJob(NetworkKind kind, int count, int timeoutMs, PressureBenchmark? auto, bool benchmark)
+        => new(Volatile.Read(ref generation), timeoutMs)
+        {
+            Kind = kind, Auto = auto, Benchmark = benchmark,
+            Scores = new float[count * kind.Outputs()],
+            Features = ArrayPool<float>.Shared.Rent(kind == NetworkKind.Policy
+                ? PolicySegments.Length(count, 1) : count * kind.Inputs())
+        };
 
     private bool Dispatch(Job job, Span<float> output)
     {
@@ -142,14 +265,31 @@ internal sealed class PressureDeviceSession(Func<IPressureDevice> create) : IDis
                 device.Score(sample, checkGuard: tail);
                 HardwareAcceleration.Verify(sample);
             }
-            if (device is IValueDevice network)
-                foreach (int n in new[] { 65, 512, 2048 })
+            if (device is INetworkDevice network)
+                foreach (var kind in Enum.GetValues<NetworkKind>())
                 {
-                    if (state != PressureDeviceState.Initializing) return;
-                    var rows = HardwareAcceleration.ValueFixture(n);
-                    var scores = new float[n * CombatValueNetwork.Outputs];
-                    network.Infer(rows, scores, checkGuard: n == 65);
-                    HardwareAcceleration.VerifyValues(rows, scores, gpu: true);
+                    foreach (int n in new[] { 65, kind.AutoThreshold(), 2048 })
+                    {
+                        if (state != PressureDeviceState.Initializing) return;
+                        var rows = HardwareAcceleration.NetworkFixture(kind, n);
+                        var scores = new float[n * kind.Outputs()];
+                        Array.Fill(scores, float.NaN);
+                        network.Infer(kind, rows, scores, checkGuard: true);
+                        CheckScores(kind, scores);
+                        HardwareAcceleration.VerifyNetwork(kind, rows, scores, gpu: true);
+                        if (kind == NetworkKind.Policy && n == 65)
+                        {
+                            // Uneven tails must stop at each parent, not just at the last row.
+                            var parents = new PolicySegments(2, 19, 44);
+                            var packed = rows.AsSpan(0, parents.InputLength(n));
+                            Array.Fill(scores, float.NaN);
+                            network.Infer(kind, packed, scores, checkGuard: true, parents: parents);
+                            CheckScores(kind, scores);
+                            var expanded = new float[rows.Length];
+                            parents.Expand(packed, expanded);
+                            HardwareAcceleration.VerifyPolicy(expanded, scores, gpu: true);
+                        }
+                    }
                 }
             lock (gate)
             {
@@ -166,7 +306,7 @@ internal sealed class PressureDeviceSession(Func<IPressureDevice> create) : IDis
                     device.Score(pressure);
                     dispatched = true;
                 }
-                else if (device is IValueDevice values && (first.Auto == null || first.Auto.UseValueGpu(count)))
+                else if (device is INetworkDevice values && (first.Auto == null || first.Auto.UseGpu(first.Kind, count)))
                 {
                     Infer(values, count);
                     dispatched = true;
@@ -209,12 +349,23 @@ internal sealed class PressureDeviceSession(Func<IPressureDevice> create) : IDis
             var first = active[activeCount++] = queue.Dequeue();
             count = first.Count;
             if (first.Pressure == null && !first.Benchmark)
-                while (queue.TryPeek(out var next) && next.Pressure == null && !next.Benchmark &&
-                    ReferenceEquals(next.Auto, first.Auto) && count + next.Count <= MaxRows)
+            {
+                // P,V,P,V becomes two dispatches. Preserve the order of the
+                // unmatched cohort; benchmarks and pressure jobs are barriers.
+                bool barrier = false;
+                for (int pending = queue.Count; pending > 0; pending--)
                 {
-                    count += next.Count;
-                    active[activeCount++] = queue.Dequeue();
+                    var next = queue.Dequeue();
+                    barrier |= next.Pressure != null || next.Benchmark || !ReferenceEquals(next.Auto, first.Auto);
+                    if (barrier || next.Kind != first.Kind || count + next.Count > MaxRows)
+                        queue.Enqueue(next);
+                    else
+                    {
+                        count += next.Count;
+                        active[activeCount++] = next;
+                    }
                 }
+            }
             if (!Expired()) return true;
             Fail("GPU dispatch timed out");
             return false;
@@ -229,29 +380,39 @@ internal sealed class PressureDeviceSession(Func<IPressureDevice> create) : IDis
         return false;
     }
 
-    private void Infer(IValueDevice device, int count)
+    private void Infer(INetworkDevice device, int count)
     {
-        const int width = CombatValueNetwork.Inputs;
+        var kind = active[0].Kind;
+        bool policy = kind == NetworkKind.Policy;
         if (activeCount == 1)
         {
-            device.Infer(active[0].Features.AsSpan(0, count * width), active[0].Scores);
-            CheckFinite(active[0].Scores);
+            var job = active[0];
+            device.Infer(kind, job.Features.AsSpan(0, job.FeatureCount), job.Scores,
+                parents: policy ? PolicySegments.Single(count) : default);
+            CheckScores(kind, job.Scores);
             return;
         }
-        var rows = ArrayPool<float>.Shared.Rent(count * width);
-        var output = ArrayPool<float>.Shared.Rent(count * CombatValueNetwork.Outputs);
+        int length = policy ? PolicySegments.Length(count, activeCount) : count * kind.Inputs();
+        int outputCount = count * kind.Outputs();
+        var rows = ArrayPool<float>.Shared.Rent(length);
+        var output = ArrayPool<float>.Shared.Rent(outputCount);
         try
         {
-            int offset = 0;
+            Span<int> ends = stackalloc int[Capacity];
+            ends.Fill(count);
+            int offset = 0, total = 0;
             for (int i = 0; i < activeCount; ++i)
             {
                 var job = active[i];
-                job.Features.AsSpan(0, job.Count * width).CopyTo(rows.AsSpan(offset));
-                offset += job.Count * width;
+                job.Features.AsSpan(0, job.FeatureCount).CopyTo(rows.AsSpan(offset));
+                offset += job.FeatureCount;
+                total += job.Count;
+                ends[i] = total;
             }
-            var scores = output.AsSpan(0, count * CombatValueNetwork.Outputs);
-            device.Infer(rows.AsSpan(0, offset), scores);
-            CheckFinite(scores);
+            var scores = output.AsSpan(0, outputCount);
+            device.Infer(kind, rows.AsSpan(0, offset), scores,
+                parents: policy ? new PolicySegments(ends[0], ends[1], ends[2]) : default);
+            CheckScores(kind, scores);
             Interlocked.Increment(ref mergedDispatches);
             for (int i = 0; i < activeCount; i++)
             {
@@ -267,10 +428,11 @@ internal sealed class PressureDeviceSession(Func<IPressureDevice> create) : IDis
         }
     }
 
-    private static void CheckFinite(ReadOnlySpan<float> scores)
+    private static void CheckScores(NetworkKind kind, ReadOnlySpan<float> scores)
     {
-        foreach (float score in scores)
-            if (!float.IsFinite(score)) throw new InvalidDataException("Non-finite GPU value score");
+        for (int i = 0; i < scores.Length; ++i)
+            if (!float.IsFinite(scores[i]))
+                throw new InvalidDataException($"Invalid GPU {kind} outputs at {i / kind.Outputs()}");
     }
 
     private void ReleaseActive()

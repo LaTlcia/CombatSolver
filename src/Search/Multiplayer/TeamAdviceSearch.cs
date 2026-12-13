@@ -30,6 +30,13 @@ internal sealed record TeamSearchResult(TeamAction[] Actions, TeamMemberOutcome[
     public int RefinementRestarts { get; init; }
     internal int SeedsConsumed { get; init; }
     internal int ValueCuts { get; init; }
+    internal int PolicyRows { get; init; }
+    internal int ActionsDeferred { get; init; }
+    internal int ChoiceRows { get; init; }
+    internal int ChoicesDeferred { get; init; }
+    internal int JointMutations { get; init; }
+    internal int BoundaryRestarts { get; init; }
+    internal int BoundaryTransitions { get; init; }
     public int LastSeed { get; init; }
     internal Action? MarkImproved { get; init; }
     internal TeamChoiceTokens? PreparedChoices { get; init; }

@@ -6,7 +6,7 @@ using MegaCrit.Sts2.Core.Models;
 
 namespace CombatSolver;
 
-internal enum TeamResumePoint { Card, Potion, Enemy, AutoPostPlay, BeforeHand, HandDraw, AfterPlayerStart, AutoPrePlay }
+internal enum TeamResumePoint { Card, Potion, Enemy, AutoPostPlay, BeforeHand, HandDraw, AfterPlayerStart, AutoPrePlay, SoloReplay }
 
 internal sealed record TeamPendingResponse(TurnStartChoiceRequest Request, TeamResumePoint Point, int? NextListener);
 
@@ -67,13 +67,28 @@ internal sealed class TeamTurnStartResponses(ISet<uint> deaths) : ICombatPredict
         return false;
     }
 
+    internal static bool CanReplaySolo(SimulatedCombatState combat, TurnStartChoiceRequest request)
+        => combat.Players.Count == 1 && request.Chooser == combat.Players[0].NetId
+            && request.Timing is PlanChoiceTiming.PlayerTurnEnd or PlanChoiceTiming.PlayerTurnStart
+            && request.Spec != null && request.Effect != PlanChoiceEffect.ModDefined && request.TeamSetupConflict == null;
+
     internal bool Park(CombatPredictionSimulator sim, SimulatedCombatState combat, Player owner, TeamResumePoint point)
     {
         if (combat.PendingTurnStartChoice is not { } request) return false;
+        // Solo actions omit the seat token. The shared teacher executes them
+        // through the same response queue, where every entry needs a chooser.
+        if (request.Chooser == null && combat.Players.Count == 1 && combat.Players[0] == owner)
+            request = request with { Chooser = owner.NetId };
         if (request.Chooser != owner.NetId || IsWaiting(owner))
             return Reject(combat, request, $"无法绑定到当前执行席位 {owner.NetId}");
         if (request.Spec == null || sim.ParkExecutionSteps() is not { } steps)
-            return Reject(combat, request, $"{point} 未提供完整的执行帧");
+        {
+            if (!CanReplaySolo(combat, request))
+                return Reject(combat, request, $"{point} 未提供完整的执行帧");
+            combat.ClearPendingTurnStartChoice();
+            combat.SetPendingTurnStartChoice(request);
+            return false;
+        }
         var panel = Options(sim, owner, request.SourcePile);
         if (panel == null && request.SourcePile != PileType.None)
             return Reject(combat, request, $"无法冻结 {request.SourcePile} 原生选项");

@@ -33,9 +33,13 @@ internal sealed partial class CombatBeamSolver
     }
 
     internal static bool StartTeamPlayerTurn(CombatPredictionSimulator simulator, SimulatedCombatState combat,
-        IReadOnlyList<Player> starting, bool extraTurn, ISet<uint> deaths)
+        IReadOnlyList<Player> starting, bool extraTurn, ISet<uint> deaths, bool sidePrepared = false)
     {
-        if (!StartPlayerSide(simulator, combat, starting, extraTurn, out var creatures)) return false;
+        Creature[] creatures;
+        // A real SetupPlayerTurn prefix is after side reset, block clears and
+        // turn-counter advancement. Re-entering StartPlayerSide would do all three twice.
+        if (sidePrepared) creatures = extraTurn ? starting.Select(p => p.Creature).ToArray() : combat.Allies.ToArray();
+        else if (!StartPlayerSide(simulator, combat, starting, extraTurn, out creatures)) return false;
         var living = starting.Where(p => simulator.State.GetCreature(p.Creature).IsAlive).ToArray();
         var responses = new TeamTurnStartResponses(deaths);
         foreach (var player in living)
@@ -75,6 +79,8 @@ internal sealed partial class CombatBeamSolver
             PowerLifecycleSupport.ResolvePowerAmountChanges(simulator, combat);
             if (combat.HasPendingChoice) return false;
             int count = PersistentPowerSupport.ConsumeModifiedHandDraw(combat, player, CombatManager.baseHandDrawCount);
+            if (combat.GetPlayerTurnNumber(player) == 1)
+                count = PrepareFirstHandDraw(simulator, combat, player, count);
             int start = simulator.History.Entries.Count;
             using (combat.BeginCardExecutionScope(responses.Deaths))
                 simulator.Draw(player, count, fromHandDraw: true);
@@ -89,8 +95,19 @@ internal sealed partial class CombatBeamSolver
             if (combat.HasPendingChoice) return responses.Park(simulator, combat, player, TeamResumePoint.AfterPlayerStart);
             completed = TeamResumePoint.AfterPlayerStart;
         }
-        if (sideStarted && completed == TeamResumePoint.AfterPlayerStart && simulator.State.GetCreature(player.Creature).IsAlive)
+        if (sideStarted && completed == TeamResumePoint.AfterPlayerStart)
         {
+            // A parked seat can finish AfterPlayerTurnStart after the shared
+            // TriggerSideTurnStart has already dispatched power changes. Resolve
+            // its own tail before automatic plays or the next seat's response.
+            PowerLifecycleSupport.ResolvePowerAmountChanges(simulator, combat);
+            if (combat.HasPendingChoice)
+            {
+                // The amount-change listener loop has no continuation frame.
+                simulator.RejectExecutionContinuation();
+                return responses.Park(simulator, combat, player, TeamResumePoint.AfterPlayerStart);
+            }
+            if (!simulator.State.GetCreature(player.Creature).IsAlive) return true;
             combat.TriggerAutoPrePlayEarly(simulator, player, combat.GetPlayerTurnNumber(player), cursor, responses.Deaths);
             if (combat.HasPendingChoice) return responses.Park(simulator, combat, player, TeamResumePoint.AutoPrePlay);
         }

@@ -110,7 +110,12 @@ internal sealed class TeamRolloutPolicy
 
     internal double Score(TeamNativePotionBranch parent, TeamNativePotionBranch child,
         TeamAction[] actions, int style, double baseScore, IlsRole role = IlsRole.Primary)
+        => Score(parent, child, actions, style, baseScore, role, out _);
+
+    internal double Score(TeamNativePotionBranch parent, TeamNativePotionBranch child,
+        TeamAction[] actions, int style, double baseScore, IlsRole role, out bool idlePotion)
     {
+        idlePotion = false;
         if (actions.Length != 1 || actions[0].Kind == "End" || child.LastActionAdvancedPhase
             || child.Simulator.TerminalStamp.HasValue) return baseScore;
         var action = actions[0];
@@ -160,16 +165,34 @@ internal sealed class TeamRolloutPolicy
             if (played && action.Slot is { } slot && oldResources.Hand.Cards[slot].Preview.Type == CardType.Power)
                 score += setupWeight * horizon * 2.8;
             int strength = nextCombat.GetAmount<StrengthPower>(seat) - combat.GetAmount<StrengthPower>(seat);
-            int temporary = strength > 0 ? Math.Clamp(TemporaryStrength(nextCombat, seat) -
-                TemporaryStrength(combat, seat), 0, strength) : 0;
-            score += setupWeight * horizon * ((strength - temporary) * 1.4
-                + nextCombat.GetAmount<DexterityPower>(seat) - combat.GetAmount<DexterityPower>(seat));
-            if (temporary > 0)
+            int dexterity = nextCombat.GetAmount<DexterityPower>(seat) - combat.GetAmount<DexterityPower>(seat);
+            int expiryAttack = 0, expiryBlock = 0;
+            if (strength > 0 || dexterity > 0)
             {
-                int attacks = resources.Hand.Cards.Count(c => c.Preview.Type == CardType.Attack &&
-                    c.Preview.EnergyCost.GetWithModifiers(CostModifiers.Local) <= resources.Energy);
-                score += temporary * Math.Min(3, attacks);
+                var prior = TemporaryStats(combat, seat);
+                var now = TemporaryStats(nextCombat, seat);
+                expiryAttack = Math.Clamp(now.Attack - prior.Attack, 0, Math.Max(0, strength));
+                expiryBlock = Math.Clamp(now.Block - prior.Block, 0, Math.Max(0, dexterity));
             }
+            score += setupWeight * horizon * ((strength - expiryAttack) * 1.4 + dexterity - expiryBlock);
+            if (expiryAttack == 0 && expiryBlock == 0) continue;
+
+            // Consume the recipient's shared energy, stars, free plays and
+            // immediately reachable draws only once per temporary stat.
+            int payoff = 0;
+            if (child.CanAct(player))
+            {
+                bool bound = nextCombat.ReadValueEngine(child.Simulator, seat).BoundSpent;
+                if (expiryAttack > 0)
+                    payoff += CombatValueFeatures.Window(child.Simulator, player, resources.Energy,
+                        resources.Stars, child.EffectiveEnemyHp, bound, strengthBonus: expiryAttack, strengthApplied: true);
+                if (expiryBlock > 0)
+                    payoff += CombatValueFeatures.Window(child.Simulator, player, resources.Energy, resources.Stars,
+                        end == null ? next.CurrentHp : end.Incoming[i] - next.Block, bound, dexterityBonus: expiryBlock);
+            }
+            score += payoff;
+            if (action.Kind == "Potion" && payoff == 0 && strength == expiryAttack && dexterity == expiryBlock)
+                idlePotion = true;
         }
         foreach (var enemy in combat.Enemies)
         {
@@ -200,10 +223,21 @@ internal sealed class TeamRolloutPolicy
             if (combat.GetAmount<WeakPower>(enemy) == 0 && nextCombat.GetAmount<WeakPower>(enemy) > 0)
                 score += end == null ? 3 : .25 * end.Incoming.Sum();
         }
+        // Mixed potions or real on-use triggers may be valuable on their own.
+        idlePotion &= score == baseScore && parent.EffectiveEnemyHp == child.EffectiveEnemyHp;
         return score;
     }
 
-    private static int TemporaryStrength(SimulatedCombatState combat, Creature owner) =>
-        combat.EffectivePowers().OfType<TemporaryStrengthPower>()
-            .Where(p => p.Owner == owner && p.TypeForCurrentAmount == PowerType.Buff).Sum(p => p.Amount);
+    private static (int Attack, int Block) TemporaryStats(SimulatedCombatState combat, Creature owner)
+    {
+        int attack = 0, block = 0;
+        foreach (var power in combat.EffectivePowers())
+        {
+            if (power is not (TemporaryStrengthPower or TemporaryDexterityPower) ||
+                power.Owner != owner || power.Amount <= 0 || power.TypeForCurrentAmount != PowerType.Buff) continue;
+            if (power is TemporaryStrengthPower) attack += power.Amount;
+            else block += power.Amount;
+        }
+        return (attack, block);
+    }
 }

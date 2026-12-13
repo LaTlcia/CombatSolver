@@ -16,6 +16,8 @@ internal static partial class TeamAdviceSession
     private static TeamAdviceEnvelope? _received;
     private static ulong _sender;
     private static CancellationTokenSource? _pending;
+    private static ThinkingWindow? _localWindow;
+    private static bool _checkingNative;
     private static CancellationTokenSource? _shareStop;
     private static string _status = "";
     private static double _elapsed;
@@ -133,17 +135,17 @@ internal static partial class TeamAdviceSession
     }
 
     private static bool NativeBusy(CombatState state)
-        => state.CurrentSide != CombatSide.Player || CombatManager.Instance.EndingPlayerTurnPhaseOne ||
+        => !TeamPendingDecision.IsCurrent(state) && (state.CurrentSide != CombatSide.Player || CombatManager.Instance.EndingPlayerTurnPhaseOne ||
             CombatManager.Instance.EndingPlayerTurnPhaseTwo || _journal?.HasPending == true ||
-            RunManager.Instance.ActionExecutor.CurrentlyRunningAction != null;
+            RunManager.Instance.ActionExecutor.CurrentlyRunningAction != null);
 
     private static void RefreshRoot(CombatState state)
     {
-        var next = _journal?.Decision(!NativeBusy(state) &&
+        var next = TeamPendingDecision.Current(state) ?? _journal?.Decision(!NativeBusy(state) &&
             RunManager.Instance.ActionExecutor.FinishedExecutingActions().IsCompletedSuccessfully);
         // The last End action is already finished when the engine schedules the enemy
         // side. This brief player-side snapshot has no actor and cannot resume a route.
-        if (next != null && next.Seats.All(seat => seat.Ready)) next = null;
+        if (next is { Pending: null } && next.Seats.All(seat => seat.Ready)) next = null;
         long position = _journal?.Position ?? 0;
         if (_root?.Fingerprint == next?.Fingerprint && _root?.BattleId == next?.BattleId
             && (next == null || _rootPosition == position)) return;
@@ -162,11 +164,16 @@ internal static partial class TeamAdviceSession
         _rootPosition = position;
         UpdateOfferViews();
         _status = _consumedNotice.HasValue ? ConsumedStatus : hadRoute ? "等待团队行动结算" : "";
-        if (hadRoute && next is { Boundary: null }) ResumeRoutes(state, next);
+        // An open selector is still part of the in-flight transaction. Resume only
+        // after its receipt, from the stable Play root verified by the suffix replay.
+        if (hadRoute && next is { Boundary: null, Pending: null }) ResumeRoutes(state, next);
     }
 
     private static TeamDecisionRoot? CaptureForSimulation(CombatState combat)
     {
+        if (_root?.Pending != null)
+            return TeamPendingDecision.IsCurrent(combat) && _journal?.Position == _rootPosition &&
+                TeamPendingDecision.Verify(combat, _root) ? _root : null;
         if (_root == null || _journal == null || _journal.Dirty || _rootPosition != _journal.Position ||
             NativeBusy(combat)) return null;
         try { return _root = _root.Freeze(combat); }
@@ -208,10 +215,13 @@ internal static partial class TeamAdviceSession
 
     internal static void Stop()
     {
+        if (LocalAuto.Enabled && !_localPinChosen && Inbox.ActiveId == null) SetLocalAutoPlay(false);
         _consumedNotice = null;
         _restartForPotions = false;
         _pending?.Cancel();
         _pending = null;
+        _localWindow = null;
+        _checkingNative = false;
         CancelContinuation();
         _status = "计算已停止";
     }
@@ -230,6 +240,14 @@ internal static partial class TeamAdviceSession
             if (_result is not { Members.Length: > 0 }) _result = new([], [], root.Boundary, false, false, 0);
             return;
         }
+        var settings = SolverSettings.Current;
+        var profile = SolverSettings.ResolvePerformanceValues(settings).Profile;
+        var window = new ThinkingWindow(profile.SoftTimeBudgetMilliseconds, settings.QuickThinking, team: true)
+        {
+            Automatic = LocalAuto.Enabled && Inbox.ActiveId == null && !_localPinChosen
+        };
+        _localWindow = window;
+        _checkingNative = false;
         var archive = TeamWorkerPortfolio.CaptureAsync(_combat, root);
         _restartForPotions = false;
         _pending?.Cancel();
@@ -238,8 +256,6 @@ internal static partial class TeamAdviceSession
         _pending = source;
         _consumedNotice = null;
         var token = source.Token;
-        var settings = SolverSettings.Current;
-        var profile = SolverSettings.ResolvePerformanceValues(settings).Profile;
         var options = SolverSettings.ResolveTeamSearchOptions(settings) with { PotionDirectives = CapturePotionDirectives() };
         long position = _rootPosition;
         FullSearchStarts++;
@@ -261,7 +277,10 @@ internal static partial class TeamAdviceSession
                     {
                         if (_pending != source) return;
                         _status = "后台优化团队路线";
-                    }), token);
+                    }), token, thinking: window, verifying: active => SolverDispatcher.Post(() =>
+                    {
+                        if (_pending == source) _checkingNative = active;
+                    }));
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
             catch (Exception error)
@@ -273,7 +292,7 @@ internal static partial class TeamAdviceSession
             {
                 SolverDispatcher.Post(() =>
                 {
-                    if (_pending == source) { _pending = null; _status = finalStatus; }
+                    if (_pending == source) { _pending = null; _checkingNative = false; _status = finalStatus; }
                     source.Dispose();
                 });
             }
@@ -328,6 +347,7 @@ internal static partial class TeamAdviceSession
     private static TeamSearchResult? VerifyReceived(TeamDecisionRoot root, TeamAdviceEnvelope advice, CancellationToken cancellation)
     {
         if (root.Boundary != null) return null;
+        if (!TeamAdviceProtocol.Accepts(root, advice)) return null;
         List<TeamAction> actions = [];
         foreach (var a in advice.Actions)
         {
@@ -337,7 +357,7 @@ internal static partial class TeamAdviceSession
                 if (!uint.TryParse(a.Target, CultureInfo.InvariantCulture, out uint id)) return null;
                 target = id;
             }
-            string? kind = a.Kind switch { "UsePotion" => "Potion", "PlayCard" => "Card", "EndTurn" => "End", _ => null };
+            string? kind = a.Kind switch { "UsePotion" => "Potion", "PlayCard" => "Card", "EndTurn" => "End", "Choice" => "Choice", _ => null };
             if (kind == null) return null;
             actions.Add(new(a.Actor, kind, a.Item, target, a.Slot, a.Choices));
         }
@@ -346,6 +366,7 @@ internal static partial class TeamAdviceSession
         var plans = new TeamChoiceTokens(root.Fingerprint);
         if (!TeamPotionSearch.TryReplayDetailed(root, moves, out var outcomes, out bool won,
             out bool terminal, cancellation, f => hopper = f, plans) || advice.Won != won || advice.Terminal != terminal) return null;
+        if (advice.Receipt?.After != plans.SettledPrompt) return null;
         bool costsMatch = advice.Costs.Length == outcomes.Length && advice.Costs.All(c => outcomes.Any(o =>
             o.PlayerId == c.Player && o.HpLost == c.HpLoss && o.DirectKillHpLost == c.DirectKillHpLost && o.HpAfter == c.HpAfter &&
             o.PotionsUsed.SequenceEqual(c.Potions)));
@@ -368,6 +389,8 @@ internal static partial class TeamAdviceSession
         CancelShare("root_changed", "发送已取消，战斗状态已改变");
         _restartForPotions = false;
         _pending = null;
+        _localWindow = null;
+        _checkingNative = false;
         _result = null;
         _received = null;
         if (_validationStop is { } validating)
@@ -390,6 +413,7 @@ internal static partial class TeamAdviceSession
 
     internal static void Reset()
     {
+        if (_combat != null) TeamPendingDecision.Retire(_combat);
         ClearSearch();
         _journal?.Dispose();
         _journal = null;
