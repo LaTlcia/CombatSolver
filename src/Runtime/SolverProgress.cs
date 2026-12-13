@@ -90,8 +90,20 @@ internal sealed class SearchInteractionState
 
     private void PublishUnpinned(SolverProgress progress)
     {
-        var incumbent = _bestVictoryProgress;
-        if (incumbent != null && incumbent.CompleteVictoryCost is { } a && progress.CompleteVictoryCost is { } b)
+        progress = RetainVictory(_bestVictoryProgress, progress);
+        if (progress.CompleteVictoryCost.HasValue) _bestVictoryProgress = progress;
+        Volatile.Write(ref Progress, progress);
+    }
+
+    // The portfolio and the UI both retain a route, but only the UI can have
+    // a cached incumbent from a previous request. Never reuse its counters.
+    internal static SolverProgress RetainVictory(SolverProgress? incumbent, SolverProgress progress)
+    {
+        if (incumbent?.CompleteVictoryCost is not { } a ||
+            ReferenceEquals(incumbent.SpeculativeRoutePreview, progress.SpeculativeRoutePreview)
+            && ReferenceEquals(incumbent.RouteAdoptionSeed, progress.RouteAdoptionSeed)
+            && ReferenceEquals(incumbent.CurrentBestResult, progress.CurrentBestResult)) return progress;
+        if (progress.CompleteVictoryCost is { } b)
         {
             bool retain = a.CompareTo(b) <= 0;
             var selected = retain ? incumbent : progress;
@@ -109,26 +121,17 @@ internal sealed class SearchInteractionState
                     HopperRecoveryLoss = Lower(preferred.HopperRecoveryLoss, second.HopperRecoveryLoss),
                     HopperEscapeLoss = Lower(preferred.HopperEscapeLoss, second.HopperEscapeLoss),
                 };
-                progress = progress with { CurrentBestResult = selected.CurrentBestResult,
+                return progress with { CurrentBestResult = selected.CurrentBestResult,
                     CurrentTurnPreview = selected.CurrentTurnPreview, SpeculativeRoutePreview = preview,
                     RouteAdoptionSeed = new(best.CandidateVersion, best.Actions, () => best.Materialize().MergeHopperEvidence(extra.Materialize())) };
-                _bestVictoryProgress = progress;
-                Volatile.Write(ref Progress, progress);
-                return;
             }
+            if (!retain) return progress;
         }
         static int? Lower(int? a, int? b) => SolverResult.ImprovesHopperLoss(b, a) ? b : a;
-        if (incumbent != null && (progress.CompleteVictoryCost is not { } cost
-            || incumbent.CompleteVictoryCost!.Value.CompareTo(cost) <= 0))
-        {
-            progress = progress with { CurrentBestResult = incumbent.CurrentBestResult,
-                CurrentTurnPreview = incumbent.CurrentTurnPreview,
-                SpeculativeRoutePreview = incumbent.SpeculativeRoutePreview,
-                RouteAdoptionSeed = incumbent.RouteAdoptionSeed };
-        }
-        else if (progress.CompleteVictoryCost.HasValue)
-            _bestVictoryProgress = progress;
-        Volatile.Write(ref Progress, progress);
+        return progress with { CurrentBestResult = incumbent.CurrentBestResult,
+            CurrentTurnPreview = incumbent.CurrentTurnPreview,
+            SpeculativeRoutePreview = incumbent.SpeculativeRoutePreview,
+            RouteAdoptionSeed = incumbent.RouteAdoptionSeed };
     }
 
     public bool TryCreateDisplayProgress(long now, out SolverProgress displayProgress)

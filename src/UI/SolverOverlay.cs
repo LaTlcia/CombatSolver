@@ -1504,8 +1504,8 @@ internal static partial class SolverOverlay
         {
             Api.CombatVerdict.Winnable => "可赢（原生复核）",
             Api.CombatVerdict.ProvenUnwinnable => "已证当前策略下无胜路",
-            _ when simulatedWin && evidence.Boundary is "native_replay_pending" or "search_in_progress"
-                => "可赢（原生复核中）",
+            _ when simulatedWin && evidence.Boundary == "search_in_progress" => "可赢（继续寻优中）",
+            _ when simulatedWin && evidence.Boundary == "native_replay_pending" => "可赢（原生复核中）",
             _ when simulatedWin && evidence.Boundary is "native_replay_unsupported" or "native_root_unavailable"
                 or "worker_unavailable" or "verification_timeout" => "可赢（模拟胜路）",
             _ => "能否获胜：未知",
@@ -1513,7 +1513,7 @@ internal static partial class SolverOverlay
         string detail = evidence.Boundary switch
         {
             "native_replay_pending" => "等待同根原生回放",
-            "search_in_progress" when simulatedWin => "等待同根原生回放",
+            "search_in_progress" when simulatedWin => "已找到模拟胜路，正在剩余预算内继续寻找更低战损方案",
             "native_root_unavailable" => "缺少原生复核所需的战斗起点",
             "worker_unavailable" => "原生复核进程暂不可用",
             "native_replay_mismatch" or "inconsistent_evidence" => "回放证据不一致",

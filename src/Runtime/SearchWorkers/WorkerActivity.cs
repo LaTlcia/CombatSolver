@@ -22,6 +22,8 @@ internal sealed class WorkerTrace
     internal void WarmDispatched() => Interlocked.Exchange(ref _warmDispatch, Stopwatch.GetTimestamp() - _origin);
     private sealed record Counters(long Nodes, long Transitions, int Reports, bool Final, long AllocatedBytes);
     private Counters _counters = new(0, 0, 0, false, 0);
+    // Same cumulative receipt as Read(), without formatting a diagnostic sample per heartbeat.
+    internal long ReportedNodes => Volatile.Read(ref _counters).Nodes;
     private sealed record Assignment(WorkerTactic Tactic, int Seed, OpeningFamily? Family, int Turn);
     private Assignment? _assignment;
     private int _accepted;

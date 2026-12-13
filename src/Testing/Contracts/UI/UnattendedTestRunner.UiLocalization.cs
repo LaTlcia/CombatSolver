@@ -227,6 +227,7 @@ internal sealed partial class UnattendedTestRunner
     private void AssertCombatVerdictBadge(string language)
     {
         const string unknown = "能否获胜：未知", pending = "可赢（原生复核中）", simulated = "可赢（模拟胜路）";
+        const string optimizing = "可赢（继续寻优中）", optimizingHint = "已找到模拟胜路，正在剩余预算内继续寻找更低战损方案";
         const string unsupported = "进程内模拟已找到胜路；当前含扩展模组或状态暂不支持跨进程原生复核";
         var badge = new Label();
         void Check(string? boundary, string label, string? detail = null, Api.CombatVerdict verdict = Api.CombatVerdict.Unknown)
@@ -242,6 +243,7 @@ internal sealed partial class UnattendedTestRunner
                 [new(PlanActionKind.PlayCard, 4, CardId: "STRIKE_IRONCLAD")], 0, 0, 6, 0, true));
             var progress = new SolverProgress(4, 4, 0, 1, 1, 1, 10, 1, 0, 1, "");
             SolverOverlay.ShowSearching(_host, 4, false, 0);
+            Check("search_in_progress", unknown);
             Check("native_replay_pending", unknown, "等待同根原生回放");
             SolverOverlay.ShowResult(_host, win);
             Check("native_replay_unsupported", simulated, unsupported);
@@ -256,19 +258,26 @@ internal sealed partial class UnattendedTestRunner
 
             // Until the first new candidate arrives the previous route is still displayed.
             SolverOverlay.ShowProgress(progress, false, 0);
+            Check("search_in_progress", optimizing, optimizingHint);
             Check("native_replay_pending", pending, "等待同根原生回放");
             foreach (var rejected in new[] { win with { HasRisk = true }, win with { OnlyDeathRoutesFound = true },
                 win with { Turns = [win.Turns[0] with { CombatEnded = false }] } })
             {
                 SolverOverlay.ShowProgress(progress, false, 0, rejected);
                 Check("search_in_progress", unknown);
+                Check("native_replay_pending", unknown, "等待同根原生回放");
                 Check("native_replay_unsupported", unknown, "当前状态暂不支持原生复核");
             }
             SolverOverlay.ShowProgress(progress, false, 0, win);
-            Check("search_in_progress", pending, "等待同根原生回放");
+            Check("search_in_progress", optimizing, optimizingHint);
+            if (language == "eng" && (badge.Text != "Winnable (optimizing)"
+                || badge.TooltipText != "The simulation found a winning route. The solver is using the remaining search budget to look for one that costs less HP."))
+                throw new InvalidOperationException("Missing English optimization status.");
+            Check("native_replay_pending", pending, "等待同根原生回放");
+            Check("native_replay_mismatch", unknown, "回放证据不一致");
             SolverOverlay.Show(_host, "");
             Check("native_replay_unsupported", unknown, "当前状态暂不支持原生复核");
-            _completedChecks.Add($"CombatVerdictBadge:{language}:Ready:Searching:Pending:Simulated:Conflicts:Risk:Death:Partial:Cleared");
+            _completedChecks.Add($"CombatVerdictBadge:{language}:Ready:Searching:Optimizing:Pending:Simulated:Conflicts:Risk:Death:Partial:Cleared");
         }
         finally { badge.Free(); }
     }

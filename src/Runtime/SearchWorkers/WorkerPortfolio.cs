@@ -73,11 +73,11 @@ internal static partial class WorkerPortfolio
 
     private static SolverResult SolveWithWorkers(Task<WorkerRequest?> capture, int childCount, int primaryReserve,
         CombatRootSnapshot root, SolverDisplayNames names, BattleDamageSnapshot damage,
-        SearchPolicySnapshot policy, CancellationToken token, CancellationToken auxiliaryToken,
-        Action<SolverProgress>? progress, bool refining,
+        SearchPolicySnapshot policy, CancellationToken token, PortfolioProgress coordinator, bool refining,
         SearchSeedSequence seeds, WorkerActivity activity, Action<WinCost>? primaryVictory,
-        Func<WinCost, bool>? advanceFrontier)
+        Func<WinCost, bool> advanceFrontier)
     {
+        var auxiliaryToken = coordinator.Token;
         int totalMs = policy.BudgetOverrideMilliseconds ?? policy.Profile.SoftTimeBudgetMilliseconds;
         int totalNodes = policy.Profile.MaxExpandedNodes;
         long started = Stopwatch.GetTimestamp();
@@ -93,12 +93,10 @@ internal static partial class WorkerPortfolio
         bool primaryReturned = false;
         long? childDebit = null;
         SolverResult? bestChild = null;
-        SolverProgress? lastProgress = null;
-        int version = -1; // -1 belongs to the previous request, positive versions to the primary search.
         try
         {
             if (Entry.IsPreCombatWorker || childCount <= 0 || totalNodes <= childCount || !CanStartWorkers(totalMs))
-                return RunPrimary(policy, progress);
+                return RunPrimary(policy, coordinator.NeedsUpdates ? PublishPrimary : null);
 
             var primaryPolicy = policy with { PrimaryIlsNodeLimit = () => ProvenOptimal(bestChild) ? 0 : primaryLimit };
             var work = RunPrimary(primaryPolicy, OnPrimaryProgress);
@@ -107,7 +105,7 @@ internal static partial class WorkerPortfolio
                     work.CompleteVictoryCost.HasValue, ProvenOptimal(work));
             if (lanes.Count == 0) return work;
 
-            // An early primary stall leaves the children their original wall-clock window.
+            // Drain all sources on the same thread, including local offers while a process runs.
             // A pinned UI selection owns its route, even if a newer member subsequently wins.
             while (!auxiliaryToken.IsCancellationRequested && Remaining() > 0
                 && !ProvenOptimal(work) && !ProvenOptimal(bestChild))
@@ -117,45 +115,44 @@ internal static partial class WorkerPortfolio
                 if (lanes.All(lane => lane.Session.Completion.IsCompleted))
                 {
                     DrainVictories(); // callbacks publish before Completion
+                    coordinator.Tick();
                     break;
                 }
+                coordinator.Tick();
                 auxiliaryToken.WaitHandle.WaitOne(Math.Min(25, Remaining()));
             }
             token.ThrowIfCancellationRequested();
-            var selected = work;
-            if (policy.Interaction?.CurrentTakeoverRequest is { Kind: SearchTakeoverKind.AdoptRoute, RouteAdoptionSeed: { } pinned })
-                selected = pinned.Materialize().ForNewRequest(SolverResultScope.RouteAdoption, work);
-            else if (policy.Interaction?.CurrentTakeoverRequest == null && work.ResultScope == SolverResultScope.SearchCompletion
-                && bestChild?.CompleteVictoryCost is { } childCost
-                && (work.CompleteVictoryCost is not { } primaryCost || childCost.CompareTo(primaryCost) < 0))
-                selected = bestChild.ForNewRequest(SolverResultScope.SearchCompletion, work);
-            selected = selected.MergeHopperEvidence(work).MergeHopperEvidence(bestChild);
             long primaryExpanded = work.TotalExpandedNodes;
-            // Read each receipt once. DONE can arrive between counting known nodes
-            // and charging the unknown quotas. PROGRESS is never a final debit.
-            long childExpanded = 0, childTransitions = 0, childBytes = 0;
+            // Read each receipt once. Count partial work for the display, but
+            // reserve the entire unreported balance until there is a DONE.
+            long childExpanded = 0, childTransitions = 0, childBytes = 0, outstanding = 0;
             int pending = 0;
             foreach (var lane in lanes)
             {
                 var sample = lane.Trace.Read();
-                if (sample.Final) childExpanded += sample.Nodes;
-                else pending++;
+                childExpanded += sample.Nodes;
+                if (!sample.Final)
+                {
+                    outstanding += share - sample.Nodes;
+                    pending++;
+                }
                 childTransitions += sample.Transitions;
                 childBytes += sample.AllocatedBytes;
             }
-            childDebit = childExpanded + (long)share * pending;
+            coordinator.SealChildren(childExpanded);
+            childDebit = childExpanded + outstanding;
             long knownNodes = primaryExpanded + childExpanded;
-            selected.TotalTransitionCount = work.TotalTransitionCount + childTransitions;
-            selected.TotalWorkerAllocatedBytes = work.TotalWorkerAllocatedBytes + childBytes;
-            selected.UnreportedWorkerNodeQuota = (long)share * pending;
-            selected.SingleSessionSearch = false;
-            selected.TotalExpandedNodes = knownNodes;
-            selected.TotalSearchElapsed = Elapsed();
-            selected.RequestBudget = new(knownNodes, totalNodes, (long)Elapsed().TotalMilliseconds, totalMs);
+            work.TotalTransitionCount += childTransitions;
+            work.TotalWorkerAllocatedBytes += childBytes;
+            work.UnreportedWorkerNodeQuota = outstanding;
+            work.SingleSessionSearch = false;
+            work.TotalExpandedNodes = knownNodes;
+            work.TotalSearchElapsed = Elapsed();
+            work.RequestBudget = new(knownNodes, totalNodes, (long)work.TotalSearchElapsed.TotalMilliseconds, totalMs);
             policy.Diagnostics.Info($"[CombatSolver/Workers] primary_nodes={primaryExpanded} child_node_quota={share} " +
                 $"children={lanes.Count} reported_child_nodes={childExpanded} reported_child_transitions={childTransitions} " +
                 $"children_without_final_count={pending}");
-            return selected;
+            return work;
         }
         finally
         {
@@ -184,12 +181,25 @@ internal static partial class WorkerPortfolio
             primaryReturned = true;
             // Final selection replays the plan even when the progress throttle
             // suppressed its first victory. Credit it before merging OS workers.
-            if (result.ResultScope == SolverResultScope.SearchCompletion && result.CompleteVictoryCost is { } cost)
-                primaryVictory?.Invoke(cost);
+            if (result.ResultScope == SolverResultScope.SearchCompletion && !auxiliaryToken.IsCancellationRequested)
+            {
+                var win = result.CompleteVictoryCost;
+                coordinator.EndPrimary(result.TotalExpandedNodes, win.HasValue ? result : null, coordinator.Now);
+                if (win is { } cost) primaryVictory?.Invoke(cost);
+            }
             return result;
         }
 
-        long ReportedChildNodes() => lanes.Sum(lane => Math.Clamp(lane.Session.ExpandedNodes ?? 0, 0, share));
+        void PublishPrimary(SolverProgress update)
+        {
+            if (auxiliaryToken.IsCancellationRequested) return;
+            if (primaryVictory != null && (policy.LocalLane != null || lanes.Count > 0) && update.CompleteVictoryCost.HasValue &&
+                update.RouteAdoptionSeed is { CandidateVersion: > 0 } seed &&
+                seed.Materialize().CompleteVictoryCost is { } cost)
+                primaryVictory(cost);
+            if (lanes.Count != 0 && !WinCost.PolicyOptimal(update.CompleteVictoryCost)) DrainVictories();
+            coordinator.Primary(update);
+        }
 
         void AdmitChildren(int consumed, bool primaryFinished, bool hasVictory, bool provedOptimal)
         {
@@ -244,7 +254,10 @@ internal static partial class WorkerPortfolio
                     var reserved = cpu;
                     cpu = null;
                     if (WorkerProcess.StartReserved(request, reserved, mailbox.Offer, out var session, trace))
+                    {
                         lanes.Add((session!, mailbox, trace));
+                        coordinator.Children.Add(trace);
+                    }
                 }
                 finally { cpu?.Dispose(); }
             }
@@ -261,19 +274,19 @@ internal static partial class WorkerPortfolio
             if (lanes.Count != 0)
                 primaryLimit = totalNodes - (int)lanes.Sum(l => l.Session.Completion.IsCompleted
                     && l.Session.ExpandedNodes is { } used ? Math.Clamp(used, 0, share) : share);
-            lastProgress = update with { ExpandedNodes = (int)Math.Min(int.MaxValue, update.ExpandedNodes + ReportedChildNodes()),
-                MaxNodes = totalNodes, ElapsedMilliseconds = (long)Elapsed().TotalMilliseconds, RequestBudgetMilliseconds = totalMs };
-            progress?.Invoke(lastProgress);
-            if (!WinCost.PolicyOptimal(update.CompleteVictoryCost)) DrainVictories();
+            PublishPrimary(update);
         }
 
         void DrainVictories()
         {
+            // Check both buffered packets before testing the patience deadline.
+            // A busy pipe must not monopolize the publisher with further offers.
             foreach (var lane in lanes)
+            for (int i = 0; i < 2; ++i)
             {
                 if (ProvenOptimal(bestChild) || Remaining() <= 0 || auxiliaryToken.IsCancellationRequested) return;
                 var bytes = lane.Mailbox.Take();
-                if (bytes == null) continue;
+                if (bytes == null) break;
                 using var verification = CancellationTokenSource.CreateLinkedTokenSource(auxiliaryToken);
                 verification.CancelAfter(Remaining());
                 SolverResult checkedRoute;
@@ -301,23 +314,12 @@ internal static partial class WorkerPortfolio
                 }
                 activity.Verified();
                 var workerCost = checkedRoute.CompleteVictoryCost!.Value;
-                if ((lastProgress?.CompleteVictoryCost is not { } previous || workerCost.CompareTo(previous) < 0)
-                    && (advanceFrontier?.Invoke(workerCost) ?? true)) lane.Trace.Contributed();
+                if (advanceFrontier(workerCost)) lane.Trace.Contributed();
                 bestChild = checkedRoute;
+                coordinator.Offer(checkedRoute, coordinator.Now);
                 if (WinCost.PolicyOptimal(checkedRoute.CompleteVictoryCost))
                     policy.Diagnostics.Info($"[CombatSolver/Workers] stop=policy_optimal_reached cost={checkedRoute.CompleteVictoryCost}");
                 policy.Diagnostics.Info($"[CombatSolver/Workers] verified_victory loss={checkedRoute.ProjectedBattleHpLost} turn={checkedRoute.CombatEndedTurn}");
-                if (lastProgress == null || progress == null || lastProgress.CompleteVictoryCost is { } local
-                    && local.CompareTo(checkedRoute.CompleteVictoryCost!.Value) <= 0
-                    && !SolverResult.ImprovesHopperLoss(checkedRoute.HopperRecoveryLoss, lastProgress.SpeculativeRoutePreview?.HopperRecoveryLoss)
-                    && !SolverResult.ImprovesHopperLoss(checkedRoute.HopperEscapeLoss, lastProgress.SpeculativeRoutePreview?.HopperEscapeLoss)) continue;
-                int candidateVersion = --version;
-                var adoption = new SolverRouteAdoptionSeed(candidateVersion, checkedRoute.BestNode.Actions,
-                    () => checkedRoute.ForNewRequest(SolverResultScope.RouteAdoption));
-                progress(lastProgress with { CurrentBestResult = CombatSearchCoordinator.CapturePortfolioQuality(root, policy, checkedRoute),
-                    CurrentTurnPreview = SolverCurrentTurnPreview.FromResult(checkedRoute, candidateVersion),
-                    SpeculativeRoutePreview = SolverSpeculativeRoutePreview.FromResult(checkedRoute, candidateVersion),
-                    RouteAdoptionSeed = adoption, ElapsedMilliseconds = (long)Elapsed().TotalMilliseconds });
             }
         }
     }

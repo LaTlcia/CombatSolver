@@ -5,7 +5,7 @@ namespace CombatSolver;
 
 internal static partial class WorkerPortfolio
 {
-    private sealed class LocalLane(SearchLaneBudget.Lane quota)
+    internal sealed class LocalLane(SearchLaneBudget.Lane quota)
     {
         private SolverResult? _latest;
         internal SearchLaneBudget.Lane Quota { get; } = quota;
@@ -57,17 +57,12 @@ internal static partial class WorkerPortfolio
         var takeover = policy.Interaction?.TakeoverToken ?? default;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token, takeover);
         var permits = new Queue<SearchWorkLease>();
-        List<LocalLane> lanes = [];
+        var coordinator = new PortfolioProgress(root, policy, stop, takeover, progress, started);
+        var lanes = coordinator.Local;
         SearchLaneBudget? budget = null;
         var frontier = new Lock();
         WinCost? verifiedBest = null, verifiedPrimary = null;
-        SolverProgress? primaryProgress = null;
         activity.EnterLane();
-        int primaryFinished = 0;
-        SolverResult? best = null;
-        int version = -100_000;
-        SolverResult? displayed = null;
-        SolverRouteAdoptionSeed? adoption = null;
         try
         {
             for (int i = 1; i <= helpers; ++i)
@@ -112,7 +107,7 @@ internal static partial class WorkerPortfolio
                             {
                                 RecordClones(clones);
                                 var totals = lane.Work.Snapshot();
-                                lane.Expanded = totals.ExpandedNodes;
+                                Volatile.Write(ref lane.Expanded, totals.ExpandedNodes);
                                 lane.Transitions = totals.TransitionCount;
                                 activity.AddTransitions(lane.Transitions, (int)role);
                                 lane.Quota.Finish(checked((int)lane.Expanded), stopReason);
@@ -134,32 +129,19 @@ internal static partial class WorkerPortfolio
                 LocalLane = budget![0],
                 MaxDegreeOfParallelism = 1
             };
-            Action<SolverProgress>? onProgress = progress;
-            if (lanes.Count != 0) onProgress = Publish;
-            else if (progress != null && takeover.CanBeCanceled) onProgress = PublishPrimary;
             var work = SolveWithWorkers(capture, childCount - lanes.Count, primaryReserve, root, names, damage, main,
-                token, stop.Token, onProgress, refining, seeds, activity,
-                lanes.Count == 0 ? null : RewardPrimary, lanes.Count == 0 ? null : AdvanceFrontier);
-            Volatile.Write(ref primaryFinished, 1);
-            if (lanes.Count == 0) return work;
+                token, coordinator, refining, seeds, activity, childCount == 0 ? null : RewardPrimary, AdvanceFrontier);
+            if (lanes.Count == 0 && coordinator.Children.Count == 0) return work;
             if (work.ProvedIlsOptimum || WinCost.PolicyOptimal(work.CompleteVictoryCost) ||
                 policy.Interaction?.CurrentTakeoverRequest != null) stop.Cancel();
-            WaitForLocalLanes(Task.WhenAll(lanes.Select(l => l.Completion)), stop.Token, () =>
+            if (lanes.Count != 0)
             {
-                var previous = best;
-                Drain();
-                if (ReferenceEquals(previous, best)) return;
-                if (best?.CompleteVictoryCost is { } cost &&
-                    (work.CompleteVictoryCost is not { } local || cost.CompareTo(local) < 0))
-                {
-                    var update = primaryProgress ?? new SolverProgress(root.StartTurnNumber, root.StartTurnNumber,
-                        0, 0, checked((int)work.TotalExpandedNodes), 0, nodes, 0, 0, 0, "正在搜索",
-                        RequestBudgetMilliseconds: timeMs);
-                    PublishBest(update with { ElapsedMilliseconds = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds });
-                    if (WinCost.PolicyOptimal(cost)) stop.Cancel();
-                }
-            });
+                WaitForLocalLanes(Task.WhenAll(lanes.Select(l => l.Completion)), stop.Token, coordinator.Tick);
+                // Include any already verified result that raced the internal stop.
+                if (!takeover.IsCancellationRequested && !token.IsCancellationRequested) coordinator.DrainLocal(coordinator.Now);
+            }
             token.ThrowIfCancellationRequested();
+            var best = coordinator.Best;
             var selected = work;
             if (work.ResultScope != SolverResultScope.RouteAdoption &&
                 policy.Interaction?.CurrentTakeoverRequest is { Kind: SearchTakeoverKind.AdoptRoute, RouteAdoptionSeed: { } pinned })
@@ -169,7 +151,7 @@ internal static partial class WorkerPortfolio
                 (work.CompleteVictoryCost is not { } local || alternative.CompareTo(local) < 0))
             {
                 selected = best.ForNewRequest(work.ResultScope, work);
-                activity.Improved();
+                if (coordinator.LocalLed) activity.Improved();
             }
             selected = selected.MergeHopperEvidence(work).MergeHopperEvidence(best);
             selected.TotalExpandedNodes = work.TotalExpandedNodes + lanes.Sum(l => l.Expanded);
@@ -206,12 +188,6 @@ internal static partial class WorkerPortfolio
             Interlocked.Add(ref lockedClones, end.Locked - start.Locked);
         }
 
-        void PublishPrimary(SolverProgress update)
-        {
-            if (!stop.IsCancellationRequested)
-                progress?.Invoke(update with { Generation = takeover });
-        }
-
         bool AdvanceFrontier(WinCost cost)
         {
             lock (frontier)
@@ -226,7 +202,8 @@ internal static partial class WorkerPortfolio
         {
             if (verifiedPrimary is { } previous && cost.CompareTo(previous) >= 0) return;
             verifiedPrimary = cost;
-            budget![0].Improved(AdvanceFrontier(cost));
+            bool advanced = AdvanceFrontier(cost);
+            budget?[0].Improved(advanced);
         }
 
         void Search(LocalLane lane, CombatRootSnapshot frozen, IlsRole role, int seed, CancellationToken cancellation)
@@ -250,78 +227,36 @@ internal static partial class WorkerPortfolio
                 if (!signal.IsEnabled || !signal.IsLimitReached()) return nodes;
                 while (signal.IsEnabled && signal.IsLimitReached())
                 {
-                    if (Volatile.Read(ref primaryFinished) != 0 || Stopwatch.GetElapsedTime(started).TotalMilliseconds >= timeMs)
+                    if (coordinator.PrimaryFinished || Stopwatch.GetElapsedTime(started).TotalMilliseconds >= timeMs)
                         return 0;
                     if (cancellation.WaitHandle.WaitOne(1)) cancellation.ThrowIfCancellationRequested();
                 }
                 return nodes;
             }
-            WinCost? published = null;
+            SolverResult? published = null;
             void Verify(SolverResult result)
             {
-                if (result.CompleteVictoryCost is not { } cost || published is { } old && cost.CompareTo(old) >= 0) return;
+                if (result.CompleteVictoryCost is not { } cost || published?.CompleteVictoryCost is { } old &&
+                    cost.CompareTo(old) >= 0 && !SolverResult.ImprovesHopperLoss(result.HopperRecoveryLoss, published.HopperRecoveryLoss)
+                    && !SolverResult.ImprovesHopperLoss(result.HopperEscapeLoss, published.HopperEscapeLoss)) return;
                 cancellation.ThrowIfCancellationRequested();
                 var verified = VerifyVictory(frozen, names, damage, independent, result, cancellation);
                 cancellation.ThrowIfCancellationRequested();
                 activity.Verified();
-                published = cost;
+                published = published == null ? verified : SolverResult.SelectVictory(verified, published);
                 lane.Quota.Improved(AdvanceFrontier(cost));
-                lane.Offer(verified);
+                lane.Offer(published);
             }
             var final = CombatSearchCoordinator.Solve(frozen, names, damage, independent, cancellation, update =>
             {
+                // Work.Record runs in Solve's finally. Until then publish the live,
+                // cumulative expansion count even when there is no new victory.
+                Volatile.Write(ref lane.Expanded, update.ExpandedNodes);
                 if (update.CompleteVictoryCost is { } cost && update.RouteAdoptionSeed is { } candidate &&
-                    (published == null || cost.CompareTo(published.Value) < 0)) Verify(candidate.Materialize());
+                    (published?.CompleteVictoryCost is not { } previous || cost.CompareTo(previous) < 0
+                     || update.ImprovesHopperEvidence(published))) Verify(candidate.Materialize());
             }, lane.Work);
             Verify(final);
-        }
-
-        void Drain()
-        {
-            foreach (var lane in lanes)
-            {
-                if (lane.Completion.IsFaulted) lane.Completion.GetAwaiter().GetResult();
-                if (lane.Take() is not { } candidate) continue;
-                best = best == null ? candidate : SolverResult.SelectVictory(candidate, best);
-            }
-        }
-
-        void Publish(SolverProgress update)
-        {
-            if (stop.IsCancellationRequested) return;
-            Drain();
-            primaryProgress = update;
-            if (update.CompleteVictoryCost is { } mainCost &&
-                update.RouteAdoptionSeed is { CandidateVersion: > 0 } mainSeed)
-            {
-                // Materialization replays from a fresh simulator and checks the final state key.
-                _ = mainSeed.Materialize();
-                RewardPrimary(mainCost);
-            }
-            PublishBest(update);
-        }
-
-        void PublishBest(SolverProgress update)
-        {
-            if (progress == null || stop.IsCancellationRequested) return;
-            if (best is { CompleteVictoryCost: { } cost } verified &&
-                (update.CompleteVictoryCost is not { } primary || cost.CompareTo(primary) < 0))
-            {
-                if (!ReferenceEquals(displayed, verified))
-                {
-                    displayed = verified;
-                    adoption = new(--version, verified.BestNode.Actions, () => verified.ForNewRequest(SolverResultScope.RouteAdoption));
-                }
-                int id = version;
-                update = update with
-                {
-                    CurrentBestResult = CombatSearchCoordinator.CapturePortfolioQuality(root, policy, verified),
-                    CurrentTurnPreview = SolverCurrentTurnPreview.FromResult(verified, id),
-                    SpeculativeRoutePreview = SolverSpeculativeRoutePreview.FromResult(verified, id),
-                    RouteAdoptionSeed = adoption
-                };
-            }
-            if (!stop.IsCancellationRequested) progress(update with { MaxNodes = nodes, Generation = takeover });
         }
     }
 }
