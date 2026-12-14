@@ -512,10 +512,16 @@ internal sealed partial class TeamNativePotionBranch
             {
                 var answer = path.Choices[seed.Prefix];
                 child = seed.Fork(answer, out var copied);
-                child.Combat.BeginActionChoices([answer]);
+                // A later solo opening prompt can lack its own continuation. Replay
+                // its suffix on the original side of the shared start-of-turn barrier.
+                bool soloOpening = seed.Round?.FirstStarting != null && child.Combat.Players.Count == 1;
+                var cursor = soloOpening && path.Choices.Length > seed.Prefix + 1
+                    ? child.Combat.BeginActionChoices(new TurnStartChoiceCursor(path.Choices[seed.Prefix..]) { ValidateSelections = true })
+                    : child.Combat.BeginActionChoices([answer]);
                 try { resumed = child.Simulator.ResumeExecutionContinuation(copied!); }
                 finally { child.Combat.EndActionChoices(); }
-                consumed = seed.Prefix + 1;
+                if (soloOpening && !resumed) cursor.AssertConsumed();
+                consumed = soloOpening ? path.Choices.Length : seed.Prefix + 1;
             }
             else
             {
@@ -557,9 +563,10 @@ internal sealed partial class TeamNativePotionBranch
                 else if (TeamTurnStartResponses.CanReplaySolo(child.Combat, request)
                     && (path.Seed != null || child.Combat.LastActionChoicesConsumed == path.Choices.Length))
                 {
-                    // No inter-seat ordering ambiguity. Rebuild the complete
-                    // turn prefix and validate each response on its real panel.
-                    next = null;
+                    // Keep the last valid opening pause when a resumed seat
+                    // asks again. End-of-turn and enemy replies own other phases.
+                    next = !resumed && progress?.FirstStarting != null
+                        && request.Timing == PlanChoiceTiming.PlayerTurnStart ? path.Seed : null;
                     responses = [new(request, TeamResumePoint.SoloReplay, null)];
                 }
                 else if (request.Timing == PlanChoiceTiming.EnemyTurn)

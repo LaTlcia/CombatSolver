@@ -328,7 +328,7 @@ internal sealed partial class CombatBeamSolver
                 var cost = solver.LossWinCost(child);
                 if (solver._lossFirstBest is { } best && cost.CompareTo(solver.LossWinCost(best)) >= 0 ||
                     solver._simulatedActionWork.Total - begin + child.ActionCount > limit || Done()) return;
-                var replay = solver.Replay(child.Actions, validateSelections: true, allowExecutionCapture: false);
+                var replay = solver.ReplayStrict(child);
                 try
                 {
                     solver.AssertIncrementalEquivalent(child.Action!, child.Actions, child.Snapshot, replay);

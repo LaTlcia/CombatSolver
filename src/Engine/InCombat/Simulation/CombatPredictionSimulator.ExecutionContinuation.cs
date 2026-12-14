@@ -168,9 +168,9 @@ internal sealed partial class CombatPredictionSimulator
         var steps = _pendingExecutionSteps;
         _pendingExecutionSteps = null;
         if (_executionContinuationRejected || steps is not { Count: > 0 }
-            || State.CombatState is not ICombatPredictionExecutionContinuationState { CanCaptureExecutionContinuation: true }
+            || State.CombatState is not ICombatPredictionExecutionContinuationState { CanCaptureExecutionContinuation: true } state
             || !StateStore.SupportsManualCardChoiceContinuation
-            || !History.SupportsExecutionContinuation(_executionContinuationHistoryStart,
+            || !History.SupportsExecutionContinuation(_executionContinuationHistoryStart, state,
                 steps.SelectMany(step => step.Frame.DeferredEntries),
                 steps.SelectMany(step => step.Frame.ActiveCardPlays)))
             return null;
@@ -196,7 +196,8 @@ internal sealed partial class CombatPredictionSimulator
     {
         if (!ReferenceEquals(source, _ownedExecutionContinuation))
             throw new InvalidOperationException("Execution continuation fork does not own this seed.");
-        using var pending = ((ICombatPredictionExecutionContinuationState)State.CombatState).DetachPendingExecutionChoice();
+        var owner = (ICombatPredictionExecutionContinuationState)State.CombatState;
+        using var pending = owner.DetachPendingExecutionChoice();
         if (CurrentFrame != null || _damageSource != null || _activeDrawDepth != 0
             || _activeCardOrPotionEffects is { Count: > 0 } || ActionRelicTriggers != null)
             throw new InvalidOperationException("Execution continuation still owns active CLR scopes.");
@@ -208,6 +209,8 @@ internal sealed partial class CombatPredictionSimulator
         // in the same action. Keep their Card model alias on the same branch preview too.
         foreach (CombatPredictionHistoryEntry entry in History.EntriesFrom(source.HistoryStart))
         {
+            if (entry is CombatPredictionCardAfflictedEntry afflicted)
+                CombatPredictionHistory.PrepareExecutionBound(afflicted, owner, context);
             CardPlay? play = entry switch
             {
                 CombatPredictionCardPlayStartedEntry started => started.CardPlay,
@@ -215,8 +218,7 @@ internal sealed partial class CombatPredictionSimulator
                 _ => null,
             };
             if (play is null || context.TryRemap(play, out CardPlay? _)) continue;
-            PredictedCard? card = State.FindCard(play.Card)
-                ?? ((ICombatPredictionExecutionContinuationState)State.CombatState).FindExecutionCard(play.Card);
+            PredictedCard? card = State.FindCard(play.Card) ?? owner.FindExecutionCard(play.Card);
             if (card != null) PrepareExecutionCardPlay(card, play, context);
         }
         foreach (PredictionExecutionStep step in source.Steps)

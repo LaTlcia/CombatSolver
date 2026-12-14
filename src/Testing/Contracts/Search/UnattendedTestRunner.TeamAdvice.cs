@@ -30,7 +30,8 @@ internal sealed partial class UnattendedTestRunner
                 or "TEAM-POTION-JOINT-PAUSE-START" or "TEAM-POTION-JOINT-PAUSE-END") count = 3;
             bool proofFour = runner._request.ScenarioId is "TEAM-POTION-JOINT-WORKER-PROOF-4" or "TEAM-POTION-JOINT-EXACT-4";
             if (proofFour) count = 4;
-            if (count is < 2 or > 4) throw new ArgumentOutOfRangeException(nameof(count));
+            if (runner._request.ScenarioId is not (SoloOpeningChoicesScenario or SoloPillageScenario) && count is < 2 or > 4)
+                throw new ArgumentOutOfRangeException(nameof(count));
             Player[] members = Enumerable.Range(1, count)
                 .Select(id => Player.CreateForNewRun(character, UnlockState.all, (ulong)id)).ToArray();
             bool queen = runner._request.ScenarioId == "TEAM-POTION-JOINT-QUEEN-DOMINION";

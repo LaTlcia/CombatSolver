@@ -4,6 +4,7 @@ using MegaCrit.Sts2.Core.Models.Cards;
 using MegaCrit.Sts2.Core.Models.Powers;
 using MegaCrit.Sts2.Core.ValueProps;
 using CombatSolver.Engine.Common;
+using CombatSolver.Engine.InCombat.Mirrors.Hooks.Card;
 using CombatSolver.Engine.InCombat.Simulation;
 
 namespace CombatSolver.Engine.InCombat.Mirrors.Cards.OnPlay;
@@ -161,17 +162,75 @@ internal static class CardDrawCardMirrors
         if (context.Simulator.HasPendingChoice)
             return;
 
+        var piles = context.OwnerState;
+        int recycled = 0, start = 0, remaining = 0;
+        long lowestEnemyHealth = long.MaxValue;
         while (true)
         {
+            if (piles.DrawPile.IsEmpty)
+            {
+                recycled = piles.DiscardPile.Cards.Count;
+                start = context.History.Entries.Count;
+            }
             var drawnCards = context.Simulator.Draw(card.Owner, 1);
             if (context.Simulator.HasPendingChoice)
                 return;
             if (drawnCards is not [{ Preview.Type: CardType.Attack }] ||
-                context.OwnerState.Hand.Cards.Count >= context.Simulator.GetMaxHandSize(card.Owner))
+                piles.Hand.Cards.Count >= context.Simulator.GetMaxHandSize(card.Owner))
             {
                 break;
             }
+
+            // A prevented auto-play moves the card straight back to discard. Only a
+            // complete shuffle in which every card did this proves order irrelevant.
+            if (recycled == 0 || context.Simulator.IsOverOrEnding) continue;
+            if (drawnCards[0].GetPile(piles) != piles.DiscardPile)
+            {
+                recycled = 0;
+                lowestEnemyHealth = long.MaxValue;
+                continue;
+            }
+            if (!piles.DrawPile.IsEmpty) continue;
+            if (piles.DiscardPile.Cards.Count != recycled || !AllDrawsBlocked(context.History.EntriesFrom(start), recycled))
+            {
+                lowestEnemyHealth = long.MaxValue;
+                continue;
+            }
+            if (AfterCardDrawnMirrors.OnlyUncappedHellraiser(context.Simulator, card.Owner))
+            {
+                context.History.RecordRisk(PredictionRiskReason.CardDrawCycle);
+                return;
+            }
+
+            // Other listeners can change the outcome even after a blocked shuffle.
+            // Follow their draw counters through the next trigger. Resolving damage
+            // (including lost block) earns another full window of native callbacks.
+            long health = context.State.HittableEnemies.Sum(c =>
+            {
+                var enemy = context.State.GetCreature(c);
+                return (long)enemy.CurrentHp + enemy.Block;
+            });
+            if (health < lowestEnemyHealth)
+            {
+                lowestEnemyHealth = health;
+                remaining = AfterCardDrawnMirrors.DrawsUntilCountersTrigger(context.Simulator, card.Owner);
+            }
+            else if ((remaining -= recycled) <= 0)
+            {
+                context.History.RecordRisk(PredictionRiskReason.UnresolvedCardDrawCycle);
+                return;
+            }
         }
+    }
+
+    private static bool AllDrawsBlocked(CombatPredictionHistory.HistoryEntryRange entries, int recycled)
+    {
+        foreach (var entry in entries)
+        {
+            if (entry is CombatPredictionCardPlayStartedEntry or CombatPredictionCardGeneratedEntry) return false;
+            if (entry is CombatPredictionCardDrawnEntry) recycled--;
+        }
+        return recycled == 0;
     }
 
     public static void RebootOnPlay(Reboot card, CardOnPlayMirrorContext context)

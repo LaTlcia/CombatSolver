@@ -11,8 +11,8 @@ using MegaCrit.Sts2.Core.Models.Relics;
 
 namespace CombatSolver;
 
-// Policy v4. Training and inference share this parent-only representation. No trial
-// plays, cost hooks, RNG draws or reads from a player's live combat state.
+// The initial prior uses only the frozen parent. Once a real prompt is answered,
+// its siblings can also compare the resources remaining on their own branches.
 internal static class CombatPolicyFeatures
 {
     internal const int StateWidth = 64, ActionWidth = 32;
@@ -100,7 +100,14 @@ internal static class CombatPolicyFeatures
 
     internal static void WriteAction(CombatPredictionSimulator simulator, Player player,
         CardModel? card, PotionModel? potion, Creature? target, int energyCost, int starCost,
-        PlanCardChoice? choice, Span<float> action, CombatPredictionSimulator? after = null)
+        PlanCardChoice? choice, Span<float> action, CombatPredictionSimulator? after = null) =>
+        WriteDescriptor(simulator, player, card, potion, target, energyCost, starCost, choice, action, after, settled: false);
+
+    // The schema-8 capture retains the raw action even when a child is available.
+    // Only live same-action comparisons replace estimates with observed resources.
+    internal static void WriteDescriptor(CombatPredictionSimulator simulator, Player player,
+        CardModel? card, PotionModel? potion, Creature? target, int energyCost, int starCost,
+        PlanCardChoice? choice, Span<float> action, CombatPredictionSimulator? after, bool settled)
     {
         if (action.Length != ActionWidth) throw new ArgumentException($"Expected {ActionWidth} action features.", nameof(action));
         if (card != null && potion != null) throw new ArgumentException("Ambiguous action.");
@@ -174,7 +181,7 @@ internal static class CombatPolicyFeatures
             int energy = other.EnergyCost.CostsX ? 0 : other.EnergyCost.GetWithModifiers(CostModifiers.Local);
             int price = other.HasStarCostX ? 0 : Math.Max(0, other.CurrentStarCost);
             if (energy < 0) continue;
-            if (CombatValueFeatures.Core(other) && !other.LocalKeywords.Contains(CardKeyword.Unplayable) &&
+            if (!settled && CombatValueFeatures.Core(other) && !other.LocalKeywords.Contains(CardKeyword.Unplayable) &&
                 !Selected(pc, choice, i))
             {
                 int known = energy <= pc.Energy && price <= pc.Stars ? 1 : 0;
@@ -314,7 +321,7 @@ internal static class CombatPolicyFeatures
         // Project the targeted outcome from the same frozen parent as training.
         bool area = (card == null ? potion!.TargetType : CombatPredictionSimulator.GetTargetType(combat, card))
             == TargetType.AllEnemies;
-        if (attack > 0)
+        if (!settled && attack > 0)
         {
             for (int i = 0; i < combat.Enemies.Count; i++)
             {
@@ -327,7 +334,8 @@ internal static class CombatPolicyFeatures
             }
         }
         float transfer = ally && card != null ? CombatValueFeatures.TransferableBlock(combat, actor.Creature, card, block) : block;
-        if (block > 0 || transfer > 0 || exhausted * exhaust.Block > 0 || ally || weak > 0 || attack > 0 && combat.Players.Count > 1)
+        if ((!settled || ally || combat.Players.Count > 1) &&
+            (block > 0 || transfer > 0 || exhausted * exhaust.Block > 0 || ally || weak > 0 || attack > 0 && combat.Players.Count > 1))
         {
             float incoming = CombatValueFeatures.Incoming(simulator, combat);
             var receiver = simulator.State.GetCreature(beneficiary.Creature);
@@ -381,9 +389,30 @@ internal static class CombatPolicyFeatures
         action[19] = powers + (potion is PowerPotion ? 1 : 0)
             + .25f * (unlocked + draw) / (1 + action[18]);
         action[20] = draw > pc.DrawPile.Cards.Count - fromDraw ? 1 : 0;
+        if (settled)
+        {
+            WriteSettledChoice(after ?? throw new ArgumentNullException(nameof(after)), action);
+            return;
+        }
+
         float quality = ChoiceQuality(choice, Revealed(after, player, choice));
         action[21] = choice?.Effect == PlanChoiceEffect.MoveToDrawTop || effect == PlanChoiceEffect.MoveToDrawTop
             ? .25f + quality : quality + (generates ? 1 : shivs / 3f);
+    }
+
+    // Matches ensemble_samples.settled_action. Schema 8 keeps the original action
+    // and the full Value row separate so the pre-Fork prior stays reproducible.
+    internal static void WriteSettledChoice(CombatPredictionSimulator child, Span<float> action)
+    {
+        Span<float> x = stackalloc float[CombatValueFeatures.Width];
+        CombatValueFeatures.WriteChoiceResources(child, x);
+        action[21] = x[61] + x[34] + x[45]; // Retained value, poison supply and powers.
+        action[24] = x[44] - x[17];
+        action[25] = x[44];
+        action[26] = x[42];
+        action[27] = x[9] - x[3];
+        action[30] = x[45] + x[46];
+        action[31] = x[35] * (1 - x[43]);
     }
 
     private static bool Selected(SimPlayerCombatState pc, PlanCardChoice? choice, int index)

@@ -140,7 +140,9 @@ internal sealed partial class CombatBeamSolver
                         var move = node.Action!;
                         var choice = move.Choice ?? (move.NestedChoices is { Count: > 0 } nested ? nested[0] : null);
                         float score = candidates[i].Score;
-                        if (end - first > 1 && choice is { Cards.Count: > 0 } && !node.HasPredictionRisk)
+                        // A legal zero-card answer competes with the other
+                        // completions on equal terms, including its intact hand.
+                        if (end - first > 1 && choice != null && !node.HasPredictionRisk)
                         {
                             score = ScoreChoice(solver, parent, i, hidden, choice, node);
                             choices++;
@@ -252,9 +254,9 @@ internal sealed partial class CombatBeamSolver
             var move = isCard ? card.Action : potion.Action;
             var target = move.TargetIndex >= 0 ? sim.State.Enemies[move.TargetIndex] : null;
             var model = isCard ? sim.State.GetPlayerCombatState(solver._player).Hand.Cards[card.HandIndex].Preview : null;
-            CombatPolicyFeatures.WriteAction(sim, solver._player, model, potion.Potion, target,
-                card.EnergyCost, card.StarCost, choice, x,
-                    result?.Snapshot.HasSimulator == true ? result.Snapshot.Simulator : null);
+            var after = result?.Snapshot.HasSimulator == true ? result.Snapshot.Simulator : null;
+            CombatPolicyFeatures.WriteDescriptor(sim, solver._player, model, potion.Potion, target,
+                card.EnergyCost, card.StarCost, choice, x, after, settled: after != null && choice != null);
             return choice == null && CombatPolicyGuidance.Protected(isCard ? card.CardType : null,
                 isCard && card.RequiresUnsupportedExistingChoice,
                 !isCard && solver._potionStrategy.HasForcedDirectives && solver.IsRequiredPotion(parent, move),

@@ -86,10 +86,68 @@ internal sealed partial class UnattendedTestRunner
         CombatValueFeatures.Write(fork, value);
         if (value[70] <= original[70] || value[65] <= original[65])
             throw new InvalidOperationException("Opening phase or retained slot is missing.");
+        VerifySettledChoiceFeatures(fork, action, value);
+        Span<float> quick = stackalloc float[CombatPolicyFeatures.ActionWidth];
+        CombatPolicyFeatures.WriteDescriptor(fork, ally, null, potion, owner.Creature, 0, 0, null,
+            quick, fork, settled: true);
+        if (!quick.SequenceEqual(action))
+            throw new InvalidOperationException("Resource projection changed teammate aid.");
+        VerifyValueProjection(fork, value);
         VerifyPromptFeatures(fork, names);
         CombatValueFeatures.Write(sim, value);
         if (!value.SequenceEqual(original)) throw new InvalidOperationException("Feature fork contaminated its parent.");
         return "ModelFeatures:96:64+32:48:seatRefresh:nextHand:pass:fork:dynamicTarget:break:rescue:promptBatch";
+    }
+
+    private static void VerifyValueProjection(CombatPredictionSimulator sim, ReadOnlySpan<float> observation)
+    {
+        Span<float> actual = stackalloc float[CombatValueFeatures.Width];
+        Span<float> expected = stackalloc float[CombatValueFeatures.Width];
+        observation.CopyTo(expected);
+        CombatValueFeatures.ProjectValue(expected);
+        CombatValueFeatures.WriteForValue(sim, actual);
+        if (!expected.SequenceEqual(actual))
+            throw new InvalidOperationException("Inference and training observations disagree.");
+        // Two seats, 8 HP in potion prices per seat and HP losses of 0 and 45.
+        // 15 * (sqrt(1 * 4) - 1) per seat gives a conservative 30 HP floor.
+        actual.Clear();
+        actual[87] = 1f / 3;
+        actual[59] = 8f / 40;
+        actual[5] = .5f * MathF.Log(4);
+        actual[3] = CombatValueFeatures.Log(22, 20);
+        actual[9] = CombatValueFeatures.Log(7, 15);
+        actual[35] = .5f;
+        actual[43] = .2f;
+        actual[10] = .25f;
+        actual[15] = .25f;
+        actual[44] = 1;
+        actual[29] = .5f;
+        actual[17] = 2;
+        CombatValueFeatures.ProjectValue(actual);
+        if (Math.Abs(actual[59] - 46f / 40) > 1e-5f || Math.Abs(actual[72] - MathF.Log(2)) > 1e-5f ||
+            actual[67] != -.5f || actual[90] != .5f)
+            throw new InvalidOperationException("Team ledger, protection gap or spend coverage drift.");
+        Span<float> heads = stackalloc float[2];
+        CombatValueNetwork.Evaluate(actual, heads);
+        if (!float.IsFinite(heads[1]) || heads[1] < actual[59] - 1e-5f)
+            throw new InvalidOperationException("Value prediction fell below the paid team ledger.");
+    }
+
+    private static void VerifySettledChoiceFeatures(CombatPredictionSimulator sim, Span<float> action,
+        ReadOnlySpan<float> value)
+    {
+        Span<float> expected = stackalloc float[CombatPolicyFeatures.ActionWidth];
+        action.CopyTo(expected);
+        expected[21] = value[61] + value[34] + value[45];
+        expected[24] = value[44] - value[17];
+        expected[25] = value[44];
+        expected[26] = value[42];
+        expected[27] = value[9] - value[3];
+        expected[30] = value[45] + value[46];
+        expected[31] = value[35] * (1 - value[43]);
+        CombatPolicyFeatures.WriteSettledChoice(sim, action);
+        if (!expected.SequenceEqual(action))
+            throw new InvalidOperationException("Settled prompt and teacher projection disagree.");
     }
 
     private static void VerifyPromptFeatures(CombatPredictionSimulator sim, SolverDisplayNames names)

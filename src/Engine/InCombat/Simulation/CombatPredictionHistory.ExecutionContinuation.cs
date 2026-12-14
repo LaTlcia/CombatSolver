@@ -1,12 +1,43 @@
 using CombatSolver.Engine.Common;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
+using MegaCrit.Sts2.Core.Models.Afflictions;
 
 namespace CombatSolver.Engine.InCombat.Simulation;
 
 internal sealed partial class CombatPredictionHistory
 {
-    internal bool SupportsExecutionContinuation(int start, IEnumerable<CombatPredictionHistoryEntry> deferred,
+    // The earlier seat may have drawn Bound cards before a teammate's hand prompt.
+    // Match the exact, already materialized attachment in the frozen branch registry.
+    private static PredictedCard? BoundSource(CombatPredictionCardAfflictedEntry entry,
+        ICombatPredictionExecutionContinuationState state)
+    {
+        if (entry.Affliction is not Bound { HasCard: true } bound || bound.GetType() != typeof(Bound)
+            || state.FindExecutionCard(entry.Card.Original) is not { OwnerPile.Type: PileType.Hand } card
+            || !ReferenceEquals(card.Original, entry.Card.Original) || ReferenceEquals(card.Preview, card.Original)
+            || !ReferenceEquals(card.Preview, bound.Card) || !ReferenceEquals(card.Preview.Affliction, bound)
+            || !ReferenceEquals(card.Preview.Owner, entry.Card.Owner)) return null;
+        return card;
+    }
+
+    internal static void PrepareExecutionBound(CombatPredictionCardAfflictedEntry entry,
+        ICombatPredictionExecutionContinuationState state, PredictionForkContext context)
+    {
+        var source = BoundSource(entry, state)
+            ?? throw new InvalidOperationException("Bound history lost its attached branch card.");
+        // Materialize the existing child wrapper before forking history and listener state.
+        var copy = context.RequireRemap(source).MutablePreview;
+        if (ReferenceEquals(source.Preview, copy) || copy.Affliction is not Bound { HasCard: true } bound
+            || bound.GetType() != typeof(Bound) || ReferenceEquals(entry.Affliction, bound)
+            || !ReferenceEquals(bound.Card, copy) || !ReferenceEquals(copy.Owner, entry.Card.Owner)
+            || bound._amount != entry.Affliction._amount)
+            throw new InvalidOperationException("Bound continuation requires an isolated card attachment.");
+        context.Register(source.Preview, copy);
+        context.Register(entry.Affliction, bound);
+    }
+
+    internal bool SupportsExecutionContinuation(int start, ICombatPredictionExecutionContinuationState state,
+        IEnumerable<CombatPredictionHistoryEntry> deferred,
         IEnumerable<CardPlay> activePlays)
     {
         if ((_prefix?.Count ?? 0) != start) return false;
@@ -21,6 +52,7 @@ internal sealed partial class CombatPredictionHistory
                 case CombatPredictionCardDrawnEntry or CombatPredictionCardGeneratedEntry: unresolved.Add(entry); break;
                 case CombatPredictionCardDrawResolvedEntry e: unresolved.Remove(e.OriginalEntry); break;
                 case CombatPredictionCardGenerationResolvedEntry e: unresolved.Remove(e.OriginalEntry); break;
+                case CombatPredictionCardAfflictedEntry e when BoundSource(e, state) != null: break;
                 case CombatPredictionRiskEntry or CombatPredictionDamageReceivedEntry or CombatPredictionCreatureAttackedEntry
                     or CombatPredictionCardsSelectedEntry or CombatPredictionCardCostsRandomizedEntry
                     or CombatPredictionCardGenerationOptionsEntry or CombatPredictionAutoPlayFromDrawPileEntry: break;
@@ -73,6 +105,8 @@ internal sealed partial class CombatPredictionHistory
                     { Card = e.Card, FromHandDraw = e.FromHandDraw },
                 CombatPredictionCardDrawResolvedEntry e => new CombatPredictionCardDrawResolvedEntry
                     { Card = e.Card, OriginalEntry = context.RequireRemap(e.OriginalEntry) },
+                CombatPredictionCardAfflictedEntry e => new CombatPredictionCardAfflictedEntry
+                    { Card = e.Card, Affliction = context.RequireRemap(e.Affliction) },
                 CombatPredictionCardsSelectedEntry e => new CombatPredictionCardsSelectedEntry { Cards = e.Cards },
                 CombatPredictionCardCostsRandomizedEntry e => new CombatPredictionCardCostsRandomizedEntry { Cards = e.Cards },
                 CombatPredictionCardGenerationOptionsEntry e => new CombatPredictionCardGenerationOptionsEntry

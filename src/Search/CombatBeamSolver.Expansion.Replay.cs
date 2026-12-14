@@ -325,6 +325,15 @@ internal sealed partial class CombatBeamSolver
         return ContinuePlayerStart(simulator, simulatedCombat, progress, PlayerStartStage.BeforeHand);
     }
 
+    // The opening receipt belongs to the root, outside the action list. Every
+    // full-prefix repair must replay it before validating the first play.
+    private SimulationSnapshot ReplayStrict(SearchNode node)
+    {
+        var setup = _includeTurnSetup ? ReplayTurnSetup(node.GetTurnSetupChoices(), allowExecutionCapture: false) : null;
+        try { return Replay(node.Actions, setup, _startTurnNumber, allowExecutionCapture: false, validateSelections: true); }
+        finally { setup?.ReleaseSimulator(); }
+    }
+
     private SimulationSnapshot Replay(
         IReadOnlyList<PlanAction> actions,
         SimulationSnapshot? parentSnapshot = null,

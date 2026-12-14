@@ -82,6 +82,49 @@ internal static class AfterCardDrawnMirrors
         return registry;
     }
 
+    // A shuffle can still terminate Pillage via a new card or a draw counter
+    // even when the last Strike was blocked. Require the audited listener set.
+    internal static bool OnlyUncappedHellraiser(CombatPredictionSimulator simulator, Player owner)
+    {
+        if (simulator.State.CombatState is not ICombatPredictionHookListenerSource
+            { MirroredHookListeners: MirroredHookListenerSnapshot listeners } ||
+            listeners.HasAny(MirroredHookMask.AfterShuffle | MirroredHookMask.ModifyShuffleOrder |
+                             MirroredHookMask.AfterCardDrawn))
+            return false;
+
+        bool active = false;
+        for (int i = 0; i < listeners.Count; i++)
+        {
+            if ((listeners.Layout.Entries[i].Mask & MirroredHookMask.AfterCardDrawnEarly) == 0) continue;
+            if (listeners[i] is not HellraiserPower power) return false;
+            active |= power.Owner == owner.Creature;
+        }
+        return active && simulator.State.HittableEnemies.Any(c => !simulator.State.GetCreature(c).HpDisplay.IsInfinite());
+    }
+
+    internal static int DrawsUntilCountersTrigger(CombatPredictionSimulator simulator, Player owner)
+    {
+        int remaining = 1;
+        foreach (var listener in simulator.State.IterateHookListeners())
+        {
+            int draws = listener switch
+            {
+                HellraiserPower p when p.Owner == owner.Creature &&
+                    simulator.State.HittableEnemies.All(c => simulator.State.GetCreature(c).HpDisplay.IsInfinite())
+                    => HellraiserPower._infiniteAutoPlayCap + 1 -
+                       simulator.StateStore.Peek(p, static v => new HellraiserPredictionState(v)).InfiniteAutoPlaysThisTurn,
+                AutomationPower p when p.Owner == owner.Creature
+                    => simulator.StateStore.Peek(p, static v => new AutomationPredictionState(v)).CardsLeft,
+                CacophonyPower p => simulator.State.CombatState is SimulatedCombatState
+                    ? p.DynamicVars.Cards.IntValue
+                    : simulator.StateStore.Peek(p, static v => new CacophonyPredictionState(v)).CardsDrawn,
+                _ => 0
+            };
+            remaining = Math.Max(remaining, draws);
+        }
+        return remaining;
+    }
+
     private static void HandleHellraiserPower(HellraiserPower power, AfterCardDrawnMirrorContext context)
     {
         if (context.PreviewCard.Owner.Creature != power.Owner ||

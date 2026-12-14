@@ -30,7 +30,18 @@ internal sealed partial class UnattendedTestRunner
         var damage = BattleDamageTracker.Observe(combat);
         await Task.Run(() => new CombatBeamSolver(root, names, damage, policy, CancellationToken.None)
             .VerifyIlsTurnCacheForTesting());
-        _completedChecks.Add("IlsTurnCache:commuting-prefix:all-edges-replayed:collision:physical-card:power-remap:rng:ledger:nearest-cut:exact-fork:tactical-replay:trade-price:paid-prefix:tail-cuts:lru");
+        // No hand at Start. A terminal tactical walk must consume the original
+        // setup receipt and draw the attack before it can replay action zero.
+        await ClearPlayerPilesAsync(player);
+        await InjectCardAsync(combat, player, new() { CardId = "STRIKE_IRONCLAD", Pile = "Draw" });
+        await CreatureCmd.SetCurrentHp(combat.Enemies.Single(), 1);
+        await InjectRelicAsync(player, new() { RelicId = "TOOLBOX" });
+        var start = CombatRootSnapshot.Capture(combat);
+        SetFixtureStartPhase(start, player);
+        var startNames = SolverDisplayNames.Capture(combat);
+        await Task.Run(() => new CombatBeamSolver(start, startNames, damage, policy with { IncludeTurnSetup = true },
+            CancellationToken.None).VerifyTacticalSetupForTesting());
+        _completedChecks.Add("IlsTurnCache:commuting-prefix:all-edges-replayed:collision:physical-card:power-remap:rng:ledger:nearest-cut:exact-fork:tactical-replay:setup-receipt:trade-price:paid-prefix:tail-cuts:lru");
     }
 }
 
@@ -177,9 +188,23 @@ internal sealed partial class CombatBeamSolver
         TacticalWalk.CheckCut(this, key);
     }
 
+    internal void VerifyTacticalSetupForTesting()
+    {
+        var openings = BuildTurnSetupRoots();
+        try
+        {
+            var (choices, state) = openings.First(x => x.Choices.Count > 0 && x.Snapshot.HandCount > 0);
+            TacticalWalk.CheckRepair(this, CreateOpeningSearchSeed(state) with { TurnSetupChoices = choices });
+        }
+        finally
+        {
+            foreach (var (_, snapshot) in openings) snapshot.ReleaseSimulator();
+        }
+    }
+
     private sealed partial class TacticalWalk
     {
-        internal static void CheckCut(CombatBeamSolver solver, SearchNode key)
+        internal static TacticalWalk CheckRepair(CombatBeamSolver solver, SearchNode key)
         {
             var walk = new TacticalWalk(solver, solver.OptionsForOpeningTest with { Role = IlsRole.Rescue }, new());
             int accepted = 0, visits = 0;
@@ -187,12 +212,19 @@ internal sealed partial class CombatBeamSolver
                 _ => ++visits <= 3, _ => { }, child =>
                 {
                     if (!solver.EligibleLossWin(child) || child.PotionCount != key.PotionCount ||
+                        !SameObservedChoices(key.GetTurnSetupChoices(), child.GetTurnSetupChoices()) ||
                         !child.Actions.Take(key.ActionCount).SequenceEqual(key.Actions))
                         throw new InvalidOperationException("Tactical repair changed prefix or spent a potion.");
                     accepted++;
                 });
             if (accepted == 0 || work <= 0 || work > 256 || walk.active.Count + walk.next.Count + walk.settled.Count != 0)
                 throw new InvalidOperationException("Tactical repair did not settle and release the winning suffix.");
+            return walk;
+        }
+
+        internal static void CheckCut(CombatBeamSolver solver, SearchNode key)
+        {
+            var walk = CheckRepair(solver, key);
             if (RepairTurn(5, 6, 6, 3, 1) != 3 || RepairTurn(4, 4, 7, 2, 1) != 7 ||
                 RepairTurn(2, 2, 2, 2, 1) >= 1)
                 throw new InvalidOperationException("Late repair repeated a hand or crossed the root.");
@@ -216,9 +248,8 @@ internal sealed partial class CombatBeamSolver
             {
                 foreach (int ceiling in new[] { price - 1, price })
                 {
-                    int wins = 0;
-                    visits = 0;
-                    work = walk.Run(live, 2, 256, 1000, true, () => false, _ => ++visits <= 4, _ => { }, child =>
+                    int wins = 0, visits = 0;
+                    long work = walk.Run(live, 2, 256, 1000, true, () => false, _ => ++visits <= 4, _ => { }, child =>
                     {
                         if (!solver.EligibleLossWin(child) || solver.VictoryValue(child).PotionPrice != price ||
                             child.PotionCount != 1 || !child.Actions.Take(lead.ActionCount).SequenceEqual(lead.Actions))

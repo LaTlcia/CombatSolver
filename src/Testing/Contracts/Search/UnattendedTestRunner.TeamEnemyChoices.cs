@@ -1,7 +1,12 @@
 using MegaCrit.Sts2.Core.Combat;
 using CombatSolver.Engine.Common;
+using CombatSolver.Engine.InCombat.Simulation;
+using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Powers;
+using MegaCrit.Sts2.Core.Models.Relics;
 using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.GameActions;
 using MegaCrit.Sts2.Core.Runs;
@@ -54,6 +59,17 @@ internal sealed partial class UnattendedTestRunner
 
     private async Task AssertTeamRoundChoicesAsync(CombatState state)
     {
+        if (_request.ScenarioId == "TEAM-POTION-JOINT-ROUND-CHOICES-AFFLICT-2") { await AssertTeamAfflictionChoicesAsync(state); return; }
+        if (_request.ScenarioId == SoloPillageScenario)
+        {
+            await AssertSoloPillageAsync(state);
+            return;
+        }
+        if (_request.ScenarioId == SoloOpeningChoicesScenario)
+        {
+            await AssertSoloOpeningChoicesAsync(state);
+            return;
+        }
         var mode = _request.ScenarioId["TEAM-POTION-JOINT-ROUND-CHOICES-".Length..].Split('-')[0];
         if (mode == "PASTRYKO")
         {
@@ -116,6 +132,149 @@ internal sealed partial class UnattendedTestRunner
             AssertSnapshotEqual(predicted[i], CaptureActual(state, state.Players[i], enemy, false), "TeamRoundChoice", _request.ScenarioId);
         }
         _completedChecks.Add($"TeamRoundChoices:{_request.ScenarioId}:allSeatsNative");
+    }
+
+    private const string SoloPillageScenario = "TEAM-POTION-JOINT-ROUND-CHOICES-PILLAGE-1";
+
+    private async Task AssertSoloPillageAsync(CombatState state)
+    {
+        var player = state.Players.Single();
+        var enemy = state.Enemies.Single();
+        await ClearPlayerPilesAsync(player);
+        await CreatureCmd.SetMaxHp(enemy, 120);
+        await CreatureCmd.SetCurrentHp(enemy, 120);
+        await InjectCardAsync(state, player, new() { CardId = "PILLAGE" });
+        await InjectCardAsync(state, player, new() { CardId = "STRIKE_IRONCLAD", Pile = "Discard" });
+        foreach (var id in new[] { "STAMPEDE_POWER", "HELLRAISER_POWER" })
+            await InjectPowerAsync(state, player, new() { Target = "Player", PowerId = id });
+
+        var damage = TeamNativePotionBranch.Capture(state).EndRoundSuccessors(default).Single().Branch;
+        if (!damage.Won || damage.Simulator.HasRisk ||
+            damage.Simulator.History.Count<CombatPredictionCardDrawnEntry>() <= HellraiserPower._infiniteAutoPlayCap)
+            throw new InvalidOperationException("Pillage cut off a finite sequence of damaging Strikes.");
+
+        await InjectPowerAsync(state, player, new() { Target = "Player", PowerId = "RINGING_POWER" });
+        for (int count = 1; count <= 2; count++)
+        {
+            if (count == 2)
+                await InjectCardAsync(state, player, new() { CardId = "STRIKE_IRONCLAD", Pile = "Discard" });
+            var live = ContinuationStamp.CaptureLive(state);
+            var root = TeamNativePotionBranch.Capture(state);
+            var parent = root.PlayDigest();
+            var streams = root.RngPosition();
+            using (SimulationNotificationIsolation.Enter())
+            {
+                var fork = root.Simulator.Fork();
+                fork.SimulateAutoPostPlay(player);
+                if (PredictionCoverage.Collect(fork) is not
+                    [{ Key: "PILLAGE.OnPlay", Reason: nameof(PredictionRiskReason.CardDrawCycle), Compensated: false }] ||
+                    fork.History.Count<CombatPredictionCardDrawnEntry>() != count ||
+                    fork.History.OfType<CombatPredictionCardPlayStartedEntry>().Single().Card.Id != "PILLAGE")
+                    throw new InvalidOperationException("Blocked Strikes did not report a full discard cycle.");
+                var capped = root.Simulator.Fork();
+                capped.State.GetCreature(enemy).HpDisplay = HpDisplay.InfiniteWithNumbers;
+                capped.SimulateAutoPostPlay(player);
+                AssertCompletedDrawCount(capped, HellraiserPower._infiniteAutoPlayCap + count);
+            }
+            if (root.EndRoundSuccessors(default).Any() || root.Limits != TeamBoundaryKind.UnsupportedSemantic ||
+                root.RoundBoundaryReason?.Contains("PILLAGE.OnPlay", StringComparison.Ordinal) != true ||
+                root.Simulator.HasRisk || root.PlayDigest() != parent || !root.RngPosition().SequenceEqual(streams) ||
+                ContinuationStamp.CaptureLive(state) != live)
+                throw new InvalidOperationException($"Pillage accepted a cycle or mutated its parent: {root.RoundBoundaryReason}");
+        }
+
+        // Ringing still blocks every Strike. Cacophony kills only after its draw counter expires.
+        await InjectPowerAsync(state, player, new() { Target = "Player", PowerId = "CACOPHONY_POWER", Amount = 60 });
+        var counter = player.Creature.GetPower<CacophonyPower>()!;
+        var counted = TeamNativePotionBranch.Capture(state).EndRoundSuccessors(default).Single().Branch;
+        if (!counted.Won) throw new InvalidOperationException("Pillage cut off the draw counter.");
+        AssertCompletedDrawCount(counted.Simulator, 2 * counter.DynamicVars.Cards.IntValue);
+        await PowerCmd.Remove(counter);
+
+        // Gaining block is not itself an exit. Juggernaut converts it into real damage.
+        await InjectRelicAsync(player, new() { RelicId = "THE_ABACUS" });
+        var passive = TeamNativePotionBranch.Capture(state);
+        using (SimulationNotificationIsolation.Enter())
+        {
+            var fork = passive.Simulator.Fork();
+            fork.SimulateAutoPostPlay(player);
+            if (fork.State.GetCreature(player.Creature).Block == 0 || PredictionCoverage.Collect(fork) is not
+                [{ Key: "PILLAGE.OnPlay", Reason: nameof(PredictionRiskReason.UnresolvedCardDrawCycle), Compensated: false }])
+                throw new InvalidOperationException("A passive shuffle listener hid the Pillage cycle.");
+        }
+        if (passive.EndRoundSuccessors(default).Any() || passive.Limits != TeamBoundaryKind.UnsupportedSemantic)
+            throw new InvalidOperationException("An unresolved Pillage cycle became a settled turn.");
+        await InjectPowerAsync(state, player, new() { Target = "Player", PowerId = "JUGGERNAUT_POWER", Amount = 20 });
+        var reflected = TeamNativePotionBranch.Capture(state).EndRoundSuccessors(default).Single().Branch;
+        if (!reflected.Won || reflected.Simulator.HasRisk)
+            throw new InvalidOperationException("Pillage missed damage from repeated shuffles.");
+        await PowerCmd.Remove(player.Creature.GetPower<JuggernautPower>()!);
+        await RelicCmd.Remove(player.Relics.OfType<TheAbacus>().Single());
+
+        // The native shuffle adds Soot, so the same blocked hand now has a finite exit.
+        await InjectRelicAsync(player, new() { RelicId = ModelDb.Relic<BiiigHug>().Id.Entry, AddWithoutObtainedEffects = true });
+        var next = TeamNativePotionBranch.Capture(state).EndRoundSuccessors(default).Single().Branch;
+        if (next.Simulator.HasRisk || !next.Simulator.History.OfType<CombatPredictionCardDrawnEntry>().Any(d => d.Card.Id == "SOOT"))
+            throw new InvalidOperationException("Pillage missed the shuffle relic.");
+        var predicted = CaptureSimulated(next.Simulator, (SimulatedCombatState)next.Simulator.State.CombatState, player, enemy, false);
+        int turn = player.PlayerCombatState!.TurnNumber;
+        RunManager.Instance.ActionQueueSynchronizer.RequestEnqueue(new EndPlayerTurnAction(player, turn));
+        while (player.PlayerCombatState.TurnNumber <= turn || player.PlayerCombatState.Phase != PlayerTurnPhase.Play)
+        { EnsureWithinDeadline(); await NextFrameAsync(); }
+        AssertSnapshotEqual(predicted, CaptureActual(state, player, enemy, false), "SoloPillage", _request.ScenarioId);
+        _completedChecks.Add("SoloPillage:blockedCyclesRejected:parentPreserved:damagingStrikes:infiniteCap:drawCounter:passiveBlock:shuffleDamage:shuffleRelicNative");
+    }
+
+    private const string SoloOpeningChoicesScenario = "TEAM-POTION-JOINT-ROUND-CHOICES-SOLO-1";
+
+    private async Task AssertSoloOpeningChoicesAsync(CombatState state)
+    {
+        var player = state.Players.Single();
+        var enemy = state.Enemies.Single();
+        await ClearPlayerPilesAsync(player);
+        // Foregone Conclusion parks before drawing. Zap channels an orb during
+        // Mayhem, so the later Secret Weapon prompt cannot fork that history.
+        await MegaCrit.Sts2.Core.Commands.OrbCmd.AddSlots(player, 1);
+        await InjectPowerAsync(state, player, new() { Target = "Player", PowerId = "FOREGONE_CONCLUSION_POWER", Amount = 1 });
+        await InjectPowerAsync(state, player, new() { Target = "Player", PowerId = "MAYHEM_POWER", Amount = 2 });
+        await InjectCardAsync(state, player, new() { CardId = "DEFEND_IRONCLAD", Pile = "Draw", Count = 6 }, restoreSnapshot: true);
+        foreach (var id in new[] { "ZAP", "SECRET_WEAPON", "BASH", "ANGER" })
+            await InjectCardAsync(state, player, new() { CardId = id, Pile = "Draw", UpgradeLevels = id == "SECRET_WEAPON" ? 1 : 0 },
+                restoreSnapshot: true);
+
+        var live = ContinuationStamp.CaptureLive(state);
+        var root = TeamNativePotionBranch.Capture(state);
+        var parent = root.PlayDigest();
+        var streams = root.RngPosition();
+        var selected = root.EndRoundSuccessors(default).First(e => e.Branch.LastRoundChoices is
+            [{ SourceId: "FOREGONE_CONCLUSION_POWER", Cards: [{ CardId: "DEFEND_IRONCLAD" }] },
+             { SourceId: "MAYHEM_POWER", ContextId: "SECRET_WEAPON+1#1", Cards: [{ CardId: "BASH" }] }]);
+        var tokens = selected.Choices!;
+        var plans = selected.Branch.LastRoundChoices;
+        var stats = new TeamActionCache(0) { PauseLog = [] };
+        var replay = root.ForSearch(new(), stats).EndRoundSuccessors(default, tokens).Single().Branch;
+        if (stats.Starts != 1 || stats.Resumes != 2 || stats.PauseLog is not [{ Point: TeamResumePoint.BeforeHand, Prefix: 0 }]
+            || plans.Any(c => c.Timing != PlanChoiceTiming.PlayerTurnStart || c.Chooser != player.NetId)
+            || replay.PlayDigest() != selected.Branch.PlayDigest() || !replay.RngPosition().SequenceEqual(selected.Branch.RngPosition()))
+            throw new InvalidOperationException($"Solo opening replay: starts={stats.Starts}, resumes={stats.Resumes}, pauses={stats.PauseLog.Count}.");
+        replay.Simulator.AssertForkable();
+        if (root.EndRoundSuccessors(default, [tokens[0], tokens[1] + "x"]).Any()
+            || root.EndRoundSuccessors(default, [tokens[1], tokens[0]]).Any()
+            || root.EndRoundSuccessors(default, [tokens[0]]).Any()
+            || root.PlayDigest() != parent || !root.RngPosition().SequenceEqual(streams) || ContinuationStamp.CaptureLive(state) != live)
+            throw new InvalidOperationException("Solo opening accepted stale answers or modified its parent.");
+
+        var predicted = CaptureSimulated(replay.Simulator, (SimulatedCombatState)replay.Simulator.State.CombatState, player, enemy, false);
+        var selector = new PlannedCardSelector(plans);
+        var manager = RunManager.Instance;
+        using var scope = manager.CardSelectorStack.UseLocalSelector(selector);
+        int turn = player.PlayerCombatState!.TurnNumber;
+        manager.ActionQueueSynchronizer.RequestEnqueue(new EndPlayerTurnAction(player, turn));
+        while (player.PlayerCombatState.TurnNumber <= turn || player.PlayerCombatState.Phase != PlayerTurnPhase.Play)
+        { EnsureWithinDeadline(); await NextFrameAsync(); }
+        selector.AssertConsumed();
+        AssertSnapshotEqual(predicted, CaptureActual(state, player, enemy, false), "SoloOpeningReplay", _request.ScenarioId);
+        _completedChecks.Add("SoloOpening:beforeHand:mayhem:twoReplies:oneStart:parentPreserved:badTokensRejected:replayNative");
     }
 
     private async Task AssertSharedShuffleAfterTeamChoiceAsync(CombatState state, string mode)

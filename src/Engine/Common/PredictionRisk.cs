@@ -7,6 +7,8 @@ internal enum PredictionRiskReason
     UnresolvedPlayerChoice,
     CardDrawLimitExceeded,
     OrbChannelLimitExceeded,
+    CardDrawCycle,
+    UnresolvedCardDrawCycle,
 }
 
 internal class PredictionRisk(bool hasRisk)

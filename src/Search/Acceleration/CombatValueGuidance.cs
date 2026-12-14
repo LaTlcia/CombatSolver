@@ -40,7 +40,7 @@ internal static class CombatValueGuidance
             if (!snapshot.HasSimulator) return 0;
             Span<float> input = stackalloc float[CombatValueFeatures.Width];
             Span<float> output = stackalloc float[2];
-            CombatValueFeatures.Write(snapshot.Simulator, input);
+            CombatValueFeatures.WriteForValue(snapshot.Simulator, input);
             CombatValueNetwork.Evaluate(input, output);
             heads = (output[0], output[1]);
             snapshot.ValueHeads = heads;
@@ -58,8 +58,8 @@ internal static class CombatValueGuidance
         const int width = CombatValueFeatures.Width;
         var batch = Rent(candidates.Length + 1);
         for (int i = 0; i < candidates.Length; i++)
-            CombatValueFeatures.Write(candidates[i].Child.Simulator, batch.Slice(i * width, width));
-        CombatValueFeatures.Write(parent.Simulator, batch.Slice(candidates.Length * width, width));
+            CombatValueFeatures.WriteForValue(candidates[i].Child.Simulator, batch.Slice(i * width, width));
+        CombatValueFeatures.WriteForValue(parent.Simulator, batch.Slice(candidates.Length * width, width));
         var output = batch[((candidates.Length + 1) * width)..];
         CombatValueNetwork.Evaluate(batch[..^output.Length], output);
         double anchor = Score(output[^2], output[^1], role);
@@ -89,7 +89,7 @@ internal static class CombatValueGuidance
         if (count == 0) return;
         var batch = Rent(count);
         for (int row = 0; row < count; row++)
-            CombatValueFeatures.Write(nodes[missing[row]].Snapshot.Simulator, batch.Slice(row * width, width));
+            CombatValueFeatures.WriteForValue(nodes[missing[row]].Snapshot.Simulator, batch.Slice(row * width, width));
         var output = batch[(count * width)..];
         CombatValueNetwork.Evaluate(batch[..^output.Length], output);
         for (int row = 0; row < count; row++)

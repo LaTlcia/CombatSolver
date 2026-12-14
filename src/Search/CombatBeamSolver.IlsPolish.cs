@@ -174,13 +174,6 @@ internal sealed partial class CombatBeamSolver
             finally { if (!ReferenceEquals(cursor, inserted)) cursor.Snapshot.ReleaseSimulator(); }
         }
 
-        SimulationSnapshot ReplayStrict(SearchNode node)
-        {
-            var setup = _includeTurnSetup ? ReplayTurnSetup(node.GetTurnSetupChoices(), allowExecutionCapture: false) : null;
-            try { return Replay(node.Actions, setup, _startTurnNumber, allowExecutionCapture: false, validateSelections: true); }
-            finally { setup?.ReleaseSimulator(); }
-        }
-
         void Offer(SearchNode candidate)
         {
             if (!EligibleLossWin(candidate)) return;

@@ -35,6 +35,17 @@ internal sealed partial class UnattendedTestRunner
         _completedChecks.Add($"ChoiceContinuationStepAudit:complete-state:pending-spec:history:expanded={result.ExpandedNodes}:execution={result.ExecutionChoiceReuses}:cards={result.CardChoicePrefixReuses}");
     }
 
+    private static void SetFixtureStartPhase(CombatRootSnapshot root, Player player)
+    {
+        // This fixture starts in Play. Move only its isolated root to the setup
+        // boundary; the real combat and its UI remain under the native executor.
+        typeof(CombatRootSnapshot).GetField("<PlayerPhase>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(root, PlayerTurnPhase.Start);
+        var isolated = (CombatPredictionSimulator)typeof(CombatRootSnapshot)
+            .GetField("_rootSimulator", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(root)!;
+        isolated.State.GetPlayerCombatState(player).Phase = PlayerTurnPhase.Start;
+    }
+
     private async Task AssertExecutionChoiceSolveAsync(CombatState combat, Player player, bool strictOnly, bool setup, bool budgetBoundary = false)
     {
         foreach (var relic in player.Relics.ToArray()) await RelicCmd.Remove(relic);
@@ -61,16 +72,7 @@ internal sealed partial class UnattendedTestRunner
         SetEnergy(player, 3);
         string before = ContinuationStamp.CaptureLive(combat).StateText;
         var root = CombatRootSnapshot.Capture(combat);
-        if (setup)
-        {
-            // This fixture starts in Play. Move only its isolated root to the setup
-            // boundary; the real combat and its UI remain under the native executor.
-            typeof(CombatRootSnapshot).GetField("<PlayerPhase>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .SetValue(root, PlayerTurnPhase.Start);
-            var isolated = (CombatPredictionSimulator)typeof(CombatRootSnapshot)
-                .GetField("_rootSimulator", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(root)!;
-            isolated.State.GetPlayerCombatState(player).Phase = PlayerTurnPhase.Start;
-        }
+        if (setup) SetFixtureStartPhase(root, player);
         var names = SolverDisplayNames.Capture(combat);
         var damage = BattleDamageTracker.Observe(combat);
         var captured = SolverController.CaptureSearchPolicy(SolverSettings.Capture(), combat, includeTurnSetup: setup,

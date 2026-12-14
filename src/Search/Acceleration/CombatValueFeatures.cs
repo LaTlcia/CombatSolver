@@ -346,6 +346,60 @@ internal static class CombatValueFeatures
         x[41] = rescued;
     }
 
+    // This projection is read only after a real choice has settled. It shares
+    // the Value hand pass, without walking draw/discard piles or future turns.
+    internal static void WriteChoiceResources(CombatPredictionSimulator simulator, Span<float> x)
+    {
+        x.Clear();
+        var state = simulator.State;
+        var c = (SimulatedCombatState)state.CombatState;
+        var enemies = c.KnownEnemies;
+        float hp = 0, incoming = 0;
+        for (int i = 0; i < enemies.Count; i++)
+        {
+            var e = enemies[i];
+            var s = state.GetCreature(e);
+            hp += c.EffectiveEnemyHp(e, s);
+            if (s.IsAlive && c.ContainsCreature(e)) incoming += Threat(c, e);
+        }
+        x[17] = Log(hp, 50);
+        float scale = 1f / c.Players.Count;
+        for (int i = 0; i < c.Players.Count; i++)
+        {
+            var p = c.Players[i];
+            var seat = p.Creature;
+            float threat = incoming * (c.GetAmount<VulnerablePower>(seat) > 0 ? 1.5f : 1f);
+            x[3] += scale * Log(threat - state.GetCreature(seat).Block, 20);
+            WritePiles(state.GetPlayerCombatState(p), c.ReadValueEngine(simulator, seat).BoundSpent,
+                c.GetAmount<NoDrawPower>(seat) <= 0, scale, x, c, seat,
+                c.WasCardExhaustedThisTurn(seat), team: false, handOnly: true);
+        }
+    }
+
+    // The teacher and the shared Policy state use the original observations.
+    // Project only the Value input, before either SIMD or device dispatch.
+    internal static void WriteForValue(CombatPredictionSimulator simulator, Span<float> x)
+    {
+        Write(simulator, x);
+        ProjectValue(x);
+    }
+
+    internal static void ProjectValue(Span<float> x)
+    {
+        // Observations contain per-seat means. Recover the team potion price and
+        // a lower bound on cumulative HP loss (geometric mean <= arithmetic mean).
+        // This transform is exact for one seat. The cost head uses 40 HP per unit.
+        int seats = 1 + (int)MathF.Round(3 * x[87]);
+        x[59] = x[59] * seats + (15f / 40) * (MathF.Exp(x[5]) - 1) * seats;
+        float pending = 20 * (MathF.Exp(x[3]) - 1);
+        float guard = 15 * (MathF.Exp(x[9]) - 1);
+        float playable = 10 * x[35] * Math.Max(0, 1 - x[43]);
+        float energy = 4 * (x[10] + x[15]);
+        x[67] = x[44] + x[29] - x[17];
+        x[72] = Log(pending - guard, 15);
+        x[90] = x[44] * Math.Clamp(energy / Math.Max(1, playable), 0, 1);
+    }
+
     internal static void Write(CombatPredictionSimulator simulator, Span<float> x)
     {
         if (x.Length != Width) throw new ArgumentException($"Expected one {Width}-float row.", nameof(x));
@@ -565,7 +619,8 @@ internal static class CombatValueFeatures
     // 35..46 cycle. A discard has a finite expected draw distance, not a
     // guaranteed position. The search's exact shuffle stream stays untouched.
     private static float WritePiles(SimPlayerCombatState pc, bool boundSpent, bool canDraw,
-        float scale, Span<float> x, SimulatedCombatState combat, Creature seat, bool exhausted, bool team)
+        float scale, Span<float> x, SimulatedCombatState combat, Creature seat, bool exhausted, bool team,
+        bool handOnly = false)
     {
         var hand = pc.Hand.Cards;
         var draw = pc.DrawPile.Cards;
@@ -576,19 +631,19 @@ internal static class CombatValueFeatures
         float nearest = float.MaxValue, ready = 0, block = 0, forged = 0, retained = 0, transferable = 0;
         int core = 0, unavailable = 0, drawCount = 0;
         int conditionalEnergy = pc.Energy;
-        for (int pile = 0; pile < 3; pile++)
+        for (int pile = 0; pile < (handOnly ? 1 : 3); pile++)
         {
             var cards = pile == 0 ? hand : pile == 1 ? draw : discard;
             for (int j = 0; j < cards.Count; j++)
             {
                 var card = cards[j].Preview;
-                if (Core(card))
+                if (!handOnly && Core(card))
                 {
                     core++;
                     if (pile != 0)
                         nearest = Math.Min(nearest, pile == 1 ? j + 1 : draw.Count + (discard.Count + 1) * .5f);
                 }
-                if (card is SovereignBlade) forged += Amount(card, "Damage") * Math.Max(1, Amount(card, "Repeat"));
+                if (!handOnly && card is SovereignBlade) forged += Amount(card, "Damage") * Math.Max(1, Amount(card, "Repeat"));
                 if (pile != 0) continue;
                 if (card._hasSingleTurnRetain || card.LocalKeywords.Contains(CardKeyword.Retain))
                     retained += (float)CardChoiceSupport.CardValue(card);
@@ -627,7 +682,7 @@ internal static class CombatValueFeatures
         x[47] += scale * Log(forged, 20);
         // 61..63 retained hand, next draw and counter-trigger proximity.
         x[61] += scale * Log(retained, 15);
-        if (pc.DrawPile.TopCard is { } top) x[62] += scale * Log((float)CardChoiceSupport.CardValue(top.Preview), 10);
+        if (!handOnly && pc.DrawPile.TopCard is { } top) x[62] += scale * Log((float)CardChoiceSupport.CardValue(top.Preview), 10);
         return transferable;
     }
 }
